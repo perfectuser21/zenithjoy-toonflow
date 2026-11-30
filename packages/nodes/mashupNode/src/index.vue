@@ -211,7 +211,7 @@ nodeEvent.on("save", reason => { if (busy.value && reason === "reload") throw Er
 <style scoped lang="scss">
 .mashupNode { width: 350px; }
 .mashupContent {
-  display: grid; gap: 10px; color: var(--el-text-color-primary); font-size: 13px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; color: var(--el-text-color-primary); font-size: 13px;
   fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
   .mediaGroup { border: 1px dashed var(--el-border-color); border-radius: 6px; padding: 6px 8px;
     div, li { display: flex; align-items: center; gap: 8px; }
