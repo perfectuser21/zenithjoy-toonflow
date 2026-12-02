@@ -62,8 +62,7 @@ def compactRestoreScratch(payload, snapshot):
     return True
 
 
-def sealRestoreSnapshot(payload, snapshot):
-    snapshotHash = digest(snapshot)
+def sealRestoreSnapshot(payload, snapshot, snapshotHash):
     compacted = compactRestoreScratch(payload, snapshot)
     if digest(snapshot) != snapshotHash:
         raise RuntimeError('restore scratch cleanup changed snapshot bytes')
@@ -162,8 +161,11 @@ def main():
         stats = os.statvfs(payload)
         restoreReserve = 64 * 1024**2
         available = stats.f_bavail * stats.f_frsize
+        sourceDigest = hashlib.sha256()
+        # Reuse bytes already read from the frozen source for the sealing proof.
         storage = sparseCopy(volume, snapshot, timeout=copyTimeout,
-                             maxPayloadBytes=(available - restoreReserve) // 2)
+                             maxPayloadBytes=(available - restoreReserve) // 2,
+                             contentDigest=sourceDigest)
         requireSpace(payload, storage['estimatedPayloadBytes'] + restoreReserve)
         os.chmod(snapshot, 0o600)
         with open(snapshot, 'rb') as durable:
@@ -219,7 +221,7 @@ def main():
         proof = json.loads(validation.stdout)
         if proof.get('snapshot') != str(snapshot) or proof.get('quotaRestoreVerified') is not True:
             raise RuntimeError('quota restore has not been verified')
-        snapshotHash, scratchCompacted = sealRestoreSnapshot(payload, snapshot)
+        snapshotHash, scratchCompacted = sealRestoreSnapshot(payload, snapshot, sourceDigest.hexdigest())
         receipt = {'backupId':key, 'backupVerified':True, 'restoreVerified':True,
                    'quotaRestoreVerified':True,
                    'sha256':snapshotHash, 'filesVerifiedReadable':fileCount,
