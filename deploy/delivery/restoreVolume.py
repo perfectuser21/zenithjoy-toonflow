@@ -48,7 +48,7 @@ def main():
         raise RuntimeError('restore capsule backing mismatch')
     sparseCopy(snapshot, copy, timeout=180 if production else 90)
     os.chmod(copy, 0o600)
-    run(['cmp', '--silent', str(snapshot), str(copy)], timeout=160 if production else 120)
+    run(['cmp', '--silent', str(snapshot), str(copy)], timeout=245 if production else 120)
     mount.mkdir(mode=0o700)
     mounted = False
     try:
