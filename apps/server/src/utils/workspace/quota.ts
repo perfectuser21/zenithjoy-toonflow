@@ -88,9 +88,15 @@ export async function withWorkspaceQuota<T>(path: string, requested: number | ((
       }) : null;
       if (existing && !existing.isFile()) throw Object.assign(new Error("只能覆盖普通文件"), { status: 403 });
       if (current - (existing?.size ?? 0) + size > quotaBytes) throw Object.assign(new Error("工作区存储空间已满，请释放空间后重试"), { status: 507 });
-      const disk = await statfs(root, { bigint: true });
-      if (disk.bavail * disk.bsize < BigInt(minimumFreeBytes) + BigInt(size)) {
+      const requiredBytes = BigInt(size);
+      // On ext4 with project quotas, statfs under the account reports its project space.
+      const volume = await statfs(workspaces, { bigint: true });
+      if (volume.bavail * volume.bsize < BigInt(minimumFreeBytes) + requiredBytes) {
         throw Object.assign(new Error("服务器剩余空间不足，请稍后重试"), { status: 507 });
+      }
+      const project = await statfs(root, { bigint: true });
+      if (project.bavail * project.bsize < requiredBytes) {
+        throw Object.assign(new Error("工作区存储空间已满，请释放空间后重试"), { status: 507 });
       }
       return await action();
     } finally { await rmdir(lock); }
