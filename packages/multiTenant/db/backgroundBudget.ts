@@ -7,7 +7,7 @@ import type { AdminDatabase } from "./schema";
 const budgetKey = { jobId: "00000000-0000-4000-8000-000000000001", ownerId: "system", workspaceHash: "0".repeat(64) };
 const perJobBytes = 512 * 1024 * 1024;
 const maxCrossGroupBytes = 1024 * 128 * 1024 * 1024;
-const perUserBytes = 1024 * 1024 * 1024;
+const perUserBytes = 2 * 1024 * 1024 * 1024;
 const perUserRecords = 100;
 const archiveAt = 1000;
 const archiveAtBytes = 2 * 1024 * 1024;
