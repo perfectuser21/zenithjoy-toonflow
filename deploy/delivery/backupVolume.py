@@ -162,8 +162,7 @@ def main():
         with open(snapshot, 'rb') as durable:
             os.fsync(durable.fileno())
         # 原始字节级核对，连同 ext4 project id、配额及 xattr 一起核验。
-        compareTimeout = 160 if config['environment'] == 'production' else 60
-        command(['cmp', '--silent', str(volume), str(snapshot)], timeout=compareTimeout)
+        command(['cmp', '--silent', str(volume), str(snapshot)], timeout=160)
         # 手动解冻成功之前保留独立兜底，避免SIGKILL留下永久冻结的卷。
         command(['fsfreeze', '--unfreeze', data], timeout=15)
         frozen = False
