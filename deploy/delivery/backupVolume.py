@@ -76,6 +76,10 @@ def main():
     config = json.loads(Path('/etc/aivideo/release.json').read_text())
     request = json.load(sys.stdin)
     requireQuotaVolume(config)
+    production = config['environment'] == 'production'
+    copyTimeout = 180 if production else 90
+    thawTimeout = 420 if production else 300
+    restoreTimeout = 420 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
     key = str(time.time_ns())
     target = Path(config['backupDirectory']) / key
@@ -148,7 +152,7 @@ def main():
                         raise RuntimeError('data volume still has running container writer')
         # 独立 PID1 定时解冻兜底，发布进程被杀也不会把生产卷永久冻结。
         guardCode = 'import os,subprocess,sys\ntry:\n f=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)\n try:\n  os.write(f,b"triggered");os.fsync(f)\n finally:os.close(f)\nfinally:\n subprocess.run(["/usr/sbin/fsfreeze","--unfreeze",sys.argv[2]],check=True)\n'
-        command(['systemd-run', '--quiet', '--unit=' + guard, '--on-active=300s',
+        command(['systemd-run', '--quiet', '--unit=' + guard, f'--on-active={thawTimeout}s',
                  '/usr/bin/python3', '-c', guardCode, str(thawMarker), data])
         guardArmed = True
         frozen = True
@@ -156,7 +160,8 @@ def main():
         stats = os.statvfs(payload)
         restoreReserve = 64 * 1024**2
         available = stats.f_bavail * stats.f_frsize
-        storage = sparseCopy(volume, snapshot, maxPayloadBytes=(available - restoreReserve) // 2)
+        storage = sparseCopy(volume, snapshot, timeout=copyTimeout,
+                             maxPayloadBytes=(available - restoreReserve) // 2)
         requireSpace(payload, storage['estimatedPayloadBytes'] + restoreReserve)
         os.chmod(snapshot, 0o600)
         with open(snapshot, 'rb') as durable:
@@ -208,7 +213,7 @@ def main():
         mounted = False
         # 独立配额恢复验收器必须实际验证 project id/限额及超额拒绝。
         validation = subprocess.run([config['restoreVerifier']], input=json.dumps({'snapshot':str(snapshot), 'request':request}),
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True, timeout=300)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True, timeout=restoreTimeout)
         proof = json.loads(validation.stdout)
         if proof.get('snapshot') != str(snapshot) or proof.get('quotaRestoreVerified') is not True:
             raise RuntimeError('quota restore has not been verified')
