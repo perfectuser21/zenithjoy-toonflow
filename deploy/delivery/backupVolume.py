@@ -78,8 +78,10 @@ def main():
     requireQuotaVolume(config)
     production = config['environment'] == 'production'
     copyTimeout = 180 if production else 90
-    thawTimeout = 420 if production else 300
-    restoreTimeout = 420 if production else 300
+    # Hangzhou's 30 GiB backing file can take over 160 s to compare under disk contention.
+    compareTimeout = 250 if production else 160
+    thawTimeout = 510 if production else 300
+    restoreTimeout = 480 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
     key = str(time.time_ns())
     target = Path(config['backupDirectory']) / key
@@ -167,7 +169,7 @@ def main():
         with open(snapshot, 'rb') as durable:
             os.fsync(durable.fileno())
         # 原始字节级核对，连同 ext4 project id、配额及 xattr 一起核验。
-        command(['cmp', '--silent', str(volume), str(snapshot)], timeout=160)
+        command(['cmp', '--silent', str(volume), str(snapshot)], timeout=compareTimeout)
         # 手动解冻成功之前保留独立兜底，避免SIGKILL留下永久冻结的卷。
         command(['fsfreeze', '--unfreeze', data], timeout=15)
         frozen = False
