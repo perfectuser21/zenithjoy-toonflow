@@ -22,6 +22,7 @@ def main():
         raise RuntimeError('root required')
     config = json.loads(Path('/etc/aivideo/release.json').read_text())
     request = json.load(sys.stdin)
+    production = config['environment'] == 'production'
     snapshot = Path(request['snapshot'])
     root = Path(config['backupDirectory']).resolve(strict=True)
     if snapshot.is_symlink() or snapshot.resolve().parent.parent.parent != root or snapshot.parent.name != 'payload' or snapshot.name != 'data.ext4':
@@ -45,9 +46,9 @@ def main():
     backing = json.loads(run(['losetup','-J','-l',mounted['source']]))['loopdevices'][0]['back-file']
     if Path(backing).resolve() != snapshot.parent.parent / 'capsule.ext4':
         raise RuntimeError('restore capsule backing mismatch')
-    sparseCopy(snapshot, copy)
+    sparseCopy(snapshot, copy, timeout=180 if production else 90)
     os.chmod(copy, 0o600)
-    run(['cmp', '--silent', str(snapshot), str(copy)])
+    run(['cmp', '--silent', str(snapshot), str(copy)], timeout=160 if production else 120)
     mount.mkdir(mode=0o700)
     mounted = False
     try:
