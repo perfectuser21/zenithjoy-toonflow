@@ -491,18 +491,31 @@ jobs:
                   self.assertEqual(self.snapshot.read_bytes(), b'original backup')
 
               def test_sealing_keeps_the_verified_snapshot_bytes(self):
-                  with patch.object(backupVolume, 'command', return_value=''):
-                      digest, compacted = backupVolume.sealRestoreSnapshot(self.payload, self.snapshot)
-                  self.assertEqual(digest, backupVolume.digest(self.snapshot))
+                  source = self.payload / 'source.ext4'
+                  with source.open('wb') as file:
+                      file.write(b'original backup')
+                      file.seek(2 * 1024 * 1024)
+                      file.write(b'last block')
+                  self.snapshot.unlink()
+                  original = hashlib.sha256()
+                  backupVolume.sparseCopy(source, self.snapshot, contentDigest=original)
+                  expected = hashlib.sha256(source.read_bytes()).hexdigest()
+                  self.assertEqual(original.hexdigest(), expected)
+                  with patch.object(backupVolume, 'command', return_value=''), \
+                          patch.object(backupVolume, 'digest', wraps=backupVolume.digest) as hashFile:
+                      digest, compacted = backupVolume.sealRestoreSnapshot(self.payload, self.snapshot, expected)
+                  hashFile.assert_called_once_with(self.snapshot)
+                  self.assertEqual(digest, expected)
                   self.assertTrue(compacted)
 
               def test_sealing_rejects_a_changed_snapshot(self):
+                  expected = backupVolume.digest(self.snapshot)
                   def changeSnapshot(payload, snapshot):
                       snapshot.write_bytes(b'changed')
                       return True
                   with patch.object(backupVolume, 'compactRestoreScratch', side_effect=changeSnapshot):
                       with self.assertRaisesRegex(RuntimeError, 'changed snapshot bytes'):
-                          backupVolume.sealRestoreSnapshot(self.payload, self.snapshot)
+                          backupVolume.sealRestoreSnapshot(self.payload, self.snapshot, expected)
 
           class StagingBackupRetentionTest(unittest.TestCase):
               def setUp(self):

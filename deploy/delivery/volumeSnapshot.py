@@ -51,7 +51,7 @@ def requireSpace(directory, required):
         raise RuntimeError('insufficient bounded backup storage')
 
 
-def sparseCopy(source, target, timeout=90, *, maxPayloadBytes=None):
+def sparseCopy(source, target, timeout=90, *, maxPayloadBytes=None, contentDigest=None):
     source, target = Path(source), Path(target)
     info = source.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
@@ -66,6 +66,8 @@ def sparseCopy(source, target, timeout=90, *, maxPayloadBytes=None):
             while chunk := incoming.read(quantum):
                 if time.monotonic() > deadline:
                     raise RuntimeError('volume copy timed out')
+                if contentDigest is not None:
+                    contentDigest.update(chunk)
                 if chunk != zero[:len(chunk)]:
                     nonzero += 1
                     if maxPayloadBytes is not None and nonzero * quantum > maxPayloadBytes:

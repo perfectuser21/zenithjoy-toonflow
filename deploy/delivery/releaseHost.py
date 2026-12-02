@@ -362,7 +362,8 @@ def main():
         diagnosticPhase = 'transaction'
         atomicJson(journal, transaction)
         # 备份成功后持续停写直到切换，避免回退备份遗漏期间的新数据。
-        backup = json.loads(run([config['backupCommand']], input=json.dumps(request), timeout=900))
+        backupTimeout = 1200 if request['environment'] == 'production' else 900
+        backup = json.loads(run([config['backupCommand']], input=json.dumps(request), timeout=backupTimeout))
         require(backup.get('backupVerified') is True and backup.get('restoreVerified') is True
                 and backup.get('quotaRestoreVerified') is True and backup.get('backupId'), '完整配额卷备份恢复验证未通过')
         transaction.update(phase='backupVerified', backup=backup)
