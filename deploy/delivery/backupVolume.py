@@ -76,10 +76,11 @@ def main():
     request = json.load(sys.stdin)
     requireQuotaVolume(config)
     production = config['environment'] == 'production'
-    copyTimeout = 180 if production else 90
+    # Hashing the 30 GiB production source happens in the same bounded copy.
+    copyTimeout = 300 if production else 90
     # Hangzhou's 30 GiB backing file can take over 160 s to compare under disk contention.
     compareTimeout = 250 if production else 160
-    thawTimeout = 510 if production else 300
+    thawTimeout = 660 if production else 300
     restoreTimeout = 480 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
     key = str(time.time_ns())
