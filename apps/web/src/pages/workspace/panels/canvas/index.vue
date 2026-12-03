@@ -300,6 +300,7 @@ provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
 provide("saveNodeToAssets", currentUser.value?.role === "user" ? undefined : (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave(label, outputs));
 let canvasController = new AbortController();
 let workspaceController = new AbortController();
+let pendingCanvasImports = 0;
 type AssetReference = { source: string; sourceHandle: string };
 type AssetSelection = { target: GraphNode; targetHandleId: string; directory: string; sourceId: string; controller: AbortController; signal: AbortSignal; resolve: (reference?: AssetReference) => void };
 const assetSelection = shallowRef<AssetSelection>();
@@ -448,7 +449,7 @@ defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDo
   getMentionRevision: () => `${props.runtimeKey}:${getNodeRevision()}`,
   getRetainedNodes: canvasHistory.getRetainedNodes,
   get canvasListReady() { return canvasMenuRef.value?.initialized ?? false; },
-  get saveBusy() { return savePaused; }, get loadError() { return canvasMenuRef.value?.loadError ?? ""; },
+  get saveBusy() { return savePaused || pendingCanvasImports > 0; }, get loadError() { return canvasMenuRef.value?.loadError ?? ""; },
 });
 
 async function prepareCanvasDelete() {
@@ -635,11 +636,21 @@ function dragFilesOver(event: DragEvent) {
   return true;
 }
 
+async function importAndSaveCanvas(action: () => Promise<void>) {
+  pendingCanvasImports++;
+  try {
+    await canvasHistory.batch(action);
+    await flushCanvasSave();
+  } finally {
+    pendingCanvasImports--;
+  }
+}
+
 async function dropFiles(event: DragEvent) {
   const directory = project.value?.directory;
   if (!directory || !dragFilesOver(event)) return;
   try {
-    await canvasHistory.batch(() => dropCanvasFiles(event, { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow }));
+    await importAndSaveCanvas(() => dropCanvasFiles(event, { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow }));
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
   }
@@ -656,7 +667,7 @@ function selectFiles(position: { x: number; y: number }) {
     const files = Array.from(input.files ?? []);
     if (!files.length || context.signal.aborted) return;
     try {
-      await canvasHistory.batch(async () => { await importCanvasFiles(files, position, context); });
+      await importAndSaveCanvas(async () => { await importCanvasFiles(files, position, context); });
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
     }
@@ -1020,7 +1031,7 @@ async function importCanvasContent(files: File[], position: { x: number; y: numb
   if (!directory) return false;
   const canvasSignal = canvasController.signal;
   try {
-    await canvasHistory.batch(async () => { await importCanvasFiles(files, position, { directory, availableNodes: availableNodes.value, signal: canvasSignal, flow }); });
+    await importAndSaveCanvas(async () => { await importCanvasFiles(files, position, { directory, availableNodes: availableNodes.value, signal: canvasSignal, flow }); });
     return true;
   } catch (error) {
     if (!canvasSignal.aborted) ElMessage.error(error instanceof Error ? error.message : "剪贴板内容导入失败");
@@ -1210,7 +1221,7 @@ function refreshInstalled(event: WindowEventMap["toonflow:plugin-installed"]) {
 
 const refreshNodeConfig = () => { void loadRemoteNodes(); };
 function warnUnsavedCanvas(event: BeforeUnloadEvent) {
-  if (!canvasDirty.value && !canvasSaveError.value) return;
+  if (!pendingCanvasImports && !canvasDirty.value && !canvasSaveError.value) return;
   event.preventDefault();
   event.returnValue = "";
 }
