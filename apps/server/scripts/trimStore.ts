@@ -55,7 +55,7 @@ async function rootFor(owner: string) {
   const parent = resolve(quotaRoot!, "privateTrim", owner), root = resolve(parent, "results");
   const [p, r, actualParent, actualRoot] = await Promise.all([lstat(parent), lstat(root), realpath(parent), realpath(root)]);
   if (actualParent !== parent || actualRoot !== root || !p.isDirectory() || p.isSymbolicLink() || p.uid !== 0 || (p.mode & 0o022)
-    || !r.isDirectory() || r.isSymbolicLink() || r.uid !== storeUid || r.gid !== appGid || (r.mode & 0o777) !== 0o750 || p.dev !== r.dev) throw new Error("裁剪存储目录不安全");
+    || !r.isDirectory() || r.isSymbolicLink() || r.uid !== storeUid || r.gid !== appGid || (r.mode & 0o777) !== 0o750 || p.dev !== r.dev || r.dev !== quotaInfo.dev) throw new Error("裁剪存储目录不安全");
   const project = await quotaProject(owner);
   if (await projectIdentity(root) !== project) throw new Error("裁剪存储项目配额不一致");
   for (let path = dirname(parent);;) {
@@ -84,8 +84,12 @@ await serveTrimSocket(socket, "trimStore", maxBytes, async request => {
     if (request.method === "POST") {
       const length = Number(request.headers.get("content-length"));
       if (!Number.isSafeInteger(length) || (seal ? length !== 0 : !request.body || length < 1 || length > maxBytes)) return deny(400);
-      const disk = await statfs(root, { bigint: true });
-      if (disk.bavail * disk.bsize < BigInt(2 * 1024 * 1024 * 1024 + length)) return deny(507);
+      const [volume, account] = await Promise.all([
+        statfs(quotaRoot!, { bigint: true }),
+        statfs(root, { bigint: true }),
+      ]);
+      if (volume.bavail * volume.bsize < BigInt(2 * 1024 * 1024 * 1024 + length)
+        || account.bavail * account.bsize < BigInt(length)) return deny(507);
       let created = false;
       try { await mkdir(folder, { mode: 0o750 }); created = true; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
