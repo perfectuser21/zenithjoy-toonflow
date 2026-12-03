@@ -207,9 +207,23 @@ def rejectStagingVerification(key):
             status = client.request('POST', '/api/ai/media/tasks/status',
                                     body={'directory': modelRequest['directory'], 'taskIds': [taskId],
                                           'resume': False, 'readOnly': True})
-            require(isinstance(status, list) and len(status) == 1 and status[0].get('taskId') == taskId
-                    and status[0].get('state') == 'succeeded', '原模型任务尚无确定终态')
-            outcomes.append({'case': case, 'taskId': taskId, 'state': 'succeeded'})
+            require(isinstance(status, list) and len(status) == 1 and isinstance(status[0], dict)
+                    and status[0].get('taskId') == taskId, '原模型任务身份无法核对')
+            task = status[0]
+            outcome = task.get('state')
+            # Older app images persist this explicit WAN submission rejection as interrupted.
+            if outcome != 'succeeded':
+                require(case == 'generation' and job['phase'] == 'submitted'
+                        and modelRequest['mediaType'] == 'video' and modelRequest['providerId'] == 'multiTenant'
+                        and modelRequest['modelId'] == 'wan3.0-video-prime'
+                        and outcome == 'interrupted' and task.get('resumable') is False and 'providerData' not in task
+                        and task.get('result') == {
+                            'code': 500, 'data': None,
+                            'message': '阿里云请求失败（HTTP 400）：Access denied, please make sure your account is in good standing. '
+                                       'For details, see: https://help.aliyun.com/zh/model-studio/error-code#overdue-payment',
+                        }, '原模型任务尚无确定终态')
+                outcome = 'submissionRejected'
+            outcomes.append({'case': case, 'taskId': taskId, 'state': outcome})
         verifyContainer(config, request, business['localOrigin'])
         verifyPublicCandidate(newPublicClient(business), localClient(business), request, bootId)
         rejection = {'result': 'verificationRejected', 'environment': 'staging',
