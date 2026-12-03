@@ -29,6 +29,10 @@ function platformAdminIds() {
   return new Set(ids.filter(id => userIdSchema.safeParse(id).success));
 }
 
+export function isNamedPlatformAdminId(userId: string) {
+  return platformAdminIds().has(userId);
+}
+
 function failedLogin(user: { failedAttempts: number; lockedUntil: number }, now: number) {
   const failedAttempts = user.lockedUntil ? 1 : user.failedAttempts + 1;
   return { failedAttempts, lockedUntil: failedAttempts >= 5 ? now + 60000 : 0 };

@@ -3,6 +3,8 @@ import { lstat, mkdir, opendir, readFile, realpath, rmdir, unlink } from "@toonf
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
 import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { withSharedAssetVolumeQuota } from "@/utils/workspace/quota";
+import { currentIdentity } from "@/utils/multiTenant/context";
 import { mentionAssetType, type MentionAsset, type MentionQuery } from "@/agent/mentionSources";
 
 const maxAssetBytes = 100 * 1024 * 1024;
@@ -10,14 +12,27 @@ type AssetSearch = { key: string; directory: string; offset: number; touched: nu
   timer: ReturnType<typeof setTimeout>; closing?: Promise<void> };
 const assetSearches = new Map<string, AssetSearch>();
 
-export async function getAssetsDirectory() {
+export function getAssetsDirectory(): Promise<string>;
+export function getAssetsDirectory(options: { create: false }): Promise<string | undefined>;
+export async function getAssetsDirectory({ create = true }: { create?: boolean } = {}) {
   const directory = join(dirname(conf.path), "assets");
-  try { return await realpath(directory); }
+  let actual: string;
+  try { actual = await realpath(directory); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!create) return undefined;
     await mkdir(directory, { recursive: true });
-    return realpath(directory);
+    actual = await realpath(directory);
   }
+  if (currentIdentity()?.role === "user" && actual !== directory) {
+    throw Object.assign(new Error("素材库目录无效"), { status: 403 });
+  }
+  return actual;
+}
+
+function withAssetCreation<T>(size: number, create: () => Promise<T>) {
+  if (currentIdentity()?.role !== "user") return create();
+  return withSharedAssetVolumeQuota(async () => await getAssetsDirectory({ create: false }) ?? dirname(conf.path), size, create);
 }
 
 async function resolveAssetPath(path: string) {
@@ -48,24 +63,29 @@ export async function readAssetFile(path: string, signal?: AbortSignal) {
 }
 
 export async function writeAssetFile(path: string, content: string | Uint8Array, revision?: string) {
-  if (Buffer.byteLength(content) > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
-  const target = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([target.path]);
-  try {
-    if (revision !== undefined) {
-      const current = createHash("sha256").update(await readAssetContents(target.path)).digest("hex");
-      if (current !== revision) throw Object.assign(new Error("素材已被修改，请重新读取后再更新"), { status: 409, code: "ESTALE" });
-    }
-    await writeWorkspaceFile(target.path, content, revision === undefined);
-    return { path: relative(target.directory, target.path).split(sep).join("/"), revision: createHash("sha256").update(content).digest("hex") };
-  } finally { release(); }
+  const size = Buffer.byteLength(content);
+  if (size > maxAssetBytes) throw new Error("素材文件不能超过 100 MB");
+  return withAssetCreation(size, async () => {
+    const target = await resolveAssetPath(path);
+    const release = lockWorkspaceFiles([target.path]);
+    try {
+      if (revision !== undefined) {
+        const current = createHash("sha256").update(await readAssetContents(target.path)).digest("hex");
+        if (current !== revision) throw Object.assign(new Error("素材已被修改，请重新读取后再更新"), { status: 409, code: "ESTALE" });
+      }
+      await writeWorkspaceFile(target.path, content, revision === undefined);
+      return { path: relative(target.directory, target.path).split(sep).join("/"), revision: createHash("sha256").update(content).digest("hex") };
+    } finally { release(); }
+  });
 }
 
 export async function createAssetDirectory(path: string) {
-  const target = await resolveAssetPath(path);
-  const release = lockWorkspaceFiles([target.path]);
-  try { await mkdir(target.path); }
-  finally { release(); }
+  await withAssetCreation(0, async () => {
+    const target = await resolveAssetPath(path);
+    const release = lockWorkspaceFiles([target.path]);
+    try { await mkdir(target.path); }
+    finally { release(); }
+  });
 }
 
 export async function moveAsset(path: string, target: string) {

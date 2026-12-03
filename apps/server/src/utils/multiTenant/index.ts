@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Application, Request, Response } from "express";
-import { adminWebSessionLifetimeMs, createMultiTenant } from "@toonflow/multi-tenant-auth";
+import { adminWebSessionLifetimeMs, createMultiTenant, isNamedPlatformAdminId } from "@toonflow/multi-tenant-auth";
 import type { AuthIdentity, ListUserOptions } from "@toonflow/multi-tenant-auth";
 import { createSourceMapping } from "@toonflow/multi-tenant-source-mapping";
 import type { SourceMapping } from "@toonflow/multi-tenant-source-mapping/config";
@@ -162,6 +162,10 @@ export async function authenticateWeb(req: Request): Promise<AuthIdentity | null
   return accessControl(() => control.authenticateWeb(cookie(req, "toonflowWebSession")));
 }
 
+export function canUseSharedAssetLibrary(user: AuthIdentity | null) {
+  return user?.role === "admin" || (user?.role === "user" && isNamedPlatformAdminId(user.id));
+}
+
 export async function userSession(req: Request) {
   const publicWeb = req.res?.locals.multiTenantWeb === true;
   if (publicWeb) assertUserRequest(req);
@@ -179,6 +183,7 @@ export async function userSession(req: Request) {
   }
   const enabled = isEnabled();
   return { user, publicWeb, enabled, host, agentEnabled: !enabled || canUseWorkspaceAgent(user),
+    sharedAssetLibraryEnabled: canUseSharedAssetLibrary(user),
     workspaceSkillsEnabled: canManageWorkspaceSkills(user), namedPlatformAdminLogin: publicWeb && namedPlatformAdminWebEnabled(req), registrationEnabled: await accessControl(() => control.getRegistrationEnabled()) };
 }
 
