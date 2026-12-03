@@ -169,6 +169,91 @@ jobs:
 
 
           class StagingRejectionTest(unittest.TestCase):
+              def test_rejection_requires_original_wan_submission_outcome(self):
+                  taskId = 'ffe68f3b-b597-4e57-b364-81dc1bf98e3a'
+                  bootId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                  message = ('阿里云请求失败（HTTP 400）：Access denied, please make sure your account is in good standing. '
+                             'For details, see: https://help.aliyun.com/zh/model-studio/error-code#overdue-payment')
+                  response = {'taskId': taskId, 'state': 'interrupted', 'resumable': False,
+                              'result': {'code': 500, 'data': None, 'message': message}}
+                  for status, phase, model, outcome in (
+                      (response, 'submitted', 'wan3.0-video-prime', 'submissionRejected'),
+                      ({'taskId': taskId, 'state': 'succeeded'}, 'submitted', 'wan3.0-video-prime', 'succeeded'),
+                      (response, 'prepared', 'wan3.0-video-prime', None),
+                      (response, 'generated', 'wan3.0-video-prime', None),
+                      (response, 'submitted', 'another-video-model', None),
+                      ({**response, 'taskId': bootId}, 'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'state': 'submissionRejected'}, 'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'resumable': True}, 'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'providerData': {'taskId': 'upstream'}}, 'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'result': {**response['result'], 'data': []}}, 'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'result': {**response['result'], 'message': message + '\nextra'}},
+                       'submitted', 'wan3.0-video-prime', None),
+                      ({**response, 'result': {**response['result'], 'message': 'terminated'}},
+                       'submitted', 'wan3.0-video-prime', None),
+                  ):
+                      with self.subTest(status=status, phase=phase, model=model), tempfile.TemporaryDirectory() as directory:
+                          state = Path(directory)
+                          origin = releaseHost.publicOrigins['staging']
+                          request = {'environment': 'staging', 'sourceSha': 'a' * 40, 'image': 'candidate',
+                                     'runId': '42', 'runAttempt': '1'}
+                          backup = {'backupId': '1' * 19, 'backupVerified': True, 'restoreVerified': True,
+                                    'quotaRestoreVerified': True}
+                          payload = {'directory': '/verification/workspace', 'mediaType': 'video',
+                                     'providerId': 'multiTenant', 'modelId': model}
+                          config = {'environment': 'staging', 'publicOrigin': origin, 'stateDirectory': str(state),
+                                    'backupDirectory': str(state), 'businessConfig': state / 'business.json'}
+                          documents = {
+                              'identity.json': {'environment': 'staging'},
+                              'business.json': {'environment': 'staging', 'publicOrigin': origin, 'localOrigin': 'local'},
+                              '42-1.json': {'phase': 'verifying', 'request': request, 'backup': backup},
+                              'diagnostic-42-1.json': {'exit': 1},
+                              'generation-42-1.json': {
+                                  'phase': phase, 'request': request, 'taskId': taskId, 'bootId': bootId,
+                                  'publicOrigin': origin, 'requestSha256': hashlib.sha256(
+                                      json.dumps({**payload, 'taskId': taskId}, sort_keys=True).encode()).hexdigest(),
+                              },
+                              backup['backupId'] + '/receipt.json': backup,
+                          }
+                          (state / backup['backupId']).mkdir()
+                          (state / 'release.lock').touch()
+                          for path, document in documents.items():
+                              (state / path).write_text(json.dumps(document))
+                          journal = state / '42-1.json'
+                          original = journal.read_bytes()
+                          marker = state / 'rejected-42-1.json'
+                          account = {'userId': 'test-account'}
+                          client = unittest.mock.Mock()
+                          client.request.return_value = [status]
+                          with ExitStack() as patches:
+                              for name, mock in {
+                                  'rootJson': {'side_effect': lambda path, private=False: config
+                                               if path == releaseHost.configPath else json.loads(Path(path).read_text())},
+                                  'validateBusinessConfig': {}, 'rootFile': {}, 'verifyContainer': {},
+                                  'verifyPublicCandidate': {'return_value': bootId}, 'localClient': {},
+                                  'validateGenerationConfig': {'return_value': (payload, {}, account)},
+                                  'studioGenerationCase': {'return_value': ({}, {}, {})},
+                                  'newPublicClient': {'return_value': client},
+                              }.items():
+                                  patches.enter_context(patch.object(releaseHost, name, **mock))
+                              patches.enter_context(patch.object(releaseHost.os, 'geteuid', return_value=0))
+                              if outcome is None:
+                                  with self.assertRaises(RuntimeError):
+                                      releaseHost.rejectStagingVerification('42-1')
+                                  self.assertFalse(marker.exists())
+                              else:
+                                  releaseHost.rejectStagingVerification('42-1')
+                                  client.login.assert_called_once_with(account)
+                                  client.request.assert_called_once_with('POST', '/api/ai/media/tasks/status', body={
+                                      'directory': payload['directory'], 'taskIds': [taskId], 'resume': False, 'readOnly': True,
+                                  })
+                                  self.assertTrue(releaseHost.resolvedTransaction(state, journal, 'staging'))
+                                  rejected = json.loads(marker.read_text())
+                                  self.assertEqual(rejected['result'], 'verificationRejected')
+                                  self.assertEqual(rejected['tasks'], [{'case': 'generation', 'taskId': taskId, 'state': outcome}])
+                                  self.assertNotIn('receipt', rejected)
+                              self.assertEqual(journal.read_bytes(), original)
+
               def test_staging_rejection_reads_submitted_video_before_image_reservation(self):
                   with tempfile.TemporaryDirectory() as directory:
                       state = Path(directory)
