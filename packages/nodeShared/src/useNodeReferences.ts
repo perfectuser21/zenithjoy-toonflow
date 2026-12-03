@@ -94,13 +94,12 @@ export function useNodeReferences(handleId = "in") {
     if (!disposed) return referenceMentions.value.find(item => item.id === referenceId);
   }
 
-  async function selectAssetReference() {
+  const selectAssetReference = selectNodeAsset && (async () => {
     if (disposed || findNode(id) !== node) return;
-    if (!selectNodeAsset) throw new Error("当前画布未提供全局素材库选择能力");
     const source = await selectNodeAsset(id, handleId);
     await nextTick();
     if (!disposed && source) return referenceMentions.value.find(item => item.id === referenceKey(source));
-  }
+  });
 
   useNodeEvent().on(`input:${handleId}`, (values) => {
     inputValues.value = values;

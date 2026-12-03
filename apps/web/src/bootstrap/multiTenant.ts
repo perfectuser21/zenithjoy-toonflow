@@ -6,7 +6,7 @@ import type { UserSession } from "@toonflow/multi-tenant-user-web/types";
 import { webBrand } from "@/lib/branding";
 import http from "@/lib/http";
 import { actualPlatform } from "@/lib/platform";
-import { agentEnabled, currentUser, publicWeb, hostWeb, workspaceSkillsEnabled } from "@/stores/multiTenant";
+import { agentEnabled, currentUser, publicWeb, hostWeb, sharedAssetLibraryEnabled, workspaceSkillsEnabled } from "@/stores/multiTenant";
 
 export async function initializeMultiTenant(): Promise<{ session: UserSession; app: App<Element> | undefined }> {
   const hostWindow = window as Window & { toonflowHostReady?: Promise<void> };
@@ -17,6 +17,7 @@ export async function initializeMultiTenant(): Promise<{ session: UserSession; a
   hostWeb.value = session.host;
   agentEnabled.value = session.agentEnabled ?? (!session.enabled || session.user?.role === "admin");
   workspaceSkillsEnabled.value = session.workspaceSkillsEnabled ?? false;
+  sharedAssetLibraryEnabled.value = !session.enabled || session.sharedAssetLibraryEnabled === true;
   let app: App<Element> | undefined;
 
   const adminPath = /^#\/multiTenant(?:\/|$)/.test(window.location.hash);

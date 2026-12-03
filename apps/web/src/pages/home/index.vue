@@ -18,8 +18,8 @@
           <component :is="section.icon" :size="18" aria-hidden="true" />
           <span class="sidebarText">{{ translate(section.label) }}</span>
         </button>
-        <hr v-if="currentUser?.role !== 'user'" class="sidebarDivider" />
-        <button v-if="currentUser?.role !== 'user'" class="sidebarItem" :class="{ active: assetsVisible }" type="button" aria-label="素材库" title="素材库" aria-haspopup="dialog" :aria-expanded="assetsVisible" @click="assetsVisible = true">
+        <hr v-if="sharedAssetLibraryEnabled" class="sidebarDivider" />
+        <button v-if="sharedAssetLibraryEnabled" class="sidebarItem" :class="{ active: assetsVisible }" type="button" aria-label="素材库" title="素材库" aria-haspopup="dialog" :aria-expanded="assetsVisible" @click="assetsVisible = true">
           <icon-library-photo :size="18" aria-hidden="true" />
           <span class="sidebarText">素材库</span>
         </button>
@@ -115,7 +115,7 @@
         </el-main>
       </div>
     </el-scrollbar>
-    <assetLibraryDialog v-if="currentUser?.role !== 'user'" v-model="assetsVisible" />
+    <assetLibraryDialog v-if="sharedAssetLibraryEnabled" v-model="assetsVisible" />
     <settings ref="settingsDialog" v-model="settingsVisible" />
     <mobileConnect v-if="!publicWeb" v-model="mobileConnectVisible" />
     <workspacePicker ref="relocationPicker" hideTrigger />
@@ -143,7 +143,7 @@ import type { AgentAttachment } from "@/components/agent/types";
 import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/server/channel";
 import { appBrand, isBrowserWeb } from "@/lib/branding";
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
-import { agentEnabled, currentUser, publicWeb } from "@/stores/multiTenant";
+import { agentEnabled, publicWeb, sharedAssetLibraryEnabled } from "@/stores/multiTenant";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { deviceHubEnabled, mobileConnection, mobileConnectionLabel } from "@/lib/mobile";
 import useWorkspaceFiles from "@/lib/workspaceFiles";

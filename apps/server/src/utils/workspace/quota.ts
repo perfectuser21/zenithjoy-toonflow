@@ -11,6 +11,13 @@ const maxQueuedWrites = 8;
 let quotaWriteTail = Promise.resolve();
 let queuedWrites = 0;
 
+async function assertVolumeFreeBytes(directory: string, requiredBytes: bigint) {
+  const volume = await statfs(directory, { bigint: true });
+  if (volume.bavail * volume.bsize < BigInt(minimumFreeBytes) + requiredBytes) {
+    throw Object.assign(new Error("服务器剩余空间不足，请稍后重试"), { status: 507 });
+  }
+}
+
 async function runQuotaWrite<T>(write: () => Promise<T>): Promise<T> {
   if (queuedWrites >= maxQueuedWrites) {
     throw Object.assign(new Error("工作区写入请求过多，请稍后重试"), { status: 429 });
@@ -27,6 +34,13 @@ async function runQuotaWrite<T>(write: () => Promise<T>): Promise<T> {
     queuedWrites--;
     finished.resolve();
   }
+}
+
+export function withSharedAssetVolumeQuota<T>(getDirectory: () => Promise<string>, size: number, action: () => Promise<T>) {
+  return runQuotaWrite(async () => {
+    await assertVolumeFreeBytes(await getDirectory(), BigInt(size));
+    return action();
+  });
 }
 
 function within(root: string, path: string) {
@@ -90,10 +104,7 @@ export async function withWorkspaceQuota<T>(path: string, requested: number | ((
       if (current - (existing?.size ?? 0) + size > quotaBytes) throw Object.assign(new Error("工作区存储空间已满，请释放空间后重试"), { status: 507 });
       const requiredBytes = BigInt(size);
       // On ext4 with project quotas, statfs under the account reports its project space.
-      const volume = await statfs(workspaces, { bigint: true });
-      if (volume.bavail * volume.bsize < BigInt(minimumFreeBytes) + requiredBytes) {
-        throw Object.assign(new Error("服务器剩余空间不足，请稍后重试"), { status: 507 });
-      }
+      await assertVolumeFreeBytes(workspaces, requiredBytes);
       const project = await statfs(root, { bigint: true });
       if (project.bavail * project.bsize < requiredBytes) {
         throw Object.assign(new Error("工作区存储空间已满，请释放空间后重试"), { status: 507 });

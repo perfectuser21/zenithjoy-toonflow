@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import type { Socket } from "node:net";
 import { posix } from "node:path";
 import type { AuthIdentity } from "@toonflow/multi-tenant-auth";
-import { authenticateHost, authenticateWeb } from "./index";
+import { authenticateHost, authenticateWeb, canUseSharedAssetLibrary } from "./index";
 import { creationPort, isEnabled } from "./mode";
 import { errorFromCause } from "@/lib/responseFormat";
 import { getAppOrigin } from "@/utils/mcp/control";
@@ -21,6 +21,10 @@ const runtimes = new WeakMap<Application, Runtime>();
 const userRoutes = new Set(["register", "login", "session", "logout", "host"].map(name => `/api/multitenant/user/${name}`));
 const controlRoutes = new Set(["status", "setup", "login", "logout", "state", "enabled", "registration", "hostsession"].map(name => `/api/multitenant/${name}`));
 const userReadRoutes = new Set(["/api/ai/models", "/api/ai/media/models", "/api/multitenant/user/balance", "/api/nodes/get", "/api/nodes/files", "/api/ext/list", "/api/ext/read", "/api/tools/get"]);
+const sharedAssetRoutes = new Set([
+  "GET /api/assets/list", "GET /api/assets/read", "HEAD /api/assets/read",
+  "PUT /api/assets/save", "POST /api/assets/mkdir",
+]);
 const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
 const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/ai/media/background/frame", "/api/ai/media/background/plan", "/api/ai/media/background/prepare",
@@ -208,9 +212,10 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   const settingsRoute = path === "/api/settings/get" && req.method === "GET" || path === "/api/settings/save" && req.method === "PUT";
   const isolatedTrim = canAccessTrimRoute(path, req.method);
   const tenantAgent = canUseWorkspaceAgent(user) && tenantAgentRoutes.has(`${req.method} ${path}`);
+  const sharedAsset = sharedAssetRoutes.has(`${req.method} ${path}`) && canUseSharedAssetLibrary(user);
   const ownNotionSource = req.method === "POST" && path === "/api/ai/ipworkflow/notionsource";
   const ownQianchuan = req.method === "POST" && qianchuanRoutes.has(path);
-  if (fileRoute || settingsRoute || ownNotionSource || ownQianchuan || isolatedTrim || tenantAgent || backgroundBeta || backgroundProduction || backgroundReadOnly || req.method === "GET" && userReadRoutes.has(path)
+  if (fileRoute || settingsRoute || ownNotionSource || ownQianchuan || isolatedTrim || tenantAgent || sharedAsset || backgroundBeta || backgroundProduction || backgroundReadOnly || req.method === "GET" && userReadRoutes.has(path)
     || req.method === "POST" && modelWriteRoutes.has(path) || communityReads.has(path) && ["GET", "POST"].includes(req.method)) return runWithIdentity(user, next);
   throw Object.assign(new Error("当前账号尚未开放此功能"), { status: 403 });
 }
