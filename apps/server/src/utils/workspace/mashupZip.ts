@@ -48,7 +48,7 @@ function sameFile(left: Stats, right: Stats) {
     && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
 
-async function inspectFile(directory: string, item: Item): Promise<PreparedFile> {
+export async function inspectMashupFile(directory: string, item: Item): Promise<PreparedFile> {
   const assets = resolve(directory, "assets");
   if (!isWithin(assets, resolve(directory, item.path))) fail(`成片「${item.name}」不在当前项目的素材目录内`, 403);
   try {
@@ -84,7 +84,7 @@ export async function prepareMashupZip(actor: string, directory: string, items: 
     const name = item.name.toLowerCase();
     if (names.has(name)) fail(`成片名称重复「${item.name}」`, 400);
     names.add(name);
-    files.push(await inspectFile(directory, item));
+    files.push(await inspectMashupFile(directory, item));
   }
   const now = Date.now();
   for (const [id, ticket] of tickets) {
@@ -131,7 +131,7 @@ export function releaseMashupZip(batch: Ticket) {
 export async function streamMashupZip(batch: Ticket, directory: string, response: Response) {
   if (directory !== batch.directory) fail("项目位置已变更，请重新点击下载", 409);
   for (const expected of batch.files) {
-    const current = await inspectFile(directory, expected.item);
+    const current = await inspectMashupFile(directory, expected.item);
     if (current.path !== expected.path || !sameFile(expected.info, current.info)) fail(`成片「${expected.item.name}」在下载前发生了变化`, 409);
   }
 

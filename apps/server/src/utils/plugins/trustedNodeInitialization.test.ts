@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "@toonflow/file";
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "@toonflow/file";
 import type { ModelMap, ModelType } from "@toonflow/multi-tenant-gateway";
 import express from "express";
 import { unzipSync } from "fflate";
@@ -1104,6 +1104,42 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       expect(details).toContain("codec_name=h264\nwidth=1080\nheight=1920\n");
       expect(Number(details.match(/duration=(.+)/)?.[1])).toBeCloseTo(0.75, 2);
     }
+    const firstResult = clips[0]!;
+    const promote = generating.page.locator('xpath=//button[normalize-space(.)="转为素材" and not(@disabled)]');
+    const promotionResponse = () => generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/promoteMashupAsset");
+    const savedAsset = promotionResponse();
+    await promote.click();
+    const promotion = await savedAsset;
+    expect(promotion.status()).toBe(200);
+    const receipt = z.object({ data: z.object({ path: z.string(), alreadySaved: z.literal(false) }) }).parse(await promotion.json());
+    const asset = join(root, "assets", receipt.data.path);
+    expect((await readFile(asset)).equals(originals.get(firstResult.name)!)).toBe(true);
+    const repeated = promotionResponse();
+    await promote.click();
+    expect(await (await repeated).json()).toMatchObject({ data: { path: receipt.data.path, alreadySaved: true } });
+    expect((await readdir(join(root, "assets"))).filter(name => name.startsWith("001_A01-B01_"))).toEqual([receipt.data.path]);
+
+    const deleteResult = generating.page.locator('xpath=//button[normalize-space(.)="删除成片" and not(@disabled)]');
+    const confirmResult = (label: string) => generating.page.locator(`xpath=//*[@role="dialog"]//button[normalize-space(.)=${JSON.stringify(label)}]`);
+    await deleteResult.click();
+    await confirmResult("取消").click();
+    expect(await generating.page.$$eval(`${resultSelector} option`, options => options.length)).toBe(100);
+    await deleteResult.click();
+    await confirmResult("删除").click();
+    await generating.page.waitForSelector('xpath=//*[@role="status" and normalize-space(.)="已删除成片"]', { visible: true });
+    expect(await readFile(join(project.directory, firstResult.url)).catch((error: NodeJS.ErrnoException) => error.code)).toBe("ENOENT");
+    expect((await readFile(asset)).equals(originals.get(firstResult.name)!)).toBe(true);
+    expect((await savedNodeData("mashup")).mashup.batch.results[0]).toBeNull();
+    const afterDelete = await openCanvas();
+    expect(await afterDelete.page.$$eval(`${resultSelector} option`, options => options.map(option => option.textContent))).toEqual(names.slice(1));
+    await afterDelete.context.close();
+    await generating.page.locator('xpath=//button[normalize-space(.)="生成成片" and not(@disabled)]').click();
+    await generating.page.waitForSelector(downloadButton, { visible: true, timeout: 15000 });
+    clips[0] = (await savedNodeData("mashup")).mashup.batch.results[0];
+    expect(clips[0]).toMatchObject({ name: firstResult.name, mimeType: "video/mp4" });
+    expect(clips[0]!.url).not.toBe(firstResult.url);
+    originals.set(firstResult.name, await readFile(join(project.directory, clips[0]!.url)));
+
     const concat = generating.page.locator(".videoConcatNode button.primary:not([disabled])");
     await concat.setTimeout(5000).click();
     await generating.page.waitForSelector('.videoConcatNode a[download="合成成片.mp4"]');
@@ -1347,6 +1383,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(nativeDownloads).toEqual([200, 200]);
     expect(await readdir(downloads)).toEqual(files);
 
+    await page.locator('xpath=//button[normalize-space(.)="删除成片" and not(@disabled)]').click();
+    await page.locator('xpath=//*[@role="dialog"]//button[normalize-space(.)="删除"]').click();
+    await page.waitForSelector('xpath=//*[@role="status" and normalize-space(.)="已删除列表中的成片，原文件保留"]', { visible: true });
+    expect((await readFile(join(project.directory, clips[0]!.url))).equals(originals.get(clips[0]!.name)!)).toBe(true);
+    expect((await readFile(join(project.directory, clips[1]!.url))).equals(originals.get(clips[1]!.name)!)).toBe(true);
+
     const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
     const { default: conf } = await import("../conf");
     const tenants = createMultiTenant(root);
@@ -1356,6 +1398,19 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const customerProject = { ...project, directory: join(root, "multiTenant", "workspaces", customer.id, "studio") };
     await mkdir(join(customerProject.directory, "assets"), { recursive: true });
     const customerCanvas = join(customerProject.directory, "旧画布.json");
+    const customerMashup = { name: "001_权限验收.mp4", url: `assets/customerMashup/${randomUUID()}.mp4`, mimeType: "video/mp4" };
+    const customerMashupPath = join(customerProject.directory, customerMashup.url);
+    const customerMashupSize = 200 * 1024 * 1024;
+    await mkdir(join(customerProject.directory, "assets", "customerMashup"));
+    await writeFile(customerMashupPath, sourceVideoBytes);
+    const paddedVideo = await open(customerMashupPath, "r+");
+    try {
+      const box = Buffer.alloc(8);
+      box.writeUInt32BE(customerMashupSize - sourceVideoBytes.length);
+      box.write("free", 4);
+      await paddedVideo.write(box, 0, box.length, sourceVideoBytes.length);
+      await paddedVideo.truncate(customerMashupSize + 1);
+    } finally { await paddedVideo.close(); }
     const guidedSource = "assets/guidedFixture.mp4";
     trimReview = { request: { directory: customerProject.directory, operationId: randomUUID(), source: sceneSource, start: 0, end: 1 }, state: "notFound" };
     const pendingTrim = { ...trimReview.request, ownerId: customer.id, canvasPath: "旧画布.json" };
@@ -1379,6 +1434,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           data: { outputs: { video: { dataType: "VIDEO", value: { url: guidedSource, mimeType: "video/mp4" } } } } },
         { id: "customerAnalysis", type: "remote-frameAnalysisNode", position: { x: 730, y: 200 },
           data: { frameAnalysis: { aiEnabled: false } } },
+        { id: "customerMashup", type: "remote-mashupNode", position: { x: 1200, y: 1700 }, data: { mashup: {
+          groups: [{ name: "A", clips: [] }, { name: "B", clips: [] }], limit: 1,
+          batch: { key: "", target: 1, results: [customerMashup], resolution: "1080p" },
+        } } },
       ],
     }));
     await tenants.writeUserSettings(customer.id, {
@@ -1469,6 +1528,29 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         expect(sessionCookie?.session).toBe(true);
         await tenantPage.waitForSelector(".workspacePage:not([inert]) .canvasPanel:not([inert]), .el-result", { visible: true, timeout: 15000 });
         if (!simulateCatalogOutage) {
+          const promoteAsCustomer = (directory: string) => tenantPage.evaluate(async (directory, path) => {
+            const response = await fetch("/api/workspaces/promoteMashupAsset", {
+              method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+              body: JSON.stringify({ directory, canvasPath: "旧画布.json", nodeId: "customerMashup", path }),
+            });
+            return { status: response.status, body: await response.json() };
+          }, directory, customerMashup.url);
+          expect((await promoteAsCustomer(customerProject.directory)).status).toBe(403);
+          process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS = customer.id;
+          try {
+            expect((await promoteAsCustomer(project.directory)).status).toBe(403);
+            expect((await promoteAsCustomer(customerProject.directory)).status).toBe(413);
+            const clip = await open(customerMashupPath, "r+");
+            try { await clip.truncate(customerMashupSize); } finally { await clip.close(); }
+            const savedAsset = await promoteAsCustomer(customerProject.directory);
+            expect(savedAsset.status).toBe(200);
+            const { data: { path } } = z.object({ data: z.object({ path: z.string() }) }).parse(savedAsset.body);
+            expect((await stat(join(root, "assets", path))).size).toBe(customerMashupSize);
+            expect((await stat(customerMashupPath)).size).toBe(customerMashupSize);
+          } finally {
+            if (browserAdminIds === undefined) delete process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS;
+            else process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS = browserAdminIds;
+          }
           const skillRequests = (admitted: boolean) => tenantPage.evaluate(async input => {
             const headers = { "Content-Type": "application/json", "x-toonflow-workspace": "1" };
             const list = (directory: string) => fetch("/api/agent/skills?" + new URLSearchParams({ directory }), { headers });

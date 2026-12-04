@@ -132,7 +132,7 @@
 
 <script setup lang="ts">
 import { t, translate } from "@toonflow/i18n/vue";
-import { computed, markRaw, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, inject, markRaw, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
 import axios from "axios";
 import { debounce } from "lodash-es";
 import { ElMessage } from "element-plus";
@@ -168,7 +168,8 @@ import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
 import { loadNodeComponent } from "./loadNodeComponent";
 import { useCanvasHistory } from "./useCanvasHistory";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
-import { remapNodeReferences } from "./canvasFiles";
+import { readCanvasFiles, remapNodeReferences } from "./canvasFiles";
+import { referencedCanvasAssets } from "@/pages/workspace/canvasFile";
 import { readClipboardFiles, readClipboardText, writeClipboardImage } from "@/lib/clipboard";
 import nodeMenu from "./components/nodeMenu.vue";
 import remoteNode from "./components/remoteNode.vue";
@@ -185,7 +186,7 @@ import { finishGroupDrag, fitGroupBounds, getSelectionTree } from "./selectionNo
 import type { NodeOutput } from "@toonflow/nodes-scaffold/values";
 import { validateConnection, type NodeConnectionFeedback, type NodeHandle } from "@toonflow/nodes-scaffold/connection";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
-import type { NodeDocumentContext, NodeDocumentState } from "@toonflow/nodes-scaffold/nodeDocument";
+import type { NodeDocumentContext, NodeDocumentState, NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { sharedAssetLibraryEnabled } from "@/stores/multiTenant";
@@ -414,15 +415,45 @@ const { createCanvasContext, getNodeRevision } = useCanvasTools({
 function getCanvasContext() {
   return canvasId.value || canvasMenuRef.value?.initialized ? createCanvasContext(canvasId.value, canvasController.signal, workspaceController.signal) : undefined;
 }
+const workspaceAssetNodes = inject<(() => { id: string; data?: unknown }[])>("workspaceAssetNodes", () => canvasHistory.getRetainedNodes());
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
 provide("canvas", getCanvasContext);
-provide("nodePersistence", () => {
+provide<() => NodePersistenceContext | undefined>("nodePersistence", () => {
   const directory = project.value?.directory;
   const canvasPath = canvasId.value;
   if (!directory || !canvasPath) return;
   return {
     directory,
     canvasPath,
+    promoteMashupResult: sharedAssetLibraryEnabled.value ? async (nodeId: string, path: string) => {
+      try {
+        const { data } = await axios.post<{ data: { alreadySaved: boolean } }>("/api/workspaces/promoteMashupAsset", { directory, canvasPath, nodeId, path },
+          { headers: { "x-toonflow-workspace": "1" } });
+        void assetLibraryRef.value?.refreshAssets();
+        return data.data;
+      } catch (error) {
+        if (axios.isAxiosError<{ message?: string }>(error)) throw new Error(error.response?.data.message || error.message);
+        throw error;
+      }
+    } : undefined,
+    async releaseMashupResult(nodeId: string, path: string) {
+      if (!path.startsWith(`assets/${nodeId}/`) || !/^assets\/[\w-]+\/[a-f\d-]{36}\.mp4$/.test(path)) return "retained";
+      const sameCanvas = () => project.value?.directory === directory && canvasId.value === canvasPath;
+      if (!sameCanvas()) throw new Error("画布已切换，原文件已保留");
+      const files = useWorkspaceFiles(directory);
+      const canvases = await readCanvasFiles(files);
+      if (!sameCanvas()) throw new Error("画布已切换，原文件已保留");
+      const referenced = referencedCanvasAssets([...canvases.flatMap(canvas => canvas.data.nodes), ...workspaceAssetNodes()]);
+      for (const reference of referenced) if (reference === path.toLowerCase()) return "retained";
+      await files.remove(path).catch((error: unknown) => {
+        if (axios.isAxiosError<{ data?: { code?: string }; message?: string }>(error)) {
+          if (error.response?.data.data?.code === "ENOENT") return;
+          throw new Error(error.response?.data.message || error.message);
+        }
+        throw error;
+      });
+      return "deleted";
+    },
     async save(signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (project.value?.directory !== directory || canvasId.value !== canvasPath) throw new Error("画布已切换，无法保存节点任务");

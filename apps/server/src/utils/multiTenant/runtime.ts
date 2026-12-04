@@ -21,9 +21,10 @@ const runtimes = new WeakMap<Application, Runtime>();
 const userRoutes = new Set(["register", "login", "session", "logout", "host"].map(name => `/api/multitenant/user/${name}`));
 const controlRoutes = new Set(["status", "setup", "login", "logout", "state", "enabled", "registration", "hostsession"].map(name => `/api/multitenant/${name}`));
 const userReadRoutes = new Set(["/api/ai/models", "/api/ai/media/models", "/api/multitenant/user/balance", "/api/nodes/get", "/api/nodes/files", "/api/ext/list", "/api/ext/read", "/api/tools/get"]);
+const mashupPromotionPath = "/api/workspaces/promotemashupasset";
 const sharedAssetRoutes = new Set([
   "GET /api/assets/list", "GET /api/assets/read", "HEAD /api/assets/read",
-  "PUT /api/assets/save", "POST /api/assets/mkdir",
+  "PUT /api/assets/save", "POST /api/assets/mkdir", `POST ${mashupPromotionPath}`,
 ]);
 const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
@@ -208,7 +209,7 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
     res.locals.backgroundAllowNew = backgroundBeta || backgroundProduction && productionRequested;
   }
   if (user.role === "admin") return runWithIdentity(user, next);
-  const fileRoute = path.startsWith("/api/workspaces/") && path !== "/api/workspaces/files/reveal";
+  const fileRoute = path.startsWith("/api/workspaces/") && path !== "/api/workspaces/files/reveal" && path !== mashupPromotionPath;
   const settingsRoute = path === "/api/settings/get" && req.method === "GET" || path === "/api/settings/save" && req.method === "PUT";
   const isolatedTrim = canAccessTrimRoute(path, req.method);
   const tenantAgent = canUseWorkspaceAgent(user) && tenantAgentRoutes.has(`${req.method} ${path}`);

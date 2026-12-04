@@ -370,7 +370,7 @@ async function saveAsset() {
   }
 }
 
-defineExpose({ openSave });
+defineExpose({ openSave, refreshAssets });
 </script>
 
 <style lang="scss" scoped>

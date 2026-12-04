@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, opendir, readFile, realpath, rmdir, unlink } from "@toonflow/file";
+import { constants, copyFile, createReadStream, lstat, mkdir, opendir, readFile, realpath, rmdir, unlink } from "@toonflow/file";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
 import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { withSharedAssetVolumeQuota } from "@/utils/workspace/quota";
+import { inspectMashupFile } from "@/utils/workspace/mashupZip";
 import { currentIdentity } from "@/utils/multiTenant/context";
 import { mentionAssetType, type MentionAsset, type MentionQuery } from "@/agent/mentionSources";
 
@@ -77,6 +78,36 @@ export async function writeAssetFile(path: string, content: string | Uint8Array,
       return { path: relative(target.directory, target.path).split(sep).join("/"), revision: createHash("sha256").update(content).digest("hex") };
     } finally { release(); }
   });
+}
+
+async function hashAssetFile(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function promoteMashupAsset(directory: string, item: { name: string; path: string }) {
+  const sourcePath = resolve(directory, item.path);
+  const name = Array.from(item.name.replace(/\.mp4$/i, "")).slice(0, 42).join("");
+  const path = `${name}_${basename(item.path, ".mp4")}.mp4`;
+  const target = await resolveAssetPath(path);
+  const release = lockWorkspaceFiles([sourcePath, target.path]);
+  try {
+    const source = await inspectMashupFile(directory, item);
+    if (source.path !== sourcePath) throw Object.assign(new Error("成片文件不在混剪节点目录内"), { status: 403 });
+    if (source.info.size > 200 * 1024 * 1024) throw Object.assign(new Error("混剪成片不能超过 200 MB"), { status: 413 });
+    const existing = await lstat(target.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (existing) {
+      if (!existing.isFile() || existing.size !== source.info.size || await hashAssetFile(target.path) !== await hashAssetFile(source.path)) {
+        throw Object.assign(new Error("素材库存在同名文件，请先重命名现有素材"), { status: 409 });
+      }
+      return { path, alreadySaved: true };
+    }
+    await withAssetCreation(source.info.size, () => copyFile(source.path, target.path, constants.COPYFILE_EXCL));
+    return { path, alreadySaved: false };
+  } finally { release(); }
 }
 
 export async function createAssetDirectory(path: string) {
