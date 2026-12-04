@@ -9,6 +9,8 @@ import time
 
 quantum = 1024 * 1024
 reserve = 1024 ** 3
+restoreCowBytes = 256 * quantum
+restoreScratchReserve = restoreCowBytes + 64 * quantum
 
 
 def scanVolume(source, timeout=90):
@@ -30,11 +32,33 @@ def scanVolume(source, timeout=90):
             'estimatedPayloadBytes': nonzero * quantum}
 
 
-def capsuleSize(config):
-    size = config.get('backupCapsuleBytes')
-    if type(size) is not int or not 256 * 1024 ** 2 <= size <= 64 * 1024 ** 3 or size % quantum:
+def capsuleSize(config, estimatedPayloadBytes):
+    ceiling = config.get('backupCapsuleBytes')
+    if type(ceiling) is not int or not 256 * quantum <= ceiling <= 64 * reserve or ceiling % quantum:
         raise RuntimeError('explicit bounded backup capsule capacity required')
+    if type(estimatedPayloadBytes) is not int or estimatedPayloadBytes < 0:
+        raise RuntimeError('invalid backup payload estimate')
+    # Allow for ext4 metadata before formatting. The mounted free space is checked separately.
+    margin = (estimatedPayloadBytes + 19) // 20
+    required = estimatedPayloadBytes + restoreScratchReserve + margin
+    size = ((required + quantum - 1) // quantum) * quantum
+    if size > ceiling:
+        raise RuntimeError(f'configured backup capsule too small for estimated contents ({size} bytes required, {ceiling} bytes configured)')
     return size
+
+
+def requireRestoreOverlay():
+    if not Path('/dev/mapper/control').is_char_device():
+        raise RuntimeError('device mapper control unavailable')
+    for tool in ('losetup', 'blockdev'):
+        subprocess.run([tool, '--version'], check=True, capture_output=True, timeout=15)
+    targets = subprocess.run(['dmsetup', 'targets'], check=True, capture_output=True, text=True, timeout=15)
+    if any(line.split()[:1] == ['snapshot'] for line in targets.stdout.splitlines()):
+        return
+    # Some hosts load dm_snapshot on first use. Check that it can be loaded without changing the host.
+    if Path('/proc/sys/kernel/modules_disabled').read_text().strip() != '0':
+        raise RuntimeError('device mapper snapshot target unavailable')
+    subprocess.run(['modprobe', '--dry-run', 'dm_snapshot'], check=True, capture_output=True, timeout=15)
 
 
 def requireCapsuleFilesystem(directory):
@@ -47,8 +71,9 @@ def requireCapsuleFilesystem(directory):
 
 def requireSpace(directory, required):
     stats = os.statvfs(directory)
-    if stats.f_bavail * stats.f_frsize < required:
-        raise RuntimeError('insufficient bounded backup storage')
+    available = stats.f_bavail * stats.f_frsize
+    if available < required:
+        raise RuntimeError(f'insufficient bounded backup storage ({available} bytes available, {required} bytes required)')
 
 
 def sparseCopy(source, target, timeout=90, *, maxPayloadBytes=None, contentDigest=None):
@@ -71,7 +96,8 @@ def sparseCopy(source, target, timeout=90, *, maxPayloadBytes=None, contentDiges
                 if chunk != zero[:len(chunk)]:
                     nonzero += 1
                     if maxPayloadBytes is not None and nonzero * quantum > maxPayloadBytes:
-                        raise RuntimeError('insufficient bounded backup storage')
+                        raise RuntimeError('insufficient bounded backup storage '
+                                           f'({maxPayloadBytes} bytes available for payload, at least {nonzero * quantum} bytes required)')
                     written = 0
                     while written < len(chunk):
                         count = os.pwrite(fd, chunk[written:], offset + written)

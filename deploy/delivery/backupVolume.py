@@ -10,7 +10,8 @@ import subprocess
 import sys
 import time
 from releasePolicy import requireQuotaVolume
-from volumeSnapshot import requireSpace, sparseCopy, capsuleSize, reserve, requireCapsuleFilesystem
+from volumeSnapshot import (requireSpace, sparseCopy, capsuleSize, reserve, requireCapsuleFilesystem,
+                            requireRestoreOverlay, restoreScratchReserve, scanVolume)
 
 
 def command(args, timeout=120):
@@ -42,8 +43,7 @@ def digest(path):
 
 
 def compactRestoreScratch(payload, snapshot):
-    # Only the verified writable copy is disposable. The immutable snapshot is
-    # the rollback artifact and must remain byte-for-byte unchanged.
+    # The detached COW scratch is disposable. The rollback snapshot remains immutable.
     clone = payload / 'quotaRestore.ext4'
     try:
         info = clone.lstat()
@@ -57,7 +57,7 @@ def compactRestoreScratch(payload, snapshot):
         command(['sync', '-f', str(payload)])
         command(['fstrim', str(payload)], timeout=120)
     except (OSError, subprocess.SubprocessError):
-        # A diagnostic clone or untrimmed free blocks can still be retained.
+        # Diagnostic scratch or untrimmed free blocks can still be retained.
         return False
     return True
 
@@ -102,7 +102,9 @@ def main():
     if target.stat().st_dev == Path(data).stat().st_dev:
         raise RuntimeError('backup control directory must be outside frozen filesystem')
     requireCapsuleFilesystem(target)
-    capacity = capsuleSize(config)
+    requireRestoreOverlay()
+    estimatedPayload = scanVolume(volume, timeout=180)['estimatedPayloadBytes']
+    capacity = capsuleSize(config, estimatedPayload)
     requireSpace(target, capacity + reserve)
     capsule = target / 'capsule.ext4'
     capsuleFd = os.open(capsule, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -139,6 +141,7 @@ def main():
         capsuleMounted = True
         os.chmod(payload,0o700)
         restored.mkdir(mode=0o700)
+        requireSpace(payload, estimatedPayload + restoreScratchReserve)
         stopped = True
         for unit in services:
             command(['systemctl', 'stop', unit])
@@ -160,14 +163,13 @@ def main():
         frozen = True
         command(['fsfreeze', '--freeze', data], timeout=30)
         stats = os.statvfs(payload)
-        restoreReserve = 64 * 1024**2
         available = stats.f_bavail * stats.f_frsize
         sourceDigest = hashlib.sha256()
         # Reuse bytes already read from the frozen source for the sealing proof.
         storage = sparseCopy(volume, snapshot, timeout=copyTimeout,
-                             maxPayloadBytes=(available - restoreReserve) // 2,
+                             maxPayloadBytes=available - restoreScratchReserve,
                              contentDigest=sourceDigest)
-        requireSpace(payload, storage['estimatedPayloadBytes'] + restoreReserve)
+        requireSpace(payload, restoreScratchReserve)
         os.chmod(snapshot, 0o600)
         with open(snapshot, 'rb') as durable:
             os.fsync(durable.fileno())

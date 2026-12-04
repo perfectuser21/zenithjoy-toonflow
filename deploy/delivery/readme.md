@@ -62,12 +62,12 @@
 | container / service / quotaService | 当前应用容器、应用 unit、配额 helper unit |
 | dataDirectory / volumeImage | 挂载点及其 loop ext4 原始镜像；备份时核对二者关系 |
 | backupDirectory | root 私有备份目录，禁止发布账号写入 |
-| backupCapsuleBytes | root显式配置的备份胶囊硬容量，256MiB至64GiB；实分配后仍留宿主1GiB |
+| backupCapsuleBytes | root 配置的备份胶囊容量上限，256 MiB 至 64 GiB。每次按实际估算分配，并在宿主保留至少 1 GiB |
 | quotaHelper / quotaHelperSha256 | 固定配额 helper 及审定哈希 |
 | trimRuntimeManifest / trimArtifactDirectory | 宿主裁剪运行组件及固定哈希清单，组件须与候选一致 |
 | backupCommand / switchCommand | 审定安装的上述两个程序 |
 | readinessCommand | 安装 releaseReadiness.py：只读核对服务、挂载、空间和所需验收入口 |
-| restoreVerifier | 安装 restoreVolume.py：克隆卷配额与降权EDQUOT验收 |
+| restoreVerifier | 安装 restoreVolume.py，使用 Linux device-mapper 写时复制层核验配额与非特权用户的 `EDQUOT` |
 | requiredBackupPaths / minimumBackupDatabases | 必需数据路径与最少数据库数；备份缺项拒绝 |
 | businessVerifier | 使用 `verifyBusiness.py`，核对候选、隔离、保存读回、裁剪和生成 |
 | businessConfig | root 私有配置，使用 `businessMode=tenant`。配置两个普通账号和有 `deliveryAcceptance=true` 标记的画布，以及真实裁剪和生成参数 |
@@ -85,7 +85,9 @@
 
 备份成功后保持原应用与配额 helper 停止，直到固定切换器启动新版，避免备份后出现遗漏新写入的窗口。失败先解冻并取消独立定时兜底，再恢复原服务；解冻失败保持服务停止。
 
-备份采用root显式配置的 `backupCapsuleBytes` 硬容量胶囊：宿主ext4/4KiB块上先完整预分配，并在nodiscard格式化后再次预分配、fsync和核对；宿主保留至少1GiB。原始卷完整扫描只用于估算，最终冻结后重新扫描；稀疏快照保留全部非零块并完整cmp，实际可写配额恢复只在胶囊内部执行。胶囊满额即失败，不依赖压缩率或文件系统元数据常数推断空间安全。恢复结束后卸载胶囊，零洞压缩前后SHA相等，再持久化回执。备份目录必须与冻结数据卷处于不同文件系统。看门狗不依赖标记成功才解冻；手动解冻前保持兜底，解冻后撤销timer/service并核对触发标记，触发过一律不接受快照。此方案尚未实机演练，不代表现役备份通过。
+准入和备份都先扫描原始卷，按非零数据量、256 MiB 恢复写入层和文件系统开销估算本次胶囊容量。超过 `backupCapsuleBytes` 或无法保留宿主 1 GiB 时，停写前拒绝发布。备份目录必须处于与冻结数据卷不同的 ext4 文件系统，且使用 4 KiB 块。胶囊在格式化前后均完整预分配，挂载后再核对实际空间。停写并冻结后，稀疏快照保留全部非零块并逐字节比较。
+
+恢复验收需要 `dmsetup`、`losetup`、`blockdev` 和内核 `dm_snapshot`。验收将备份原始快照以只读 loop 设备接入，把配额及真实写入探针的改动限制在胶囊内预分配的写时复制层。验收检查配额超限、写入层状态和设备清理结果，再读回原始快照的 SHA-256。卸载胶囊后校验零洞压缩前后的 SHA-256，并把本次实际胶囊容量写进回执。独立看门狗负责超时解冻。手动解冻后撤销定时任务并核对触发标记，存在触发标记的快照不得用于发布。
 
 应用 unit 使用 `docker start -a` 启动固定容器。按候选组件哈希单独管理宿主配额 helper 和裁剪组件，应用发布不覆盖主机组件。
 

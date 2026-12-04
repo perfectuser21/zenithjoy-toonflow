@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""只在备份的独立可写副本中核验 ext4 project quota 恢复。"""
+"""在只读备份的有限写时复制层中核验 ext4 project quota 恢复。"""
+from contextlib import contextmanager
 import errno
 import json
 import os
@@ -9,7 +10,8 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from volumeSnapshot import sparseCopy
+from uuid import uuid4
+from volumeSnapshot import requireSpace, restoreCowBytes
 
 
 def run(args, timeout=120, **options):
@@ -17,12 +19,82 @@ def run(args, timeout=120, **options):
                           text=True, timeout=timeout, **options).stdout
 
 
+def parseQuotaRow(output, mount):
+    rows = [fields for line in output.splitlines() if (fields := line.split()) and fields[-1] == str(mount)]
+    if len(rows) != 1:
+        raise RuntimeError('quota report missing')
+    values = rows[0]
+    # xfs_quota wraps the filesystem column onto its own line for long mapper names.
+    if values[0].startswith('/dev/'):
+        values = values[1:]
+    if len(values) < 4 or not all(value.isascii() and value.isdecimal() for value in values[:3]):
+        raise RuntimeError('quota report invalid')
+    return [int(value) for value in values[:3]]
+
+
+def attachLoop(path, *, readOnly=False):
+    args = ['losetup', '--find', '--show']
+    if readOnly:
+        args.append('--read-only')
+    device = run([*args, str(path)]).strip()
+    if not re.fullmatch(r'/dev/loop[0-9]+', device):
+        raise RuntimeError('unexpected restore loop device')
+    return device
+
+
+@contextmanager
+def restoreOverlay(snapshot, mount):
+    scratch = snapshot.parent / 'quotaRestore.ext4'
+    size = snapshot.stat().st_size
+    if size <= 0 or size % 512:
+        raise RuntimeError('invalid restore snapshot size')
+    requireSpace(snapshot.parent, restoreCowBytes)
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.posix_fallocate(fd, 0, restoreCowBytes)
+    finally:
+        os.close(fd)
+
+    name = 'aivideo-restore-' + uuid4().hex
+    origin = cow = None
+    mapped = mounted = False
+    try:
+        origin = attachLoop(snapshot, readOnly=True)
+        if run(['blockdev', '--getro', origin]).strip() != '1':
+            raise RuntimeError('restore origin is not read-only')
+        cow = attachLoop(scratch)
+        sectors = size // 512
+        run(['dmsetup', 'create', name, '--table', f'0 {sectors} snapshot {origin} {cow} N 8'])
+        mapped = True
+        run(['mount', '-t', 'ext4', '-o', 'nosuid,nodev,noexec,prjquota', f'/dev/mapper/{name}', str(mount)])
+        mounted = True
+        yield
+        run(['umount', str(mount)])
+        mounted = False
+        status = run(['dmsetup', 'status', name]).strip()
+        match = re.fullmatch(rf'0\s+{sectors}\s+snapshot\s+([0-9]+)/([0-9]+)\s+([0-9]+)', status)
+        if not match:
+            raise RuntimeError('restore snapshot invalid or overflowed')
+        used, total, metadata = map(int, match.groups())
+        if not 0 <= metadata <= used < total <= restoreCowBytes // 512:
+            raise RuntimeError('restore snapshot exceeded scratch capacity')
+    finally:
+        # Stop cleanup at a failed dependency. An attached scratch stays available for inspection.
+        if mounted:
+            run(['umount', str(mount)])
+        if mapped:
+            run(['dmsetup', 'remove', name])
+        if cow:
+            run(['losetup', '--detach', cow])
+        if origin:
+            run(['losetup', '--detach', origin])
+
+
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('root required')
     config = json.loads(Path('/etc/aivideo/release.json').read_text())
     request = json.load(sys.stdin)
-    production = config['environment'] == 'production'
     snapshot = Path(request['snapshot'])
     root = Path(config['backupDirectory']).resolve(strict=True)
     if snapshot.is_symlink() or snapshot.resolve().parent.parent.parent != root or snapshot.parent.name != 'payload' or snapshot.name != 'data.ext4':
@@ -46,14 +118,8 @@ def main():
     backing = json.loads(run(['losetup','-J','-l',mounted['source']]))['loopdevices'][0]['back-file']
     if Path(backing).resolve() != snapshot.parent.parent / 'capsule.ext4':
         raise RuntimeError('restore capsule backing mismatch')
-    sparseCopy(snapshot, copy, timeout=180 if production else 90)
-    os.chmod(copy, 0o600)
-    run(['cmp', '--silent', str(snapshot), str(copy)], timeout=245 if production else 120)
     mount.mkdir(mode=0o700)
-    mounted = False
-    try:
-        run(['mount', '-o', 'loop,nosuid,nodev,noexec,prjquota', str(copy), str(mount)])
-        mounted = True
+    with restoreOverlay(snapshot, mount):
         def quota(command):
             result = subprocess.run(['xfs_quota', '-f', '-x', '-c', command, str(mount)],
                                     check=True, capture_output=True, text=True, timeout=20,
@@ -97,10 +163,7 @@ def main():
             raise RuntimeError('no enrolled projects to verify')
         def row(projectId, inode=False):
             output = quota('quota -p -n -v ' + ('-i ' if inode else '') + str(projectId))
-            rows = [line.split() for line in output.splitlines() if line.split() and line.split()[-1] == str(mount)]
-            if len(rows) != 1 or len(rows[0]) < 5:
-                raise RuntimeError('quota report missing')
-            return [int(value) for value in rows[0][1:4]]
+            return parseQuotaRow(output, mount)
         for projectId, userId, ready in records:
             if ready != 1 or not isinstance(projectId,int) or not 0 < projectId < 2147483647:
                 raise RuntimeError('unfinished quota enrollment')
@@ -155,15 +218,9 @@ if not denied or not 0 < written < 2*1024*1024: sys.exit(1)
             run([sys.executable,'-c',code,str(fd)],pass_fds=(fd,),preexec_fn=drop)
         finally:
             os.close(fd)
-        run(['umount',str(mount)])
-        mounted = False
-        print(json.dumps({'snapshot':str(snapshot),'quotaRestoreVerified':True,
-                          'projectsVerified':len(records),'unprivilegedEdquotVerified':True,
-                          'accountQuotaKiB':expectedQuotaKiB}))
-    finally:
-        if mounted:
-            run(['umount',str(mount)])
-        # 保留恢复副本与探针供核验；从不在原卷上写探针或删除备份。
+    print(json.dumps({'snapshot':str(snapshot),'quotaRestoreVerified':True,
+                      'projectsVerified':len(records),'unprivilegedEdquotVerified':True,
+                      'accountQuotaKiB':expectedQuotaKiB}))
 
 
 if __name__ == '__main__':

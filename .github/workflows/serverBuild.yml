@@ -96,6 +96,8 @@ jobs:
           import backupVolume
           import syncCanvasRelease
           import stagingBackupRetention
+          from restoreVolume import parseQuotaRow
+          from volumeSnapshot import capsuleSize
           from verifyProductSwap import verifySavedSwap
           import releaseHost
           import verifyGeneration
@@ -537,6 +539,26 @@ jobs:
                       verifySavedSwap(canvas, canvas, jobId,
                                       lambda client, path, *_: f'{client}/{path}'.encode())
 
+
+          class BackupCapsuleCapacityTest(unittest.TestCase):
+              def test_capsule_reserves_one_measured_snapshot_and_bounded_restore_scratch(self):
+                  gib = 1024 ** 3
+                  payload = 8680128512
+                  cap = capsuleSize({'backupCapsuleBytes': 16 * gib}, payload)
+                  self.assertGreater(cap - payload, 256 * 1024 ** 2)
+                  self.assertLess(cap, 10 * gib)
+                  self.assertLess(capsuleSize({'backupCapsuleBytes': 16 * gib}, 4 * gib), cap)
+                  with self.assertRaises(RuntimeError):
+                      capsuleSize({'backupCapsuleBytes': 8 * gib}, payload)
+
+              def test_restore_quota_reads_hard_limit_in_wrapped_and_unwrapped_rows(self):
+                  mount = Path('/tmp/backup/payload/quotaRestore')
+                  wrapped = f'/dev/mapper/aivideo-restore-546cc9209d97491090335d0cf0c9b22c\n     4 0 8192 00 [--------] {mount}\n'
+                  normal = f'/dev/loop8   1 0 128 00 [--------] {mount}\n'
+                  self.assertEqual(parseQuotaRow(wrapped, mount), [4, 0, 8192])
+                  self.assertEqual(parseQuotaRow(normal, mount), [1, 0, 128])
+                  with self.assertRaisesRegex(RuntimeError, 'quota report missing'):
+                      parseQuotaRow(normal, Path('/wrong-mount'))
 
           class StagingBackupScratchTest(unittest.TestCase):
               def setUp(self):
