@@ -7,7 +7,7 @@ from releasePolicy import requireQuotaVolume
 from verifyBusiness import newPublicClient, rootJson, validateBusinessConfig, verifyApplicationDataMount
 from verifyGeneration import studioGenerationCase, validateGenerationConfig, verifyPointsBudget
 from runtimeReadiness import verifyRuntimeReadiness
-from volumeSnapshot import scanVolume, requireSpace, capsuleSize, reserve, requireCapsuleFilesystem
+from volumeSnapshot import scanVolume, requireSpace, capsuleSize, reserve, requireCapsuleFilesystem, requireRestoreOverlay
 import subprocess
 import sys
 
@@ -75,11 +75,10 @@ def main():
     if backup.is_symlink() or not backup.is_dir():
         raise RuntimeError('backup directory missing')
     requireCapsuleFilesystem(backup)
-    capacity = capsuleSize(config)
-    requireSpace(backup, capacity + reserve)
+    requireRestoreOverlay()
     estimate = scanVolume(volume, timeout=180)
-    if 2 * estimate['estimatedPayloadBytes'] + 64 * 1024**2 > capacity:
-        raise RuntimeError('configured backup capsule too small for estimated contents')
+    capacity = capsuleSize(config, estimate['estimatedPayloadBytes'])
+    requireSpace(backup, capacity + reserve)
     # 确认所有外部实际验收入口已安装；不以文件存在代替业务验收通过。
     for name in ('restoreVerifier','businessVerifier','switchCommand'):
         path=Path(config[name])
