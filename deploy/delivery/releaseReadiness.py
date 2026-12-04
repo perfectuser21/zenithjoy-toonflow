@@ -77,7 +77,7 @@ def main():
     requireCapsuleFilesystem(backup)
     capacity = capsuleSize(config)
     requireSpace(backup, capacity + reserve)
-    estimate = scanVolume(volume)
+    estimate = scanVolume(volume, timeout=180)
     if 2 * estimate['estimatedPayloadBytes'] + 64 * 1024**2 > capacity:
         raise RuntimeError('configured backup capsule too small for estimated contents')
     # 确认所有外部实际验收入口已安装；不以文件存在代替业务验收通过。
