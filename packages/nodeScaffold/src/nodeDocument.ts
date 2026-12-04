@@ -7,6 +7,8 @@ export type NodePersistenceContext = {
   directory: string;
   canvasPath: string;
   save(signal?: AbortSignal): Promise<void>;
+  promoteMashupResult?(nodeId: string, path: string): Promise<{ alreadySaved: boolean }>;
+  releaseMashupResult?(nodeId: string, path: string): Promise<"retained" | "deleted">;
 };
 
 export function useNodePersistence() {

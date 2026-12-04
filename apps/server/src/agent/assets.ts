@@ -3,12 +3,16 @@ import { lstat, readFile, realpath } from "@toonflow/file";
 import { assetRequestSchema } from "@toonflow/tool-asset-operator/runtime";
 import type { ToolContext } from "@toonflow/tools-scaffold/runtime";
 import { resolve } from "node:path";
-import { createAssetDirectory, getAssetsDirectory, importAssetFile, moveAsset, readAssetFile, removeAsset, writeAssetFile } from "@/utils/assets";
+import { createAssetDirectory, getAssetsDirectory, importAssetFile, isMp4Asset, moveAsset, readAssetFile, readMp4AssetMetadata, removeAsset, writeAssetFile } from "@/utils/assets";
 import { lockWorkspaceFiles, protectWorkspaceRoot, resolveWorkspacePath } from "@/utils/workspace/files";
 import { queryMentionAssets } from "./mentionFiles";
 import { mentionAssetType } from "./mentionSources";
 import { getDocumentMimeType } from "@/lib/documentFormats";
 import { readDocument } from "@/utils/documents";
+
+function describeMediaAsset(details: { path: string; revision: string; mimeType: string; size: number }) {
+  return { content: [{ type: "text" as const, text: `${JSON.stringify(details)}\n此格式不直接展示内容；使用 import 复制到工作区后预览或交给相应节点。` }], details };
+}
 
 async function readWorkspaceSource(cwd: string, path: string, signal?: AbortSignal) {
   const directory = await realpath(cwd);
@@ -36,6 +40,10 @@ export function createAssetContext(cwd: string): NonNullable<ToolContext["assets
       if (action === "list") {
         result = await queryMentionAssets({ path, query: request.query, cursor: request.cursor, limit: request.limit, signal });
       } else if (action === "read") {
+        if (isMp4Asset(path!)) {
+          const metadata = await readMp4AssetMetadata(path!, signal);
+          return describeMediaAsset({ ...metadata, mimeType: "video/mp4" });
+        }
         const file = await readAssetFile(path!, signal);
         const { mimeType, dataType } = mentionAssetType(file.path);
         const isDocument = !!getDocumentMimeType(file.path, mimeType);
@@ -43,7 +51,7 @@ export function createAssetContext(cwd: string): NonNullable<ToolContext["assets
           ...(isDocument ? { contentType: "text/markdown" } : {}) };
         const isImage = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"].includes(mimeType);
         if (dataType !== "STRING" && !isImage && !isDocument) {
-          return { content: [{ type: "text", text: `${JSON.stringify(details)}\n此格式不直接展示内容；使用 import 复制到工作区后预览或交给相应节点。` }], details };
+          return describeMediaAsset(details);
         }
         const root = await getAssetsDirectory();
         const absolutePath = resolve(root, file.path);

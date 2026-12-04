@@ -28,9 +28,14 @@
       </fieldset>
       <div v-if="busy" role="status">{{ progress }} <button v-if="running" @click="running.abort()">暂停</button></div>
       <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
       <template v-if="results.length">
         <label>查看成片 <select v-model.number="selectedIndex" aria-label="选择成片"><option v-for="(result, index) in results" :key="result.url" :value="index">{{ result.name }}</option></select></label>
         <video v-if="preview" :src="preview" controls preload="metadata" playsinline />
+        <div class="actions">
+          <button v-if="canPromote" type="button" :disabled="busy || !selected" @click="promoteSelected">转为素材</button>
+          <button type="button" :disabled="busy || !selected" @click="deleteSelected">删除成片</button>
+        </div>
         <button :disabled="busy" @click="downloadBatch">下载 {{ results.length }} 条成片 ZIP</button>
       </template>
     </div>
@@ -39,6 +44,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watchEffect } from "vue";
 import { IconMovie } from "@tabler/icons-vue";
+import { ElMessageBox } from "element-plus";
 import { nodeSkeleton, uploadNodeFile, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
@@ -57,7 +63,7 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 const outputResolution = "1080p";
-type Batch = { key: string; target: number; results: MashupClip[]; previewOnly?: boolean; resolution?: typeof outputResolution };
+type Batch = { key: string; target: number; results: (MashupClip | null)[]; previewOnly?: boolean; resolution?: typeof outputResolution };
 type MashupState = { groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch };
 const { id, node, nodeProps, files, outputs, handles, nodeEvent } = useNode({ label: "批量混剪" });
 const persisted = node.data as typeof node.data & { mashup?: MashupState };
@@ -69,11 +75,13 @@ const busy = ref(false);
 const running = shallowRef<AbortController>();
 const progress = ref("");
 const error = ref("");
+const notice = ref("");
+const canPromote = computed(() => !!getPersistence?.()?.promoteMashupResult);
 const selectedIndex = computed({
-  get: () => state.selectedIndex ?? 0,
+  get: () => Math.min(state.selectedIndex ?? 0, Math.max(0, results.value.length - 1)),
   set: (index: number) => { state.selectedIndex = index; },
 });
-const results = computed(() => state.batch?.results.slice(0, state.batch.target) ?? []);
+const results = computed(() => state.batch?.results.slice(0, state.batch.target).filter(clip => clip !== null) ?? []);
 const selected = computed(() => results.value[selectedIndex.value]);
 const preview = files.useFileUrl(selected, showError);
 watchEffect(() => {
@@ -100,11 +108,11 @@ const limit = computed(() => state.limit === "" ? count.value : state.limit);
 const canRun = computed(() => Number.isSafeInteger(limit.value) && limit.value > 0 && limit.value <= count.value);
 const batchKey = computed(() => JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url))));
 const unfinished = computed(() => state.batch?.resolution === outputResolution && state.batch.key === batchKey.value
-  && results.value.length > 0 && results.value.length < limit.value);
+  && state.batch.results.length > 0 && state.batch.results.length < limit.value);
 watchEffect(() => {
   const batch = state.batch;
   outputs.value.videos = !running.value && batch && !batch.previewOnly && batch.key === batchKey.value
-    && batch.target === limit.value && results.value.length === batch.target
+    && batch.target === limit.value && batch.results.length >= batch.target && results.value.length > 0
     ? { dataType: "VIDEO_BATCH", value: results.value } : undefined;
 });
 function showError(reason: unknown) { error.value = reason instanceof Error ? reason.message : String(reason); }
@@ -126,7 +134,7 @@ function ensureCurrent(saved: ReturnType<typeof binding>) {
 }
 async function addFiles(slot: number, list?: ArrayLike<File>) {
   if (busy.value || !list?.length) return;
-  busy.value = true; error.value = ""; progress.value = "正在保存素材…";
+  busy.value = true; error.value = ""; notice.value = ""; progress.value = "正在保存素材…";
   try {
     const workspace = files.getWorkspaceFiles();
     const saved = binding();
@@ -145,7 +153,7 @@ async function run(first: boolean) {
   if (busy.value || (!first && !canRun.value)) return;
   const controller = new AbortController();
   const signal = controller.signal;
-  running.value = controller; busy.value = true; error.value = ""; progress.value = "准备混剪…";
+  running.value = controller; busy.value = true; error.value = ""; notice.value = ""; progress.value = "准备混剪…";
   try {
     const workspace = files.getWorkspaceFiles();
     const saved = binding();
@@ -165,7 +173,9 @@ async function run(first: boolean) {
     const lastClip: { url: string; blob: Blob }[] = [];
     const normalized = new Map<string, Blob>();
     let normalizedBytes = 0;
-    await renderBatch(snapshot, target, batch.results.length, async (clips, index) => {
+    const start = first || batch.results.length >= target ? 0 : batch.results.length;
+    await renderBatch(snapshot, target, start, async (clips, index) => {
+      if (batch.results[index]) return;
       signal.throwIfAborted(); ensureCurrent(saved);
       progress.value = '正在生成 ' + (index + 1) + ' / ' + target;
       const blobs: Blob[] = [];
@@ -190,7 +200,7 @@ async function run(first: boolean) {
       const name = String(index + 1).padStart(3, "0") + "_" + clips.map(clip => clip.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]/gu, "_").slice(0, 24)).join("-") + ".mp4";
       const url = await uploadNodeFile(workspace, id, new File([output], name, { type: "video/mp4" }));
       ensureCurrent(saved);
-      batch.results.push({ name, url, mimeType: "video/mp4" });
+      batch.results[index] = { name, url, mimeType: "video/mp4" };
       await saved.save();
     });
   } catch (reason) {
@@ -198,9 +208,56 @@ async function run(first: boolean) {
     else showError(reason);
   } finally { busy.value = false; running.value = undefined; }
 }
+async function promoteSelected() {
+  const clip = selected.value;
+  if (busy.value || !clip) return;
+  busy.value = true; error.value = ""; notice.value = ""; progress.value = "正在转为素材…";
+  try {
+    const saved = binding();
+    if (!saved.promoteMashupResult) throw new Error("当前画布未开放素材库");
+    await saved.save();
+    ensureCurrent(saved);
+    const { alreadySaved } = await saved.promoteMashupResult(id, clip.url);
+    notice.value = alreadySaved ? "该成片已在素材库中" : "已转为素材";
+  } catch (reason) { showError(reason); } finally { busy.value = false; }
+}
+
+async function deleteSelected() {
+  const batch = state.batch;
+  const clip = selected.value;
+  if (busy.value || !batch || !clip) return;
+  const resultIndex = batch.results.indexOf(clip);
+  if (resultIndex < 0) return;
+  busy.value = true; error.value = ""; notice.value = ""; progress.value = "等待确认删除…";
+  try {
+    const saved = binding();
+    const confirmed = await ElMessageBox.confirm(
+      `确定删除成片「${clip.name}」吗？已转存的素材和仍被引用的文件会保留。`,
+      "删除成片", { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消", closeOnClickModal: false },
+    ).then(() => true, () => false);
+    if (!confirmed) return;
+    ensureCurrent(saved);
+    if (state.batch !== batch || batch.results[resultIndex] !== clip) throw new Error("成片已变化，请重新选择");
+    progress.value = "正在删除成片…";
+    // 空槽保留组合序号，暂停后继续生成时不会补回已删除的前序成片。
+    batch.results[resultIndex] = null;
+    try { await saved.save(); }
+    catch (reason) {
+      batch.results[resultIndex] = clip;
+      throw reason;
+    }
+    try {
+      const outcome = await saved.releaseMashupResult?.(id, clip.url);
+      notice.value = outcome === "deleted" ? "已删除成片" : "已删除列表中的成片，原文件保留";
+    } catch (reason) {
+      showError(new Error(`成片已从列表移除，原文件清理未确认：${reason instanceof Error ? reason.message : String(reason)}`));
+    }
+  } catch (reason) { showError(reason); } finally { busy.value = false; }
+}
+
 async function downloadBatch() {
   if (busy.value || !results.value.length) return;
-  busy.value = true; error.value = ""; progress.value = "正在打包成片…";
+  busy.value = true; error.value = ""; notice.value = ""; progress.value = "正在打包成片…";
   try { await downloadZip(files.getWorkspaceFiles(), results.value); }
   catch (reason) { showError(reason); } finally { busy.value = false; }
 }
@@ -231,6 +288,7 @@ nodeEvent.on("save", reason => { if (busy.value && reason === "reload") throw Er
   video, select { max-width: 100%; }
   video { width: 100%; max-height: 210px; background: #151515; }
   p { margin: 0; color: var(--el-color-danger); }
+  .notice { color: var(--el-color-success); }
   .hint { color: var(--el-text-color-secondary); font-size: 12px; }
 }
 </style>

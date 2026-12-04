@@ -241,7 +241,8 @@ import route238 from "./routes/workspaces/files/rename";
 import route239 from "./routes/workspaces/files/reveal";
 import route240 from "./routes/workspaces/files/write";
 import route241 from "./routes/workspaces/list";
-import route242 from "./routes/workspaces/selectDirectory";
+import route242 from "./routes/workspaces/promoteMashupAsset";
+import route243 from "./routes/workspaces/selectDirectory";
 
 export default (app: Express) => {
   app.use("/api/agent", route1);
@@ -485,5 +486,6 @@ export default (app: Express) => {
   app.use("/api/workspaces/files/reveal", route239);
   app.use("/api/workspaces/files/write", route240);
   app.use("/api/workspaces/list", route241);
-  app.use("/api/workspaces/selectDirectory", route242);
+  app.use("/api/workspaces/promoteMashupAsset", route242);
+  app.use("/api/workspaces/selectDirectory", route243);
 }

@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, opendir, readFile, realpath, rmdir, unlink } from "@toonflow/file";
+import { chmod, constants, copyFile, createReadStream, link, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rm, rmdir, unlink } from "@toonflow/file";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
-import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { copyWorkspaceFile, isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { withSharedAssetVolumeQuota } from "@/utils/workspace/quota";
+import { inspectMashupFile } from "@/utils/workspace/mashupZip";
 import { currentIdentity } from "@/utils/multiTenant/context";
 import { mentionAssetType, type MentionAsset, type MentionQuery } from "@/agent/mentionSources";
 
 const maxAssetBytes = 100 * 1024 * 1024;
+const maxMashupAssetBytes = 2 * maxAssetBytes;
 type AssetSearch = { key: string; directory: string; offset: number; touched: number; busy: boolean; iterator: AsyncGenerator<MentionAsset>;
   timer: ReturnType<typeof setTimeout>; closing?: Promise<void> };
 const assetSearches = new Map<string, AssetSearch>();
@@ -79,6 +81,59 @@ export async function writeAssetFile(path: string, content: string | Uint8Array,
   });
 }
 
+async function hashAssetFile(path: string, signal?: AbortSignal) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export function isMp4Asset(path: string) {
+  return extname(path).toLowerCase() === ".mp4";
+}
+
+async function mp4AssetSize(path: string) {
+  const info = await lstat(path);
+  if (!info.isFile()) throw new Error("只能读取普通素材文件");
+  if (info.size > maxMashupAssetBytes) throw new Error("MP4 素材不能超过 200 MB");
+  return info.size;
+}
+
+export async function readMp4AssetMetadata(path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const source = await resolveAssetPath(path);
+  const release = lockWorkspaceFiles([source.path]);
+  try {
+    const relativePath = relative(source.directory, source.path).split(sep).join("/");
+    if (!isMp4Asset(relativePath)) throw new Error("只能读取 MP4 素材信息");
+    const size = await mp4AssetSize(source.path);
+    return { path: relativePath, size, revision: await hashAssetFile(source.path, signal) };
+  } finally { release(); }
+}
+
+export async function promoteMashupAsset(directory: string, item: { name: string; path: string }) {
+  const sourcePath = resolve(directory, item.path);
+  const name = Array.from(item.name.replace(/\.mp4$/i, "")).slice(0, 42).join("");
+  const path = `${name}_${basename(item.path, ".mp4")}.mp4`;
+  const target = await resolveAssetPath(path);
+  const release = lockWorkspaceFiles([sourcePath, target.path]);
+  try {
+    const source = await inspectMashupFile(directory, item);
+    if (source.path !== sourcePath) throw Object.assign(new Error("成片文件不在混剪节点目录内"), { status: 403 });
+    if (source.info.size > maxMashupAssetBytes) throw Object.assign(new Error("混剪成片不能超过 200 MB"), { status: 413 });
+    const existing = await lstat(target.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (existing) {
+      if (!existing.isFile() || existing.size !== source.info.size || await hashAssetFile(target.path) !== await hashAssetFile(source.path)) {
+        throw Object.assign(new Error("素材库存在同名文件，请先重命名现有素材"), { status: 409 });
+      }
+      return { path, alreadySaved: true };
+    }
+    await withAssetCreation(source.info.size, () => copyFile(source.path, target.path, constants.COPYFILE_EXCL));
+    return { path, alreadySaved: false };
+  } finally { release(); }
+}
+
 export async function createAssetDirectory(path: string) {
   await withAssetCreation(0, async () => {
     const target = await resolveAssetPath(path);
@@ -120,19 +175,40 @@ export async function removeAsset(path: string) {
 }
 
 export async function importAssetFile(cwd: string, path: string, target?: string, signal?: AbortSignal) {
-  const source = await readAssetFile(path, signal);
+  signal?.throwIfAborted();
+  const source = await resolveAssetPath(path);
+  const sourcePath = relative(source.directory, source.path).split(sep).join("/");
   const directory = await realpath(cwd);
-  const workspacePath = target ?? `assets/imported/${randomUUID()}${extname(source.path)}`;
+  const workspacePath = target ?? `assets/imported/${randomUUID()}${extname(sourcePath)}`;
   const destination = await resolveWorkspacePath(directory, workspacePath, target === undefined);
   protectWorkspaceRoot(directory, destination.path);
-  const release = lockWorkspaceFiles([destination.path]);
+  const release = lockWorkspaceFiles([source.path, destination.path]);
   try {
     signal?.throwIfAborted();
     if (target === undefined) await mkdir(dirname(destination.path), { recursive: true });
     const checked = await resolveWorkspacePath(directory, workspacePath);
-    signal?.throwIfAborted();
-    await writeWorkspaceFile(checked.path, source.content, true);
-    return { path: source.path, workspacePath: relative(directory, checked.path).split(sep).join("/"), revision: source.revision };
+    const importedPath = relative(directory, checked.path).split(sep).join("/");
+    if (!isMp4Asset(sourcePath)) {
+      const content = await readAssetContents(source.path, signal);
+      signal?.throwIfAborted();
+      await writeWorkspaceFile(checked.path, content, true);
+      return { path: sourcePath, workspacePath: importedPath, revision: createHash("sha256").update(content).digest("hex") };
+    }
+    await mp4AssetSize(source.path);
+    // Copy into the destination quota first and publish only the complete, private file.
+    const temporary = await mkdtemp(join(dirname(checked.path), ".asset-import-"));
+    const contentPath = join(temporary, "content");
+    try {
+      signal?.throwIfAborted();
+      await copyWorkspaceFile(source.path, contentPath);
+      await chmod(contentPath, 0o600);
+      const revision = await hashAssetFile(contentPath, signal);
+      signal?.throwIfAborted();
+      await link(contentPath, checked.path);
+      return { path: sourcePath, workspacePath: importedPath, revision };
+    } finally {
+      await rm(temporary, { recursive: true, force: true }).catch(error => console.warn("素材导入临时文件清理失败", error));
+    }
   } finally { release(); }
 }
 
