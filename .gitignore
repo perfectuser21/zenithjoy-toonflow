@@ -30,3 +30,11 @@ Thumbs.db
 *.keychain
 *.keychain-db
 .tmp/
+
+# 中央 coding 来源生成的目录和回执
+/.claude/skills/dev/
+/.claude/skills/engine-ship/
+/.claude/skills/engine-pr-watchdog/
+/.claude/skills/scripts/ci-poll.sh
+/.claude/skills/.skills-source/
+/.claude/skills/.skills-source-state.json
