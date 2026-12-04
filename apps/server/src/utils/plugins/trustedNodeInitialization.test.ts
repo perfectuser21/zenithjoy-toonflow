@@ -1123,6 +1123,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const confirmResult = (label: string) => generating.page.locator(`xpath=//*[@role="dialog"]//button[normalize-space(.)=${JSON.stringify(label)}]`);
     await deleteResult.click();
     await confirmResult("取消").click();
+    await generating.page.waitForSelector('xpath=//*[@role="dialog" and .//button[normalize-space(.)="删除"]]', { hidden: true });
     expect(await generating.page.$$eval(`${resultSelector} option`, options => options.length)).toBe(100);
     await deleteResult.click();
     await confirmResult("删除").click();
