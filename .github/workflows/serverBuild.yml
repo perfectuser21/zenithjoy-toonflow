@@ -678,7 +678,9 @@ jobs:
           witness_python="$witness_venv/bin/python"
           "$witness_python" -m pip install pytest==9.0.3 playwright==1.58.0
           "$witness_python" -m playwright install --with-deps chromium
-          "$witness_python" -m pytest -rA -q deploy/delivery/tests/test_canvas_upload_persistence.py
+          "$witness_python" -m pytest -rA -q \
+            deploy/delivery/tests/test_canvas_upload_persistence.py \
+            deploy/delivery/tests/testCreativeSharedAssets.py
 
           sudo -n apt-get update
           sudo -n apt-get install -y --no-install-recommends e2fsprogs util-linux xfsprogs
