@@ -1548,6 +1548,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             const { data: { path } } = z.object({ data: z.object({ path: z.string() }) }).parse(savedAsset.body);
             expect((await stat(join(root, "assets", path))).size).toBe(customerMashupSize);
             expect((await stat(customerMashupPath)).size).toBe(customerMashupSize);
+            const { importAssetFile, readMp4AssetMetadata } = await import("../assets");
+            const metadata = await readMp4AssetMetadata(path);
+            expect(metadata).toMatchObject({ path, size: customerMashupSize, revision: expect.stringMatching(/^[a-f0-9]{64}$/) });
+            const imported = await importAssetFile(customerProject.directory, path);
+            expect(imported).toMatchObject({ path, revision: metadata.revision });
+            expect((await stat(join(customerProject.directory, imported.workspacePath))).size).toBe(customerMashupSize);
           } finally {
             if (browserAdminIds === undefined) delete process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS;
             else process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS = browserAdminIds;
