@@ -5,7 +5,9 @@ import {
   type EncodedPacket, type InputTrack,
 } from "mediabunny";
 
-const workspaceFileLimit = 100 * 1024 * 1024;
+const concatInputLimit = 100 * 1024 * 1024;
+export const maxConcatOutputBytes = 200 * 1024 * 1024;
+const outputSizeError = "成片超过工作区单文件 200 MB 限制";
 export const maxConcatClips = 6;
 
 export async function prepareConcatClip(
@@ -17,7 +19,7 @@ export async function prepareConcatClip(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  if (!blob.size || blob.size > workspaceFileLimit) throw new Error("每个视频须为不超过 100 MB 的非空文件");
+  if (!blob.size || blob.size > concatInputLimit) throw new Error("每个视频须为不超过 100 MB 的非空文件");
   const input = new Input({ source: new BlobSource(blob), formats: [MP4, QTFF] });
   try {
     if (await input.canRead()) {
@@ -213,7 +215,7 @@ export async function concatVideo(
 ): Promise<Blob> {
   signal?.throwIfAborted();
   if (clips.length < 2 || clips.length > maxConcatClips) throw new Error("请选择 2 至 6 个视频片段");
-  if (clips.some(clip => !clip.size || clip.size > workspaceFileLimit)) {
+  if (clips.some(clip => !clip.size || clip.size > concatInputLimit)) {
     throw new Error("每个视频须为不超过 100 MB 的非空文件");
   }
 
@@ -224,7 +226,7 @@ export async function concatVideo(
   let payloadBytes = 0;
   function countBytes(size: number) {
     payloadBytes += size;
-    if (payloadBytes > workspaceFileLimit) throw new Error("成片超过工作区单文件 100 MB 限制");
+    if (payloadBytes > maxConcatOutputBytes) throw new Error(outputSizeError);
   }
   async function copyTrack(track: InputTrack, start: number, offset: number, write: (packet: EncodedPacket) => Promise<void>) {
     let copied = false;
@@ -316,7 +318,7 @@ export async function concatVideo(
     await output.finalize();
     signal?.throwIfAborted();
     if (!target.buffer?.byteLength) throw new Error("合成输出为空");
-    if (target.buffer.byteLength > workspaceFileLimit) throw new Error("成片超过工作区单文件 100 MB 限制");
+    if (target.buffer.byteLength > maxConcatOutputBytes) throw new Error(outputSizeError);
     return new Blob([target.buffer], { type: "video/mp4" });
   } finally {
     inputs.forEach(input => input.dispose());

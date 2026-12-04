@@ -73,11 +73,13 @@
 | businessConfig | root 私有配置，使用 `businessMode=tenant`。配置两个普通账号和有 `deliveryAcceptance=true` 标记的画布，以及真实裁剪和生成参数 |
 | applicationDataDirectory / containerDataDirectory | 可选的卷内应用目录及容器挂载目标，迁移员工站时保留原绝对路径 |
 | stagingWitness | 使用 `stagingWitness.py`，杭州独立读取香港的可信回执 |
-| expectedQuotaKiB / expectedQuotaInodes | 本次配置的已审定限额，当前账号为5242880KiB与100000个inode |
+| expectedQuotaKiB / expectedQuotaInodes | 旧备份缺少已提交卷策略时使用 `expectedQuotaKiB`（5 GiB 为 5242880 KiB）。新版备份按登记库的卷策略核验（15 GiB 为 15728640 KiB）；inode 硬限额仍为 100000 |
 | serviceUid / serviceGid | 恢复副本上非特权配额探针的UID/GID，必须大于零 |
 | containerCreateArgs | root 固定的容器配置，不接受来自 CI 的挂载或权限参数 |
 
 控制器支持请求附带 `operation=preflight`，仅验证配置与当前环境，不拉镜像、不停机、不切换；生产仍必须取回香港可信回执。`operation=deploy` 先拉固定镜像、核对源码标签并执行准入，再创建持久事务记录。出现任何未完成事务，后续请求拒绝自动重试；必须先读回事实处置。
+
+账号额度调整先发布兼容版本。发布事务仍用迁移前实际额度验证回滚备份，待应用和宿主配额组件固定到同一候选并完成业务验收后，再执行 [已有账号卷额度调整](../quota/readme.md#已有账号卷从-5-gib-调整为-15-gib)。
 
 若香港已经切换但原验收明确失败，受限发布身份仍无权核销。运维可在目标机安装已合并的执行器后，以 root 显式运行同版 `releaseHost.py --reject-staging-verification <run-attempt>`。它读取原失败记录、回滚备份、运行候选身份和所有已提交生成任务的只读终态。若视频验收在图片占位之前中断，可以在读回原视频成功或万相 3.0 高速版提交明确被阿里云账号状态拒绝后核销。核销只追加绑定原始事务字节的失败记录，保留原日志和回滚。新编号须完整走发布验收，旧编号不能重放或晋级。杭州正式服不适用。
 

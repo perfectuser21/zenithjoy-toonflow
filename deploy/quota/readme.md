@@ -2,7 +2,7 @@
 
 此配置尚须通过独立安全审计及目标主机验收，不能仅凭仓库配置上线。普通 `compose.yaml` 不创建卷和 helper；生产多租户缺配额时服务拒绝启用。
 
-1. 运维预先准备固定容量的专用 ext4 文件系统，以 `prjquota` 挂载；确认项目配额的 accounting/enforcement 均开启。不得把现有用户目录或不明项目 ID 直接作为新卷使用。卷满只应影响 Toonflow，容量规划需为公共 SQLite、WAL、临时文件和系统维护保留空间；它们不计入单个用户的 5 GiB 项目配额。
+1. 运维预先准备固定容量的专用 ext4 文件系统，以 `prjquota` 挂载；确认项目配额的 accounting/enforcement 均开启。不得把现有用户目录或不明项目 ID 直接作为新卷使用。新卷的账号项目硬上限为 15 GiB 和 100,000 个 inode，所有账号共享卷的实际可用空间。应为公共 SQLite、WAL、临时文件和系统维护预留空间，这些开销由共享卷承担。应用的共享卷写入保护保留 2 GiB。
 2. 在卷内建立 `projectQuota`，由 root 持有、模式 0711；建立 `tmp` 和服务数据目录，由容器 UID/GID 1000:1000 持有且可写。检查卷路径及其父目录权限，确认服务账号不能替换 root helper 的控制目录。先固定独立测试卷与空的 SQLite 数据源，旧账号或历史媒体任务未归属时禁止启用。
 3. 将同一候选版本的 `quotaHelper.py` 与 `trimQuota.py` 一起安装到 root 拥有且服务用户不可修改的版本目录；核对两文件后原子切换启动路径，不得只替换其中一个。裁剪未启用时旧版单文件安装仍可启动。将两个文件以 root 拥有且不可由服务用户修改的方式安装到 `/opt/toonflow/quota/`，将 `toonflowQuota.service` 安装到 systemd；配置 `/etc/toonflowQuota.env`（root 拥有、0600）：
 
@@ -22,6 +22,24 @@
 6. 写入返回 503 且怀疑锁遗留时，按 [锁的离线恢复手册](lockRecovery.md) 停止全部写入并核验后恢复；不要自动删除锁。
 
 7. 换背景使用 helper 在 `projectQuota/backgroundAdmission.flock` 建立的 root 持有进程锁；服务进程持锁，退出后由内核释放，锁文件不得删除或替换。数据目录及其直接子目录 `projectQuota` 均须作为独立 bind 挂载点，同处受支持的数据卷；服务的有效、许可、继承和环境权限均不得包含 `CAP_SYS_ADMIN`，并须启用 `no-new-privileges`。随附 Compose 配置建立这两个挂载点，缺失时换背景拒绝准入，以防整个锁目录被替换。部署前必须完全停止并禁止重启所有旧版应用和 worker，确保它们无法再访问该卷；旧版不识别进程锁，不能与新版并行。旧版的 `multiTenant/backgroundAdmission.lock` 如存在，新版始终拒绝启用：运维须在全量停写、防重启并核对挂载与全部实例后，离线将旧标记移交到卷外安全位置留存，不能根据 PID 或文件时间自动清理。之后启动新版 helper 和唯一应用实例并核验；回退旧版前同样须全量停机，不能混跑。云端已提交但结果未知的任务需按原有只读恢复规则处理，不能因重启重新提交。
+
+## 已有账号卷从 5 GiB 调整为 15 GiB
+
+1. 先通过发布流程部署同一候选的应用、`quotaHelper.py`、`trimQuota.py` 和 `deploy/delivery/restoreVolume.py`。已有登记且无新策略记录的卷继续使用 5 GiB，包括过渡期间新登记的账号。应用按 helper 健康检查返回的实际额度执行检查。旧 helper 没有额度字段时，应用沿用 5 GiB。全新空卷由新版 helper 初始化为 15 GiB。
+2. 在隔离卷先演练 5 → 15 → 5。正式执行前停止应用、配额 helper、裁剪 worker/store 与其 socket，排空工作并核实没有其他容器或宿主进程写该卷，禁止旧版本自动重启。保留原应用及配额 helper，核对专用挂载、底层设备和实际余量，并留存已通过恢复验证的迁移前整卷备份。
+3. 用 root 已安装的候选版本运行计划和落地命令。下例的路径及身份参数取自目标站点配额 helper 的 systemd 单元。
+
+   ```sh
+   /usr/bin/python3 /opt/toonflow/quota/quotaHelper.py \
+     /srv/toonflow-data/projectQuota /srv/toonflow-data/projectQuota/quotaHelper.sock \
+     1000 1000 /srv/toonflow-data/multiTenant/multiTenant.sqlite --plan-account-limit 15
+   /usr/bin/python3 /opt/toonflow/quota/quotaHelper.py \
+     /srv/toonflow-data/projectQuota /srv/toonflow-data/projectQuota/quotaHelper.sock \
+     1000 1000 /srv/toonflow-data/multiTenant/multiTenant.sqlite --apply-account-limit 15
+   ```
+
+4. 计划检查所有已登记项目的目录身份、项目继承属性及现有块和 inode 限额，未完成登记或自定义限额会拒绝整次变更。落地先持久记录未完成标记，再修改块硬限额并逐项读回。再次运行计划，核对 `currentGiB=15`、`pendingGiB=0`、`changes=0`，再启动新版 helper、裁剪服务和应用，核对已有账号与新账号的访问和写入。恢复核验会逐一对照备份卷中已提交的额度。
+5. 中途失败时保持停写，使用同版工具重跑计划和落地完成 15 GiB，或将目标改为 `5` 进行降配。新版 helper 遇到未完成标记会拒绝启动。降至 5 GiB 前，任何待降项目的实际使用量达到 5 GiB 时整次操作会被拒绝，保留文件并继续使用支持 15 GiB 的版本。需要回退到硬编码 5 GiB 的旧版时，先完成并读回 5 GiB 的卷策略，再启动旧版应用及 helper。
 
 ## 隔离测试卷启用裁剪（实验配置）
 
