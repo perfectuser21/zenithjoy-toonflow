@@ -281,6 +281,29 @@ test("the four exported MP4s contain the selected pictures and original audio in
   }
 }, 30000);
 
+test("compatible clip groups can export an MP4 between 100 and 200 MiB", async () => {
+  const { concatVideo } = await import("../../../../../packages/nodeShared/src/concatVideo");
+  const root = await mkdtemp(join(tmpdir(), "toonflowLargeMashup"));
+  const source = join(root, "source.mp4");
+  try {
+    execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+      "testsrc2=s=640x360:r=30,noise=alls=100:allf=t+u:all_seed=42", "-t", "6", "-c:v", "libx264",
+      "-preset", "ultrafast", "-crf", "0", "-g", "30", "-bf", "0", "-threads", "2", "-pix_fmt", "yuv420p", source]);
+    const clip = new Blob([new Uint8Array(await readFile(source))], { type: "video/mp4" });
+    const joined = await concatVideo([clip, clip]);
+    expect(joined.size).toBeGreaterThan(100 * 1024 * 1024);
+    expect(joined.size).toBeLessThanOrEqual(200 * 1024 * 1024);
+    const output = join(root, "joined.mp4");
+    await writeFile(output, new Uint8Array(await joined.arrayBuffer()));
+    const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration",
+      "-of", "default=nw=1:nk=1", output], { encoding: "utf8" }));
+    expect(Math.abs(duration - 12)).toBeLessThan(0.15);
+    await expect(concatVideo([clip, clip, clip])).rejects.toThrow("单文件 200 MB 限制");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 test("ordinary creator sessions survive eight hours and still honor revocation", async () => {
   const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
   const { openDatabase } = await import("@toonflow/multi-tenant-db");
@@ -985,6 +1008,39 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       throw Error("画布未保存验收产物");
     }
     const generating = await openCanvas();
+    const largeOutput = await generating.page.evaluate(async directory => {
+      const headers = { "x-toonflow-workspace": "1" };
+      const path = "assets/large-output-proof.mp4";
+      const uploadId = crypto.randomUUID();
+      const chunk = new Uint8Array(16 * 1024 * 1024);
+      const total = 200 * 1024 * 1024;
+      const write = async (offset: number, declaredSize: number, body: Uint8Array) => {
+        const query = new URLSearchParams({ directory, path, exclusive: "true", uploadId, offset: String(offset), total: String(declaredSize) });
+        const response = await fetch("/api/workspaces/files/write?" + query, {
+          method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body,
+        });
+        await response.arrayBuffer();
+        return response.status;
+      };
+      const tooLarge = await write(0, total + 1, chunk.subarray(0, 1));
+      const first = await write(0, total, chunk);
+      const list = await fetch("/api/workspaces/files/list?" + new URLSearchParams({ directory, path: "assets" }), { headers });
+      const listed = await list.json() as { data: { entries: { name: string }[] } };
+      const partialVisible = listed.data.entries.some(entry => entry.name === "large-output-proof.mp4");
+      const rest: number[] = [];
+      for (let offset = chunk.byteLength; offset < total; offset += chunk.byteLength) {
+        rest.push(await write(offset, total, chunk.subarray(0, total - offset)));
+      }
+      const final = await fetch("/api/workspaces/files/read?" + new URLSearchParams({ directory, path }), {
+        headers: { ...headers, range: "bytes=-1" },
+      });
+      return { tooLarge, first, partialVisible, rest, readStatus: final.status, range: final.headers.get("content-range") };
+    }, project.directory);
+    expect(largeOutput).toEqual({
+      tooLarge: 413, first: 200, partialVisible: false, rest: Array(12).fill(200),
+      readStatus: 206, range: "bytes 209715199-209715199/209715200",
+    });
+    await rm(join(project.directory, "assets", "large-output-proof.mp4"));
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");

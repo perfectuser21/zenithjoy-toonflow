@@ -4,6 +4,16 @@ import { dirname, join, resolve } from "node:path";
 import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
 
+const bytesPerGiB = 1024 ** 3;
+const legacyAccountLimitGiB = 5;
+const defaultAccountLimitGiB = 15;
+export const defaultAccountQuotaBytes = defaultAccountLimitGiB * bytesPerGiB;
+let activeAccountLimitGiB = legacyAccountLimitGiB;
+
+export function configuredProjectQuotaBytes() {
+  return activeAccountLimitGiB * bytesPerGiB;
+}
+
 export function projectQuotaRoot() {
   const value = process.env.TOONFLOW_PROJECT_QUOTA_ROOT;
   if (!value && process.env.NODE_ENV !== "dev" && !getRuntimePlatform().desktop
@@ -43,7 +53,7 @@ export async function verifyProjectQuota() {
     return info.dev;
   }));
   if (devices.some(device => device !== devices[0])) throw Object.assign(new Error("数据、配额及临时目录必须位于同一受限卷"), { status: 503 });
-  await quotaRequest(root, { operation: "health" }, false);
+  activeAccountLimitGiB = await quotaRequest(root, { operation: "health" }, false) ?? legacyAccountLimitGiB;
 }
 
 async function quotaRequest(root: string, request: object, expectProject: boolean) {
@@ -51,7 +61,7 @@ async function quotaRequest(root: string, request: object, expectProject: boolea
   const socket = join(root, "quotaHelper.sock");
   const info = await lstat(socket);
   if (!info.isSocket() || info.uid !== 0 || info.mode & 0o002) throw Object.assign(new Error("配额服务不可用"), { status: 503 });
-  await new Promise<void>((accept, reject) => {
+  return new Promise<number | undefined>((accept, reject) => {
     const conn = createConnection(socket);
     let data = "";
     const fail = () => { conn.destroy(); reject(Object.assign(new Error("配额服务不可用"), { status: 503 })); };
@@ -65,7 +75,10 @@ async function quotaRequest(root: string, request: object, expectProject: boolea
       try {
         const value = JSON.parse(data);
         if (value.ready !== true || expectProject && (!Number.isSafeInteger(value.projectId) || value.projectId < 1)) return fail();
-        conn.destroy(); accept();
+        const limit: unknown = value.accountLimitGiB;
+        if (limit !== undefined && limit !== legacyAccountLimitGiB && limit !== defaultAccountLimitGiB) return fail();
+        conn.destroy();
+        accept(expectProject ? undefined : limit);
       } catch { fail(); }
     });
     conn.once("end", fail);

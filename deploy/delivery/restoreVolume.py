@@ -76,8 +76,9 @@ def main():
                     raise RuntimeError('clone path escapes restored volume')
             return current
         registry = clonePath('projectQuota/quotaRegistry.sqlite')
-        if registry.is_symlink() or not registry.is_file():
-            raise RuntimeError('quota registry missing')
+        registryInfo = registry.lstat()
+        if not stat.S_ISREG(registryInfo.st_mode) or registryInfo.st_uid != 0 or registryInfo.st_nlink != 1 or registryInfo.st_mode & 0o077:
+            raise RuntimeError('quota registry permissions invalid')
         wal = Path(str(registry) + '-wal')
         if wal.exists() and wal.stat().st_size > 0:
             raise RuntimeError('registry still has live WAL')
@@ -86,8 +87,12 @@ def main():
             if database.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                 raise RuntimeError('quota registry invalid')
             records = database.execute('SELECT projectId,userId,ready FROM projects').fetchall()
+            policy = dict(database.execute("SELECT key,value FROM configuration WHERE key IN ('accountLimitGiB','pendingAccountLimitGiB')"))
         finally:
             database.close()
+        if policy.get('pendingAccountLimitGiB', 0) or ('accountLimitGiB' in policy and policy['accountLimitGiB'] not in (5, 15)):
+            raise RuntimeError('backup quota policy invalid or migration incomplete')
+        expectedQuotaKiB = policy['accountLimitGiB'] * 1024**2 if 'accountLimitGiB' in policy else config['expectedQuotaKiB']
         if not records:
             raise RuntimeError('no enrolled projects to verify')
         def row(projectId, inode=False):
@@ -107,7 +112,7 @@ def main():
             attributes = run(['lsattr','-pd',str(directory)]).split()
             if len(attributes) < 2 or attributes[0] != str(projectId) or 'P' not in attributes[1]:
                 raise RuntimeError('project attributes not restored')
-            if row(projectId)[2] != config['expectedQuotaKiB'] or row(projectId,True)[2] != config['expectedQuotaInodes']:
+            if row(projectId)[2] != expectedQuotaKiB or row(projectId,True)[2] != config['expectedQuotaInodes']:
                 raise RuntimeError('quota limits not restored')
         # 在独立副本上分配未使用的临时 project；不修改任何原用户目录或配额。
         projectId = max(record[0] for record in records) + 1
@@ -153,7 +158,8 @@ if not denied or not 0 < written < 2*1024*1024: sys.exit(1)
         run(['umount',str(mount)])
         mounted = False
         print(json.dumps({'snapshot':str(snapshot),'quotaRestoreVerified':True,
-                          'projectsVerified':len(records),'unprivilegedEdquotVerified':True}))
+                          'projectsVerified':len(records),'unprivilegedEdquotVerified':True,
+                          'accountQuotaKiB':expectedQuotaKiB}))
     finally:
         if mounted:
             run(['umount',str(mount)])

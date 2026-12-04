@@ -7,6 +7,10 @@ import { registerApiLanguage } from "@/lib/i18n";
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
 const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-toonflow-workspace": "1" } });
+const chunkBytes = 16 * 1024 * 1024;
+const directWriteBytes = 64 * 1024 * 1024;
+const maxFileBytes = 200 * 1024 * 1024;
+const binaryHeaders = { "Content-Type": "application/octet-stream" };
 registerApiLanguage(client);
 let directMediaUrls: Promise<boolean> | undefined;
 function canUseDirectMediaUrls() {
@@ -158,7 +162,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const directory = getDirectory();
     const { data } = await client.put<{ data: { revision: string } }>("/write", text, {
       params: { directory, path, expectedRevision: snapshot.revision, encoding: snapshot.encoding },
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: binaryHeaders,
     });
     invalidateUrls(directory, path);
     return data.data.revision;
@@ -166,7 +170,25 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
 
   async function write(path: string, content: string | Blob | ArrayBuffer, exclusive = false, signal?: AbortSignal) {
     const directory = getDirectory();
-    await client.put("/write", content, { params: { directory, path, exclusive }, signal, headers: { "Content-Type": "application/octet-stream" } });
+    const params = { directory, path, exclusive };
+    const total = typeof content === "string" ? 0 : "size" in content ? content.size : content.byteLength;
+    if (exclusive && typeof content !== "string" && total > directWriteBytes) {
+      if (total > maxFileBytes) throw new Error("文件超过工作区单文件 200 MB 限制");
+      const uploadId = crypto.randomUUID();
+      try {
+        for (let offset = 0; offset < total; offset += chunkBytes) {
+          signal?.throwIfAborted();
+          const chunk = content.slice(offset, offset + chunkBytes);
+          await client.put("/write", chunk, { params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders });
+        }
+      } catch (error) {
+        // 服务端也会回收中断上传，撤销请求失败时仍交回原始上传错误。
+        void client.put("/write", null, { params: { ...params, uploadId, offset: 0, total, uploadCancel: true }, headers: binaryHeaders, timeout: 5000 }).catch(() => {});
+        throw error;
+      }
+    } else {
+      await client.put("/write", content, { params, signal, headers: binaryHeaders });
+    }
     invalidateUrls(directory, path);
   }
 

@@ -1,10 +1,9 @@
 import { lstat, mkdir, readdir, realpath, rmdir, statfs } from "@toonflow/file";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import conf from "@/utils/conf";
-import { projectQuotaRoot } from "@/utils/workspace/projectQuota";
+import { configuredProjectQuotaBytes, defaultAccountQuotaBytes, projectQuotaRoot } from "@/utils/workspace/projectQuota";
 
 // 共享目录锁不自动回收：进程意外退出时保持关闭，等待运维核实后恢复。
-const quotaBytes = 5 * 1024 * 1024 * 1024;
 const minimumFreeBytes = 2 * 1024 * 1024 * 1024;
 // 写入请求进入配额检查前已缓冲文件内容，限制队列占用的内存。
 const maxQueuedWrites = 8;
@@ -63,8 +62,8 @@ async function totalBytes(path: string): Promise<number> {
 export async function withWorkspaceQuota<T>(path: string, requested: number | (() => Promise<number>), replace: boolean, action: () => Promise<T>): Promise<T> {
   const dataDirectory = await realpath(dirname(conf.path));
   const configuredRoot = projectQuotaRoot();
-  const workspaceRoots = [resolve(dataDirectory, "multiTenant", "workspaces"),
-    ...(configuredRoot ? [resolve(configuredRoot, "quotaWorkspaces")] : [])];
+  const projectWorkspaces = configuredRoot ? resolve(configuredRoot, "quotaWorkspaces") : undefined;
+  const workspaceRoots = [resolve(dataDirectory, "multiTenant", "workspaces"), ...(projectWorkspaces ? [projectWorkspaces] : [])];
   let parent = dirname(resolve(path));
   let resolvedParent: string;
   for (;;) {
@@ -101,6 +100,7 @@ export async function withWorkspaceQuota<T>(path: string, requested: number | ((
         throw error;
       }) : null;
       if (existing && !existing.isFile()) throw Object.assign(new Error("只能覆盖普通文件"), { status: 403 });
+      const quotaBytes = workspaces === projectWorkspaces ? configuredProjectQuotaBytes() : defaultAccountQuotaBytes;
       if (current - (existing?.size ?? 0) + size > quotaBytes) throw Object.assign(new Error("工作区存储空间已满，请释放空间后重试"), { status: 507 });
       const requiredBytes = BigInt(size);
       // On ext4 with project quotas, statfs under the account reports its project space.
