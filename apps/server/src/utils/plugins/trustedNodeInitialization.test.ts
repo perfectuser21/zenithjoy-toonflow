@@ -1548,12 +1548,23 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             const { data: { path } } = z.object({ data: z.object({ path: z.string() }) }).parse(savedAsset.body);
             expect((await stat(join(root, "assets", path))).size).toBe(customerMashupSize);
             expect((await stat(customerMashupPath)).size).toBe(customerMashupSize);
-            const { importAssetFile, readMp4AssetMetadata } = await import("../assets");
-            const metadata = await readMp4AssetMetadata(path);
-            expect(metadata).toMatchObject({ path, size: customerMashupSize, revision: expect.stringMatching(/^[a-f0-9]{64}$/) });
-            const imported = await importAssetFile(customerProject.directory, path);
-            expect(imported).toMatchObject({ path, revision: metadata.revision });
-            expect((await stat(join(customerProject.directory, imported.workspacePath))).size).toBe(customerMashupSize);
+            const { createAgentSession, SessionManager } = await import("@earendil-works/pi-coding-agent");
+            const { createAssetContext } = await import("../../agent/assets");
+            const cwd = customerProject.directory;
+            const { session } = await createAgentSession({
+              cwd, agentDir: join(root, "assetAgent"), sessionManager: SessionManager.inMemory(cwd), noTools: "all",
+            });
+            try {
+              const context = session.extensionRunner.createContext();
+              const assets = createAssetContext(cwd);
+              const read = await assets.execute("asset-read", { action: "read", path }, undefined, undefined, context);
+              const details = z.object({ revision: z.string().regex(/^[a-f0-9]{64}$/) }).parse(read.details);
+              expect(read.details).toMatchObject({ path, size: customerMashupSize, mimeType: "video/mp4" });
+              const copied = await assets.execute("asset-import", { action: "import", path }, undefined, undefined, context);
+              const imported = z.object({ workspacePath: z.string() }).parse(copied.details);
+              expect(copied.details).toMatchObject({ path, revision: details.revision, mimeType: "video/mp4" });
+              expect((await stat(join(cwd, imported.workspacePath))).size).toBe(customerMashupSize);
+            } finally { session.dispose(); }
           } finally {
             if (browserAdminIds === undefined) delete process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS;
             else process.env.TOONFLOW_PLATFORM_ADMIN_USER_IDS = browserAdminIds;
