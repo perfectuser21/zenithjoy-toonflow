@@ -30,3 +30,13 @@ Thumbs.db
 *.keychain
 *.keychain-db
 .tmp/
+
+# 中央开发技能生成内容和安装状态
+/.claude/skills/dev/
+/.claude/skills/engine-ship/
+/.claude/skills/engine-pr-watchdog/
+/.claude/skills/scripts/ci-poll.sh
+/.claude/skills/skillsSourceState.json
+/.claude/skills/skillsSourceInstallLock/
+/.claude/skills/.skills-source-state.json
+/.claude/skills/.skills-source/
