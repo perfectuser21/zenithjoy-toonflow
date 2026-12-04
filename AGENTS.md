@@ -237,3 +237,12 @@ apps/server/
 - 不新增测试框架、测试专用依赖、package scripts 中的测试或自检命令，以及 CI 自动测试入口。不把检查、依赖安装和环境准备隐式绑定到开发、构建或其他命令。
 - 开发时可按当前任务显式执行已有的 `typecheck`、构建和必要的手动验证，但不因此新增或保留测试代码；验证结果如实说明，不把编译通过当成功能测试通过。
 - **运行时业务校验必须保留。** 入参校验、权限与路径边界、文件冲突保护、更新检查、安装环境检测和产品调试功能不属于测试模块，不能因为名称包含 `check`、`assert` 或 `debug` 就删除。
+
+## 中央开发技能
+
+显式准备统一文件包，运行 `bun install --frozen-lockfile --filter @toonflow/file`。
+随后运行 `bash scripts/ensureCodingSkillsSource.sh`，再读取
+`.claude/skills/dev/SKILL.md`。脚本根据 `.claude/skills/skillsSource.json`
+从固定中央仓库取得锁定提交，通过统一文件入口应用计划并核验漂移。
+已有位于产品目录外的固定中央检出时，可用 `CODING_SKILLS_SOURCE_DIR` 指向它的绝对路径。
+开发 PR 的目标分支为 `master`，必需检查为 `Toonflow PR regression`。
