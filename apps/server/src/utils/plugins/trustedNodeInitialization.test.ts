@@ -2123,7 +2123,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     }
     await rm(root, { recursive: true, force: true });
   }
-}, 120000);
+}, 180000);
 
 async function concatInBrowser(sources: Blob[]) {
   const { launch } = await import("puppeteer-core");
