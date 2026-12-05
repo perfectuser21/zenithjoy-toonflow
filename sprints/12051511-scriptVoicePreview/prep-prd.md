@@ -60,10 +60,17 @@
 - [x] 不适用；smoke 使用确定性本地生成器。
 
 ### 测试 Fixture
-- [x] 两段不同时长的确定性 WAV 由现有 PR regression 内联生成，不新增测试模块或 fixture 文件。
+- [x] 两段不同时长的确定性 WAV 由独立验收现场生成，不新增测试模块或 fixture 文件。
 
 ### 基础设施
 - [x] 现有 `Toonflow PR regression` 提供 Bun、FFmpeg 与工作区依赖安装。
+
+### 独立验收用例
+- 用 Bun 从 `packages/nodes/audioGenerationNode/src/scriptVoicePreview.ts` 导入公开函数，不使用开发过程的本地证据。
+- 在临时目录现场写入 0.75 秒与 1.5 秒 PCM WAV，生成器从 WAV header 读回实际时长。
+- 将试听记录 JSON 写盘并重新读取，断言段落 ID 顺序、资产路径、时长与累计时间轴为 `0 -> 0.75 -> 2.25`。
+- 捕获每段 `AudioRequest`，断言 `text`、`voice` 和克隆参考 `audios` 映射；未授权克隆必须拒绝。
+- 分别仅修改脚本版本、段落文本、预设音色和克隆参考文本，断言旧试听全部失效。
 
 ## 验收标准（Final E2E）
 - [ ] smoke 先证明两个不同时长的段落可按顺序试听并读回段落 ID、资产路径和实际时长。
