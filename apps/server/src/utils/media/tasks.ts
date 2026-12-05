@@ -291,6 +291,11 @@ function hasUnknownProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
     && [minimaxH3ProviderId, "volcengineVoiceClone"].includes(String(checkpoint.providerData.kind));
 }
 
+function hasProtectedProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
+  return checkpoint.providerData?.kind === minimaxH3ProviderId
+    || hasUnknownProviderSubmission(checkpoint);
+}
+
 function publicData(task: MediaTask) {
   const data = task.record.checkpoint.providerData;
   if (!data || task.blobs.length || task.prepared?.blobs.length) return undefined;
@@ -821,7 +826,7 @@ export async function cancel(cwd: string, taskIds: string[], owner?: AuthIdentit
       }
       const abandonUnknown = task.record.state === "interrupted" && !task.active
         && hasUnknownProviderSubmission(task.record.checkpoint);
-      if (hasUnknownProviderSubmission(task.record.checkpoint) && !abandonUnknown) {
+      if (hasProtectedProviderSubmission(task.record.checkpoint) && !abandonUnknown) {
         invalid("媒体任务已进入付费提交，需查询原供应商任务后确认结果", 409);
       }
       task.record.state = "cancelled";
