@@ -33,6 +33,147 @@ jobs:
         run: bun run --cwd apps/web typecheck
       - name: Typecheck mashup node
         run: bun run --cwd packages/nodes/mashupNode typecheck
+      - name: Typecheck audio generation node
+        run: bun run --cwd packages/nodes/audioGenerationNode typecheck
+      - name: Smoke script voice preview timeline
+        run: |
+          bun - <<'TS'
+          import assert from "node:assert/strict";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          import { mkdtemp, readFile, rm, writeFile } from "@toonflow/file";
+          import {
+            generateScriptVoicePreview,
+            isScriptVoicePreviewCurrent,
+          } from "@toonflow/node-audio-generation/scriptVoicePreview";
+
+          const sampleRate = 8000;
+          function createWav(duration) {
+            const frames = Math.round(sampleRate * duration);
+            const bytes = new Uint8Array(44 + frames * 2);
+            const view = new DataView(bytes.buffer);
+            const text = (offset, value) => [...value].forEach((character, index) => view.setUint8(offset + index, character.charCodeAt(0)));
+            text(0, "RIFF");
+            view.setUint32(4, bytes.length - 8, true);
+            text(8, "WAVE");
+            text(12, "fmt ");
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            text(36, "data");
+            view.setUint32(40, frames * 2, true);
+            return bytes;
+          }
+
+          async function readWavDuration(path) {
+            const bytes = await readFile(path);
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+            assert.equal(bytes.toString("ascii", 8, 12), "WAVE");
+            assert.equal(bytes.toString("ascii", 36, 40), "data");
+            const channels = view.getUint16(22, true);
+            const rate = view.getUint32(24, true);
+            const bits = view.getUint16(34, true);
+            const dataBytes = view.getUint32(40, true);
+            return dataBytes / (channels * rate * bits / 8);
+          }
+
+          const segments = [
+            { id: "opening", text: "第一段" },
+            { id: "closing", text: "长度不同的第二段" },
+          ];
+          const reference = { path: "assets/authorized.wav", mimeType: "audio/wav", text: "授权参考音频" };
+          const source = {
+            scriptVersion: "script-v1",
+            voice: { type: "clone", voice: "authorized-voice", authorized: true, audios: [reference] },
+            segments,
+          } as const;
+          const requests = [];
+          const durations = [0.75, 1.5];
+          const directory = await mkdtemp(join(tmpdir(), "toonflow-voice-preview-"));
+          try {
+          const preview = await generateScriptVoicePreview(source, {
+            directory,
+            outputDirectory: "assets/preview",
+            providerId: "local-smoke",
+            modelId: "deterministic-wav",
+            prompt: "",
+          }, async (request, segment) => {
+            requests.push(request);
+            const index = requests.length - 1;
+            const path = join(directory, `${segment.id}.wav`);
+            await writeFile(path, createWav(durations[index]));
+            return {
+              path,
+              mimeType: "audio/wav",
+              duration: await readWavDuration(path),
+            };
+          });
+
+          assert.deepEqual(requests.map(request => request.text), segments.map(segment => segment.text));
+          assert.deepEqual(requests.map(request => request.voice), ["authorized-voice", "authorized-voice"]);
+          assert.deepEqual(requests.map(request => request.audios), [[reference], [reference]]);
+          const readback = JSON.parse(JSON.stringify(preview));
+          assert.deepEqual(readback.segments.map(segment => ({
+            id: segment.id,
+            path: segment.path,
+            mimeType: segment.mimeType,
+            duration: segment.duration,
+            start: segment.start,
+            end: segment.end,
+          })), [
+            { id: "opening", path: join(directory, "opening.wav"), mimeType: "audio/wav", duration: 0.75, start: 0, end: 0.75 },
+            { id: "closing", path: join(directory, "closing.wav"), mimeType: "audio/wav", duration: 1.5, start: 0.75, end: 2.25 },
+          ]);
+          assert.deepEqual(await Promise.all(readback.segments.map(segment => readWavDuration(segment.path))), durations);
+          assert.equal(isScriptVoicePreviewCurrent(readback, source), true);
+          assert.equal(isScriptVoicePreviewCurrent(readback, { ...source, scriptVersion: "script-v2" }), false);
+          assert.equal(isScriptVoicePreviewCurrent(readback, { ...source, segments: [{ ...segments[0], text: "改稿" }, segments[1]] }), false);
+          assert.equal(isScriptVoicePreviewCurrent(readback, {
+            ...source,
+            voice: { ...source.voice, audios: [{ ...reference, text: "修改后的参考转写" }] },
+          }), false);
+          assert.equal(isScriptVoicePreviewCurrent(readback, {
+            ...source,
+            voice: { type: "preset", voice: "preset-voice" },
+          }), false);
+
+          let presetRequest;
+          await generateScriptVoicePreview({
+            scriptVersion: "preset-v1",
+            voice: { type: "preset", voice: "preset-voice" },
+            segments: [segments[0]],
+          }, {
+            directory: "/workspace",
+            outputDirectory: "assets/preview",
+            providerId: "local-smoke",
+            modelId: "deterministic-wav",
+            prompt: "",
+          }, async request => {
+            presetRequest = request;
+            return { path: "assets/preview/preset.wav", mimeType: "audio/wav", duration: 1 };
+          });
+          assert.equal(presetRequest.voice, "preset-voice");
+          assert.equal(presetRequest.audios, undefined);
+
+          await assert.rejects(generateScriptVoicePreview({
+            ...source,
+            voice: { ...source.voice, authorized: false },
+          }, {
+            directory: "/workspace",
+            outputDirectory: "assets/preview",
+            providerId: "local-smoke",
+            modelId: "deterministic-wav",
+            prompt: "",
+          }, async () => { throw new Error("未授权档案不应调用生成器"); }), /克隆音色未授权/);
+          } finally {
+            await rm(directory, { recursive: true, force: true });
+          }
+          TS
       - run: bun run build:server
       - name: Test canvas browser journeys and video exports
         env:
