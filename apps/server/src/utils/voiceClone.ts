@@ -63,7 +63,6 @@ export async function writeProfile(req: Request, input: z.infer<typeof voiceClon
   const directory = await resolveUserWorkspace(input.ownerId, input.directory);
   const db = await requireDatabase();
   if (!await db.getUserById(input.ownerId)) throw Object.assign(new Error("创作账号不存在"), { status: 404 });
-  await db.initializeVoiceCloneProfiles();
   const written = await db.writeVoiceCloneProfile({
     id: input.id,
     ownerId: input.ownerId,

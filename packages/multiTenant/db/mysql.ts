@@ -524,6 +524,13 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
             || !(await columns("multiTenantWebSession")).some(column => column.columnName === "authVersion")) throw error;
         }
       }
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantVoiceCloneProfile (
+        id VARCHAR(36) PRIMARY KEY, ownerId VARCHAR(64) NOT NULL, workspaceHash VARCHAR(64) NOT NULL,
+        name VARCHAR(128) NOT NULL, provider ENUM('volcengine') NOT NULL, speakerId VARCHAR(256) NOT NULL,
+        modelRouteId VARCHAR(128) NOT NULL, authorizationSource VARCHAR(2048) NOT NULL, sampleReference VARCHAR(2048) NOT NULL,
+        authorizedAt BIGINT NOT NULL, readyAt BIGINT, revokedAt BIGINT, revision INT NOT NULL,
+        INDEX multiTenantVoiceCloneOwnerWorkspace (ownerId, workspaceHash)
+      ) ENGINE=InnoDB`);
       initialized = true;
     },
     async getAdmin() {

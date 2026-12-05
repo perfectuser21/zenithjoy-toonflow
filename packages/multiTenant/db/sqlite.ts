@@ -432,6 +432,14 @@ export function connectSqlite(file: string): AdminDatabase {
           db.run(sql`ALTER TABLE "multiTenantWebSession" ADD COLUMN "authVersion" INTEGER NOT NULL DEFAULT 0`);
         }
       }).immediate();
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneProfile" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
+        "name" TEXT NOT NULL, "provider" TEXT NOT NULL CHECK ("provider" = 'volcengine'), "speakerId" TEXT NOT NULL,
+        "modelRouteId" TEXT NOT NULL, "authorizationSource" TEXT NOT NULL, "sampleReference" TEXT NOT NULL,
+        "authorizedAt" INTEGER NOT NULL, "readyAt" INTEGER, "revokedAt" INTEGER, "revision" INTEGER NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
+        ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
       initialized = true;
     },
     async getAdmin() {
