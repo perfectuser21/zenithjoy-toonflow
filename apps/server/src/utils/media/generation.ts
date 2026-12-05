@@ -22,6 +22,7 @@ import { assertWanReferenceDuration, parseWanProbeDuration } from "@/utils/media
 import { assertActiveTrimOwner, listTrimRecoveries, withManagedTrim } from "@/utils/media/trimVideo";
 import { assertReferenceHash, assertSingleManagedReference, assertVideoHashes, assertWanReferenceMeta, guardedTrimUploadFetch, useUploadedTrim } from "@/utils/media/uploadedTrim";
 import { aliyunUploadSourceSha256 } from "@/utils/media/aliyunTrustedVersion";
+import { requireAuthorizedProfile } from "@/utils/voiceClone";
 
 const maxMediaSize = 100 * 1024 * 1024;
 let activeVideoInspections = 0;
@@ -401,6 +402,9 @@ async function executeMedia(
   videoHashes?: string[],
 ): Promise<GeneratedMedia[]> {
   signal?.throwIfAborted();
+  const authorizedVoiceClone = (request as MediaGenerationRequest & {
+    authorizedVoiceClone?: { profileId: string; speakerId: string };
+  }).authorizedVoiceClone;
   if (!request.prompt.trim()) invalid("请输入生成提示词");
   const modelRouteCipher = task?.modelRouteCipher;
   const directory = await realpath(cwd);
@@ -475,6 +479,11 @@ async function executeMedia(
         signal?.throwIfAborted();
         requireGenerationMode(task);
         if (!modelRouteCipher) finish = beginGeneration(provider);
+        if (authorizedVoiceClone) {
+          if (actor?.role !== "user") throw Object.assign(new Error("克隆音色任务归属无效"), { status: 403 });
+          const profile = await requireAuthorizedProfile(actor.id, authorizedVoiceClone.profileId, directory);
+          if (profile.speakerId !== authorizedVoiceClone.speakerId) throw Object.assign(new Error("克隆音色档案已更新"), { status: 409 });
+        }
         await task?.beforeSubmit?.();
         markSubmitted();
         const assets = type === "audio" ? await provider.generateAudio!(parameters as AudioRequest)

@@ -95,19 +95,22 @@ export async function listProfiles(req: Request, directoryInput: string) {
   }));
 }
 
-async function requireProfile(req: Request, id: string, directoryInput: string) {
-  const actor = requestIdentity(req);
-  if (!actor) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
-  const directory = await resolveWorkspace(req, directoryInput);
+export async function requireAuthorizedProfile(ownerId: string, id: string, directory: string) {
   const profile = await (await requireDatabase()).getVoiceCloneProfile(id);
   if (!profile) throw Object.assign(new Error("克隆音色档案不存在"), { status: 404 });
-  if (profile.ownerId !== actor.id || profile.workspaceHash !== workspaceHash(directory)) {
+  if (profile.ownerId !== ownerId || profile.workspaceHash !== workspaceHash(directory)) {
     throw Object.assign(new Error("无权使用此克隆音色档案"), { status: 403 });
   }
   if (profile.revokedAt !== null) throw Object.assign(new Error("克隆音色授权已注销"), { status: 410 });
   if (profile.authorizedAt <= 0) throw Object.assign(new Error("克隆音色尚未确认授权"), { status: 403 });
   if (profile.readyAt === null) throw Object.assign(new Error("克隆音色供应商尚未就绪"), { status: 409 });
   return profile;
+}
+
+async function requireProfile(req: Request, id: string, directoryInput: string) {
+  const actor = requestIdentity(req);
+  if (!actor) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
+  return requireAuthorizedProfile(actor.id, id, await resolveWorkspace(req, directoryInput));
 }
 
 export async function synthesisRequest(req: Request, input: z.infer<typeof voiceCloneSynthesisSchema>) {
