@@ -14,6 +14,14 @@ import { fileURLToPath } from "node:url";
 import { remakeMovieOptions } from "../../../../../packages/nodes/frameAnalysisNode/src/remakeMovieOptions";
 import { createSceneDetector } from "../../../../../packages/nodes/frameAnalysisNode/src/sceneDetector";
 import { combinationCount, combinationAt, renderBatch, type MashupClip } from "../../../../../packages/nodes/mashupNode/src/mashupBatch";
+import {
+  acceptScriptSuggestion,
+  changeScriptSource,
+  createScriptDocument,
+  moveScriptSegment,
+  parseScriptDocument,
+  updateScriptSegment,
+} from "../../../../../packages/nodes/scriptEditorNode/src/scriptDocument";
 import { initializeHostedSharedCanvasNodes, initializeTrustedNodes, trustedNodeNames } from "./initialize";
 import { canvasRelease } from "../../../../../canvasRelease";
 import { aliyunImageFailure, browserCanvasDiagnosticSchema, workspaceErrorDiagnostic } from "../../lib/diagnosticReport";
@@ -145,6 +153,37 @@ test("existing workspaces receive trusted nodes from each release", async () => 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("script editing keeps the original and stable segment identities across edits, reloads and source changes", () => {
+  const identities = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const originalText = "三秒抓住注意力\n你是否也被反复返工困扰";
+  const document = createScriptDocument({ kind: "pasted" }, originalText, () => identities.shift()!);
+  const [hook, pain] = document.segments;
+  expect(document.originalText).toBe(originalText);
+  expect(hook.role).toBe("hook");
+  expect(pain.role).toBe("pain");
+
+  updateScriptSegment(document, pain.id, { text: "别再把时间浪费在反复返工上", role: "product" });
+  moveScriptSegment(document, pain.id, "up");
+  expect(document.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
+  expect(document.originalText).toBe(originalText);
+  expect(document.segments[0]).toMatchObject({ id: pain.id, role: "product", revision: 1 });
+
+  document.segments[0].aiSuggestion = { text: "让返工一次结束", segmentRevision: 1 };
+  acceptScriptSuggestion(document, pain.id);
+  expect(document.segments[0]).toMatchObject({ id: pain.id, text: "让返工一次结束", revision: 2 });
+  expect(document.originalText).toBe(originalText);
+
+  const reopened = parseScriptDocument(JSON.parse(JSON.stringify(document)));
+  expect(reopened).toEqual(document);
+  expect(reopened.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
+
+  const changed = changeScriptSource(reopened, { kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
+  expect(changed.originalText).toBe("");
+  expect(changed.segments).toEqual([]);
+  expect(changed.source).toEqual({ kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
+  expect(document.originalText).toBe(originalText);
 });
 
 
