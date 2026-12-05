@@ -29,17 +29,25 @@ function endpoint(value: unknown) {
 
 function audio(body: string) {
   const chunks: Uint8Array[] = [];
+  let completed = false;
   for (const line of body.split("\n").map(value => value.trim()).filter(Boolean)) {
     let message: unknown;
     try { message = JSON.parse(line); }
     catch { throw new Error("火山语音合成响应格式无效"); }
     if (!message || typeof message !== "object") throw new Error("火山语音合成响应格式无效");
     const { code, data } = message as { code?: unknown; data?: unknown };
-    if (typeof code === "number" && code !== 0 && code !== 20000000) failed("火山语音合成失败");
+    if (code === 20000000) completed = true;
+    else if (typeof code === "number" && code !== 0) failed("火山语音合成失败");
     if (typeof data === "string" && data) chunks.push(Buffer.from(data, "base64"));
   }
-  if (!chunks.length) throw new Error("火山语音合成未返回音频");
-  return Buffer.concat(chunks);
+  if (!chunks.length || !completed) throw new Error("火山语音合成结果不完整");
+  const pcm = Buffer.concat(chunks);
+  const wav = Buffer.alloc(44 + pcm.length);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + pcm.length, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24);
+  wav.writeUInt32LE(48000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36);
+  wav.writeUInt32LE(pcm.length, 40); pcm.copy(wav, 44);
+  return wav;
 }
 
 export default {
@@ -63,10 +71,15 @@ export default {
         "X-Api-Request-Id": requestId(),
       },
       body: JSON.stringify({ req_params: { text: request.text, model: modelId, speaker: request.voice,
-        audio_params: { format: "wav", sample_rate: 24000 } } }),
+        audio_params: { format: "pcm", sample_rate: 24000 } } }),
     });
     const body = await response.text();
-    if (!response.ok) failed(`火山语音合成请求失败 HTTP ${response.status}`, response.status);
+    if (!response.ok) {
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        failed(`火山语音合成请求失败 HTTP ${response.status}`, response.status);
+      }
+      throw Object.assign(new Error(`火山语音合成请求失败 HTTP ${response.status}`), { status: 502 });
+    }
     return [{ type: "base64", data: audio(body).toString("base64"), mimeType: "audio/wav", mediaType: "audio" }];
   },
 } satisfies ProviderDefinition<typeof rules>;
