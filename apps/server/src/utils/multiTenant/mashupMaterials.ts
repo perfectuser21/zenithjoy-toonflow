@@ -4,6 +4,8 @@ import { openDatabase, type MaterialRecord, type MashupRunRecord } from "@toonfl
 import conf from "@/utils/conf";
 import { requestIdentity } from "./runtime";
 
+let database: ReturnType<typeof openDatabase> | undefined;
+
 function ownerId(req: Request) {
   const user = requestIdentity(req);
   if (!user || user.role !== "user") throw Object.assign(new Error("请使用客户账号访问混剪素材"), { status: 403 });
@@ -11,11 +13,19 @@ function ownerId(req: Request) {
 }
 
 async function withDatabase<T>(operation: (database: NonNullable<Awaited<ReturnType<typeof openDatabase>>>) => Promise<T>) {
-  const database = await openDatabase(dirname(conf.path));
-  if (!database) throw Object.assign(new Error("多租户数据源尚未初始化"), { status: 503 });
+  database ??= openDatabase(dirname(conf.path));
+  let current: Awaited<ReturnType<typeof openDatabase>>;
   try {
-    return await operation(database);
-  } finally { await database.close(); }
+    current = await database;
+  } catch (error) {
+    database = undefined;
+    throw error;
+  }
+  if (!current) {
+    database = undefined;
+    throw Object.assign(new Error("多租户数据源尚未初始化"), { status: 503 });
+  }
+  return operation(current);
 }
 
 export function saveMaterial(req: Request, input: Omit<MaterialRecord, "ownerId">) {
