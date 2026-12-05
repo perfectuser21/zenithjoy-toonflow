@@ -23,7 +23,7 @@ export default Router().post("/", validateFields({
   }
   const cwd = await u.workspace.resolveWorkspace(req, directory);
   const owner = u.multiTenant.requestIdentity(req);
-  if (mediaType === "audio" && "voice" in parsed.data && parsed.data.voice && owner && u.multiTenant.modelGateway.enabled()) {
+  if (mediaType === "audio" && owner && u.multiTenant.modelGateway.enabled()) {
     const execution = await u.multiTenant.modelGateway.resolve("audio", parsed.data.providerId, parsed.data.modelId, undefined, parsed.data,
       { actor: { id: owner.id, role: owner.role } });
     if (execution.route.providerId === "volcengine" && execution.route.upstreamModelId === "seed-tts-2.0-standard") {
