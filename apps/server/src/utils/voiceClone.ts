@@ -152,16 +152,20 @@ export async function synthesize(req: Request, input: z.infer<typeof voiceCloneS
     throw Object.assign(new Error("克隆音色模型路由无效"), { status: 409 });
   }
   const requestId = randomUUID();
+  let submitted = false;
   return (await modelGateway.run({
     execution,
     context: { actor, requestId, payload: {}, scope: input.directory },
     async execute() {
-      const response = await fetch(endpoint(), {
+      const url = endpoint();
+      const apiKey = credentials();
+      submitted = true;
+      const response = await fetch(url, {
         method: "POST",
         signal,
         headers: {
           "Content-Type": "application/json",
-          "X-Api-Key": credentials(),
+          "X-Api-Key": apiKey,
           "X-Api-Resource-Id": "seed-icl-2.0",
           "X-Api-Request-Id": requestId,
         },
@@ -178,6 +182,6 @@ export async function synthesize(req: Request, input: z.infer<typeof voiceCloneS
       if (!response.ok) throw Object.assign(new Error("火山语音合成请求失败"), { status: 502 });
       return { value: audioChunks(body), outcome: { kind: "usage" as const, usage: { requests: 1 } } };
     },
-    failure: () => signal.aborted ? { kind: "cancelled", delivered: false } : { kind: "failed", delivered: false },
+    failure: () => submitted ? { kind: "unknown" } : { kind: "notSubmitted" },
   })).value;
 }
