@@ -1,0 +1,35 @@
+{
+  "facts": [
+    "SQLite smoke 通过 1 个用例和 11 个断言，覆盖选材快照、同租户未选高分素材排除、未识别排除、跨租户整单拒绝与未指定范围兼容。",
+    "隔离 SQLite 上的真实 Express save/create/candidates 路由验证通过，跨租户请求返回 403 且未留下 run。",
+    "server 与 multiTenant/db 类型检查以及完整 server build 通过。",
+    "独立 verifier 给出 PASS+NOTES；MySQL 仅完成类型检查和静态一致性审查，未实连 MySQL 8.0。"
+  ],
+  "evidence": [
+    {
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/ac77c196-d9c6-416e-8853-04680590a7ea/repository/apps/server/src/utils/plugins/trustedNodeInitialization.test.ts",
+      "sha256": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e",
+      "command": "/private/tmp/toonflow-bun.dLvS0a/bin/bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts --test-name-pattern 'mashup runs keep a tenant-scoped material snapshot'",
+      "result": "PASS: 1 test, 11 assertions"
+    },
+    {
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/ac77c196-d9c6-416e-8853-04680590a7ea/repository/apps/server/src/utils/multiTenant/mashupMaterials.ts",
+      "sha256": "7338c3fa00035d8cda3a5f0e22a1edcd85d5471087653a183a0765cf4110276f",
+      "command": "bun run --cwd apps/server typecheck && bun run --cwd packages/multiTenant/db typecheck",
+      "result": "PASS: server and database package type checks completed"
+    },
+    {
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/ac77c196-d9c6-416e-8853-04680590a7ea/repository/sprints/mashupMaterialScope12052215/prepPrd.md",
+      "sha256": "c4f3690ef1c6e33ea805b25fd1b306554184a51ebd6b541a22791445a73c8a07",
+      "command": "bun run --cwd apps/server build",
+      "result": "PASS: full server build completed; existing Vite chunk and configLoader warnings only"
+    }
+  ],
+  "dod_evidence": {
+    "创建 run 时显式选中的素材集合被持久化并用于后续候选生成。": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e",
+    "同租户未选但更匹配的已识别素材不出现在指定选材 run 的候选中。": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e",
+    "跨租户素材请求被拒绝或排除，候选仅包含当前租户有权限且已识别的选中素材。": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e",
+    "旧任务与未指定选材的 run 保持原候选行为，渲染审核语义不变。": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e",
+    "新增 smoke 覆盖选材边界与跨租户请求，并通过 Toonflow PR regression。": "f966e963dac910900c260474d2a3ffbea0ecee257e9d3638184a167a4f4aed0e"
+  }
+}

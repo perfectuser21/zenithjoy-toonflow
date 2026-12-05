@@ -172,6 +172,26 @@ export const mysqlBackgroundJob = mysqlTable("multiTenantBackgroundJob", {
   leaseOwner: varchar("leaseOwner", { length: 36 }), leaseUntil: bigint("leaseUntil", { mode: "number" }).notNull(), leaseGeneration: int("leaseGeneration").notNull(),
 });
 
+export const sqliteMaterial = sqliteTable("multiTenantMaterial", {
+  id: text("id").primaryKey(), ownerId: text("ownerId").notNull(), recognized: integer("recognized", { mode: "boolean" }).notNull(),
+  searchText: text("searchText").notNull(), score: integer("score").notNull(), payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+}, table => [sqliteIndex("multiTenantMaterialOwnerRecognizedScore").on(table.ownerId, table.recognized, table.score)]);
+export const mysqlMaterial = mysqlTable("multiTenantMaterial", {
+  id: varchar("id", { length: 36 }).primaryKey(), ownerId: varchar("ownerId", { length: 36 }).notNull(), recognized: boolean("recognized").notNull(),
+  searchText: varchar("searchText", { length: 2048 }).notNull(), score: int("score").notNull(), payload: json("payload").$type<Record<string, unknown>>().notNull(),
+}, table => [mysqlIndex("multiTenantMaterialOwnerRecognizedScore").on(table.ownerId, table.recognized, table.score)]);
+
+export const sqliteMashupRun = sqliteTable("multiTenantMashupRun", {
+  id: text("id").primaryKey(), ownerId: text("ownerId").notNull(),
+  selectedMaterialIds: text("selectedMaterialIds", { mode: "json" }).$type<string[]>(),
+  payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(), createdAt: integer("createdAt").notNull(),
+}, table => [sqliteIndex("multiTenantMashupRunOwnerCreatedAt").on(table.ownerId, table.createdAt)]);
+export const mysqlMashupRun = mysqlTable("multiTenantMashupRun", {
+  id: varchar("id", { length: 36 }).primaryKey(), ownerId: varchar("ownerId", { length: 36 }).notNull(),
+  selectedMaterialIds: json("selectedMaterialIds").$type<string[]>(), payload: json("payload").$type<Record<string, unknown>>().notNull(),
+  createdAt: bigint("createdAt", { mode: "number" }).notNull(),
+}, table => [mysqlIndex("multiTenantMashupRunOwnerCreatedAt").on(table.ownerId, table.createdAt)]);
+
 export type AdminRecord = typeof sqliteAdmin.$inferSelect;
 export type AdminUpdate = Partial<Omit<AdminRecord, "id" | "userName" | "passwordHash">>;
 export type UserRecord = typeof sqliteUser.$inferSelect;
@@ -190,6 +210,8 @@ export const mysqlOrganization = mysqlTable("multiTenantOrganization", {
 });
 export type WalletRecord = typeof sqliteWallet.$inferSelect;
 export type BillingRecord = typeof sqliteBillingLedger.$inferSelect;
+export type MaterialRecord = typeof sqliteMaterial.$inferSelect;
+export type MashupRunRecord = typeof sqliteMashupRun.$inferSelect;
 export type AdminDatabase = {
   close(): Promise<void>;
   initialize(): Promise<void>;
@@ -221,6 +243,11 @@ export type AdminDatabase = {
   updateBackgroundJob(input: import("./backgroundJobs").BackgroundJobUpdate): Promise<boolean>;
   releaseBackgroundJobLease(input: import("./backgroundJobs").BackgroundJobRelease): Promise<boolean>;
   initializeBilling(): Promise<void>;
+  initializeMashupMaterials(): Promise<void>;
+  writeMaterial(record: MaterialRecord): Promise<boolean>;
+  createMashupRun(record: MashupRunRecord): Promise<"created" | "duplicate" | "invalidMaterialScope">;
+  getMashupRun(ownerId: string, id: string): Promise<MashupRunRecord | undefined>;
+  listMashupCandidates(ownerId: string, runId: string, query: string, limit: number): Promise<MaterialRecord[]>;
   getWallets(userId: string): Promise<WalletRecord[]>;
   getBillingRecord(requestId: string): Promise<BillingRecord | undefined>;
   listBillingRecords(userId: string, limit: number): Promise<BillingRecord[]>;

@@ -27,6 +27,7 @@ const sharedAssetRoutes = new Set([
   "PUT /api/assets/save", "POST /api/assets/mkdir", `POST ${mashupPromotionPath}`,
 ]);
 const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
+const mashupMaterialRoutes = new Set(["PUT /api/mashup/materials/save", "POST /api/mashup/runs/create", "GET /api/mashup/runs/candidates"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
 const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/ai/media/background/frame", "/api/ai/media/background/plan", "/api/ai/media/background/prepare",
   "/api/ai/media/background/confirm", "/api/ai/media/background/retry", "/api/ai/media/background/status", "/api/ai/media/background/cancel", "/api/ai/media/background/finish",
@@ -216,7 +217,7 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   const sharedAsset = sharedAssetRoutes.has(`${req.method} ${path}`) && canUseSharedAssetLibrary(user);
   const ownNotionSource = req.method === "POST" && path === "/api/ai/ipworkflow/notionsource";
   const ownQianchuan = req.method === "POST" && qianchuanRoutes.has(path);
-  if (fileRoute || settingsRoute || ownNotionSource || ownQianchuan || isolatedTrim || tenantAgent || sharedAsset || backgroundBeta || backgroundProduction || backgroundReadOnly || req.method === "GET" && userReadRoutes.has(path)
+  if (fileRoute || settingsRoute || ownNotionSource || ownQianchuan || isolatedTrim || tenantAgent || sharedAsset || backgroundBeta || backgroundProduction || backgroundReadOnly || mashupMaterialRoutes.has(`${req.method} ${path}`) || req.method === "GET" && userReadRoutes.has(path)
     || req.method === "POST" && modelWriteRoutes.has(path) || communityReads.has(path) && ["GET", "POST"].includes(req.method)) return runWithIdentity(user, next);
   throw Object.assign(new Error("当前账号尚未开放此功能"), { status: 403 });
 }

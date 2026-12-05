@@ -1,8 +1,8 @@
 import mysql from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
-import { and, asc, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, like, sql } from "drizzle-orm";
 import { mysqlSchema, varchar } from "drizzle-orm/mysql-core";
-import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlWallet, mysqlWebSession } from "./schema";
+import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlWallet, mysqlWebSession } from "./schema";
 import type { AdminDatabase, WalletRecord } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import type { DataSource } from "./index";
@@ -67,6 +67,63 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
     return and(backgroundIdentity(input), eq(mysqlBackgroundJob.leaseOwner, input.leaseOwner), eq(mysqlBackgroundJob.leaseGeneration, input.generation), sql`${mysqlBackgroundJob.leaseUntil} > ${backgroundNow}`);
   }
   return {
+    async initializeMashupMaterials() {
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantMaterial (
+        id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, ownerId VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        recognized BOOLEAN NOT NULL, searchText VARCHAR(2048) NOT NULL, score INT NOT NULL, payload JSON NOT NULL,
+        INDEX multiTenantMaterialOwnerRecognizedScore (ownerId, recognized, score)
+      ) ENGINE=InnoDB`);
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantMashupRun (
+        id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, ownerId VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        selectedMaterialIds JSON, payload JSON NOT NULL, createdAt BIGINT NOT NULL,
+        INDEX multiTenantMashupRunOwnerCreatedAt (ownerId, createdAt)
+      ) ENGINE=InnoDB`);
+    },
+    async writeMaterial(record) {
+      const connection = await client.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query("SELECT ownerId FROM multiTenantMaterial WHERE id = ? FOR UPDATE", [record.id]);
+        const existing = (rows as { ownerId: string }[])[0];
+        if (existing && existing.ownerId !== record.ownerId) { await connection.rollback(); return false; }
+        await connection.query(`INSERT INTO multiTenantMaterial (id, ownerId, recognized, searchText, score, payload) VALUES (?, ?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE recognized = VALUES(recognized), searchText = VALUES(searchText), score = VALUES(score), payload = VALUES(payload)`,
+        [record.id, record.ownerId, record.recognized, record.searchText, record.score, JSON.stringify(record.payload)]);
+        await connection.commit();
+        return true;
+      } catch (error) { await connection.rollback(); throw error; }
+      finally { connection.release(); }
+    },
+    async createMashupRun(record) {
+      const connection = await client.getConnection();
+      try {
+        await connection.beginTransaction();
+        if (record.selectedMaterialIds?.length) {
+          const [found] = await connection.query(
+            `SELECT id FROM multiTenantMaterial WHERE ownerId = ? AND id IN (${record.selectedMaterialIds.map(() => "?").join(",")}) FOR SHARE`,
+            [record.ownerId, ...record.selectedMaterialIds]);
+          if ((found as unknown[]).length !== record.selectedMaterialIds.length) { await connection.rollback(); return "invalidMaterialScope"; }
+        }
+        try { await connection.query("INSERT INTO multiTenantMashupRun (id, ownerId, selectedMaterialIds, payload, createdAt) VALUES (?, ?, ?, ?, ?)",
+          [record.id, record.ownerId, record.selectedMaterialIds === null ? null : JSON.stringify(record.selectedMaterialIds), JSON.stringify(record.payload), record.createdAt]); }
+        catch (error) { if (errorCode(error) === "ER_DUP_ENTRY") { await connection.rollback(); return "duplicate"; } throw error; }
+        await connection.commit();
+        return "created";
+      } catch (error) { await connection.rollback(); throw error; }
+      finally { connection.release(); }
+    },
+    async getMashupRun(ownerId, id) {
+      const [record] = await db.select().from(mysqlMashupRun).where(and(eq(mysqlMashupRun.ownerId, ownerId), eq(mysqlMashupRun.id, id))).limit(1);
+      return record;
+    },
+    async listMashupCandidates(ownerId, runId, query, limit) {
+      const [run] = await db.select().from(mysqlMashupRun).where(and(eq(mysqlMashupRun.ownerId, ownerId), eq(mysqlMashupRun.id, runId))).limit(1);
+      if (!run || run.selectedMaterialIds?.length === 0) return [];
+      return db.select().from(mysqlMaterial).where(and(eq(mysqlMaterial.ownerId, ownerId), eq(mysqlMaterial.recognized, true),
+        query ? like(mysqlMaterial.searchText, `%${query}%`) : undefined,
+        run.selectedMaterialIds === null ? undefined : inArray(mysqlMaterial.id, run.selectedMaterialIds)))
+        .orderBy(desc(mysqlMaterial.score), asc(mysqlMaterial.id)).limit(limit);
+    },
     async initializeBackgroundJobs() {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantBackgroundJob (
         jobId VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, ownerId VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
