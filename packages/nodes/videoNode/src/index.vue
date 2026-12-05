@@ -74,6 +74,7 @@ import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
 import videoBackground from "./components/videoBackground.vue";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
+import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 
 defineOptions({
   inheritAttrs: false,
@@ -128,7 +129,7 @@ nodeTools.register({
       const content = await files.getWorkspaceFiles().read(path);
       signal?.throwIfAborted();
       if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("视频不能为空且不能超过 100 MB");
-      outputs.value.video = { dataType: "VIDEO", value: { url: path, mimeType } };
+      outputs.value.video = { dataType: "VIDEO", value: { url: path, mimeType, revision: await getContentRevision(content) } };
       return outputs.value.video;
     } finally {
       uploading.value = false;
@@ -157,7 +158,7 @@ async function uploadVideo(event: Event) {
   try {
     const url = await files.uploadFile(file);
     // ACT: 复制节点可能仍引用旧视频，替换输出不删除共享文件。
-    outputs.value.video = { dataType: "VIDEO", value: { url, mimeType } };
+    outputs.value.video = { dataType: "VIDEO", value: { url, mimeType, revision: await getContentRevision(await file.arrayBuffer()) } };
   } catch (error) {
     showError(error, "视频替换失败");
   } finally {

@@ -74,6 +74,7 @@ import {
 } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { processVideo } from "@toonflow/node-shared/videoProcessing";
+import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import {
   acceptScriptSuggestion,
   applySuggestedSegments,
@@ -120,6 +121,8 @@ const models = ref<NodeAiModel[]>([]);
 const selectedModel = useNodeModelSelection(models, model);
 const loadingModels = ref(false);
 const controller = shallowRef<AbortController>();
+const validatedVideoRevision = ref("");
+let sourceValidation = 0;
 const status = ref("");
 const errorMessage = ref(savedDocumentError);
 const inputs = useNodeInputs();
@@ -130,14 +133,39 @@ const videoSource = computed<NodeMediaValue | undefined>(() => {
   const input = inputs.getTargetValues(id, "video")[0];
   return input?.dataType === "VIDEO" && input.value && typeof input.value === "object" ? input.value as NodeMediaValue : undefined;
 });
-const sourceMismatch = computed(() => document.value?.source.kind === "video" && document.value.source.path !== videoSource.value?.url);
+const sourceMismatch = computed(() => document.value?.source.kind === "video"
+  && (document.value.source.path !== videoSource.value?.url || document.value.source.revision !== validatedVideoRevision.value));
 
 watch([document, sourceMismatch], ([value, mismatch]) => {
   if (value || !savedDocumentError) nodeData.scriptEditor = value;
   outputs.value.script.value = !mismatch && value ? value.segments.map(segment => segment.text).join("\n\n") : "";
 }, { deep: true, immediate: true });
-watch(() => videoSource.value?.url, () => controller.value?.abort(), { flush: "sync" });
-onScopeDispose(() => controller.value?.abort());
+watch(() => [videoSource.value?.url, videoSource.value?.revision], () => {
+  controller.value?.abort();
+  void validateVideoSource();
+}, { flush: "sync", immediate: true });
+const validateOnFocus = () => { void validateVideoSource(); };
+onMounted(() => window.addEventListener("focus", validateOnFocus));
+onScopeDispose(() => {
+  controller.value?.abort();
+  sourceValidation++;
+  window.removeEventListener("focus", validateOnFocus);
+});
+
+async function validateVideoSource() {
+  const source = videoSource.value;
+  const request = ++sourceValidation;
+  validatedVideoRevision.value = "";
+  if (!source || document.value?.source.kind !== "video") return;
+  try {
+    const revision = await getContentRevision(await files.getWorkspaceFiles().read(source.url));
+    if (request === sourceValidation && videoSource.value?.url === source.url && videoSource.value?.revision === source.revision) {
+      validatedVideoRevision.value = revision;
+    }
+  } catch (error) {
+    if (request === sourceValidation) showError(error);
+  }
+}
 
 async function loadModels() {
   if (loadingModels.value) return;
@@ -176,13 +204,19 @@ async function transcribeVideo() {
   await runBound("正在读取视频并转写", async signal => {
     const bytes = await files.getWorkspaceFiles().read(source.url, signal);
     if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("视频不能为空且不能超过 100 MB");
-    const revision = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(value => value.toString(16).padStart(2, "0")).join("");
+    const revision = await getContentRevision(bytes);
+    if (source.revision && source.revision !== revision) throw new Error("视频内容已变化，请重试");
     const audioPath = `assets/scriptEditor${id.replace(/[^a-z\d]/gi, "")}Audio${revision.slice(0, 16)}.m4a`;
     const ffmpeg = await loadFfmpeg(signal);
     await processVideo(ffmpeg, source.url, { action: "extractAudio", audioPath }, signal);
+    const latestRevision = await getContentRevision(await files.getWorkspaceFiles().read(source.url, signal));
+    if (latestRevision !== revision) throw new Error("视频内容已变化，请重试");
     const text = (await asr.transcribe(audioPath, { lang: "zh-CN", signal })).trim();
     if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
-    return () => { document.value = createScriptDocument({ kind: "video", path: source.url, revision }, text); };
+    return () => {
+      validatedVideoRevision.value = revision;
+      document.value = createScriptDocument({ kind: "video", path: source.url, revision }, text);
+    };
   });
 }
 
@@ -190,7 +224,7 @@ async function runBound(label: string, action: (signal: AbortSignal) => Promise<
   if (controller.value) return;
   const persistence = getPersistence?.();
   if (!persistence) return showError(new Error("请先打开一个已保存的工作区画布"));
-  const binding = { directory: persistence.directory, canvasPath: persistence.canvasPath, video: videoSource.value?.url };
+  const binding = { directory: persistence.directory, canvasPath: persistence.canvasPath, video: videoSource.value?.url, revision: videoSource.value?.revision };
   const current = new AbortController();
   controller.value = current;
   status.value = label;
@@ -199,7 +233,8 @@ async function runBound(label: string, action: (signal: AbortSignal) => Promise<
     const apply = await action(current.signal);
     current.signal.throwIfAborted();
     const latest = getPersistence?.();
-    if (!latest || latest.directory !== binding.directory || latest.canvasPath !== binding.canvasPath || videoSource.value?.url !== binding.video) throw new Error("来源、画布或工作区已变化，请重试");
+    if (!latest || latest.directory !== binding.directory || latest.canvasPath !== binding.canvasPath
+      || videoSource.value?.url !== binding.video || videoSource.value?.revision !== binding.revision) throw new Error("来源、画布或工作区已变化，请重试");
     apply();
   } catch (error) { showError(error); }
   finally { if (controller.value === current) controller.value = undefined; status.value = ""; }

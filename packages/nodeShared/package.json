@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./contentRevision": "./src/contentRevision.ts",
     "./concatVideo": "./src/concatVideo.ts",
     "./mediaPreview": "./src/mediaPreview.ts",
     "./mediaTypes": "./src/mediaTypes.ts",
