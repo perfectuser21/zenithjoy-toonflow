@@ -808,6 +808,8 @@ jobs:
           bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts packages/multiTenant/auth/namedPlatformAdmin.test.ts
       - name: Test simultaneous clip previews
         run: bun test apps/server/src/utils/media/trimReadQueue.test.ts
+      - name: Smoke script audio provider request boundary
+        run: bash .github/workflows/scripts/smoke/scriptAudioProviderSmoke.sh
       - name: Check out the exact source for storage regressions
         uses: actions/checkout@v7
         with:

@@ -14,6 +14,7 @@
     "./media/metaso": "./src/media/metaso.ts",
     "./media/compshare": "./src/media/compshare.ts",
     "./media/openaiImage": "./src/media/openaiImage.ts",
-    "./media/minimaxH3": "./src/media/minimaxH3.ts"
+    "./media/minimaxH3": "./src/media/minimaxH3.ts",
+    "./media/volcengineTts": "./src/media/volcengineTts.ts"
   }
 }

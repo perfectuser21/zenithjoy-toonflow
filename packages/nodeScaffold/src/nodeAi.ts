@@ -80,8 +80,8 @@ export type NodeVideoRequest = Omit<MediaGenerationRequest, "size"> & { director
 export type NodeVideoResult = { path: string; mimeType: string; mediaType: "video" };
 export type NodeMediaPriceRequest = (NodeImageRequest & { mediaType: "image" }) | (NodeVideoRequest & { mediaType: "video" }) | (NodeAudioRequest & { mediaType: "audio" });
 export type NodeMediaPrice = { price: string; tips: string };
-export type NodeAudioRequest = Pick<MediaGenerationRequest, "providerId" | "modelId" | "prompt" | "images" | "audios" | "voice" | "speed" | "volume" | "pitch" | "language" | "format" | "sampleRate" | "other"> & { directory: string; outputDirectory: string };
-export type NodeAudioResult = { path: string; mimeType: string; mediaType: "audio" };
+export type NodeAudioRequest = Pick<MediaGenerationRequest, "providerId" | "modelId" | "prompt" | "text" | "images" | "audios" | "voice" | "speed" | "volume" | "pitch" | "language" | "format" | "sampleRate" | "other"> & { directory: string; outputDirectory: string };
+export type NodeAudioResult = { path: string; mimeType: string; mediaType: "audio"; duration: number };
 export type NodeAiRequest = {
   providerId: string;
   modelId: string;
@@ -443,7 +443,7 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
   }
 
   function generateAudio(input: NodeAudioRequest, signal?: AbortSignal, options?: NodeMediaTaskOptions) {
-    return generateMedia("audio", input, signal, options);
+    return generateMedia("audio", input, signal, options) as Promise<NodeAudioResult[]>;
   }
 
   function resumeMedia(directory: string, taskId: string, signal?: AbortSignal, options?: NodeMediaTaskOptions) {

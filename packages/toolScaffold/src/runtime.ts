@@ -109,11 +109,12 @@ export interface MediaGenerationRequest {
   providerId: string;
   modelId: string;
   prompt: string;
+  text?: string;
   other?: Record<string, unknown>;
   outputDirectory?: string;
   images?: MediaReference[];
   videos?: MediaReference[];
-  audios?: MediaReference[];
+  audios?: (MediaReference & { text?: string })[];
   firstFrame?: MediaReference;
   lastFrame?: MediaReference;
   /** 原引用顺序，媒体 index 为分类数组的零基下标。 */
@@ -138,6 +139,7 @@ export interface GeneratedMedia {
   path: string;
   mimeType: string;
   mediaType: "image" | "video" | "audio";
+  duration?: number;
 }
 
 export interface MediaContext {
