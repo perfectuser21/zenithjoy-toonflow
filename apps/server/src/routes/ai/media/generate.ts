@@ -23,6 +23,14 @@ export default Router().post("/", validateFields({
   }
   const cwd = await u.workspace.resolveWorkspace(req, directory);
   const owner = u.multiTenant.requestIdentity(req);
+  if (mediaType === "audio" && "voice" in parsed.data && parsed.data.voice && owner && u.multiTenant.modelGateway.enabled()) {
+    const execution = await u.multiTenant.modelGateway.resolve("audio", parsed.data.providerId, parsed.data.modelId, undefined, parsed.data,
+      { actor: { id: owner.id, role: owner.role } });
+    if (execution.route.providerId === "volcengine" && execution.route.upstreamModelId === "seed-tts-2.0-standard") {
+      res.status(403).json(error("克隆音色只能通过授权档案使用", null, 403));
+      return;
+    }
+  }
   if (taskId) {
     if (req.aborted || res.destroyed) return;
     await u.mediaTasks.start(cwd, taskId, mediaType, parsed.data, { nodeId, canvasPath }, owner);
