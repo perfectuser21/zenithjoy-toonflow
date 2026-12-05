@@ -175,6 +175,7 @@ export const mysqlBackgroundJob = mysqlTable("multiTenantBackgroundJob", {
 export const sqliteVoiceCloneProfile = sqliteTable("multiTenantVoiceCloneProfile", {
   id: text("id").primaryKey(), ownerId: text("ownerId").notNull(), workspaceHash: text("workspaceHash").notNull(),
   name: text("name").notNull(), provider: text("provider", { enum: ["volcengine"] }).notNull(), speakerId: text("speakerId").notNull(),
+  modelRouteId: text("modelRouteId").notNull(),
   authorizationSource: text("authorizationSource").notNull(), sampleReference: text("sampleReference").notNull(),
   authorizedAt: integer("authorizedAt").notNull(), readyAt: integer("readyAt"), revokedAt: integer("revokedAt"),
   revision: integer("revision").notNull(),
@@ -183,6 +184,7 @@ export const sqliteVoiceCloneProfile = sqliteTable("multiTenantVoiceCloneProfile
 export const mysqlVoiceCloneProfile = mysqlTable("multiTenantVoiceCloneProfile", {
   id: varchar("id", { length: 36 }).primaryKey(), ownerId: varchar("ownerId", { length: 64 }).notNull(), workspaceHash: varchar("workspaceHash", { length: 64 }).notNull(),
   name: varchar("name", { length: 128 }).notNull(), provider: mysqlEnum("provider", ["volcengine"]).notNull(), speakerId: varchar("speakerId", { length: 256 }).notNull(),
+  modelRouteId: varchar("modelRouteId", { length: 128 }).notNull(),
   authorizationSource: varchar("authorizationSource", { length: 2048 }).notNull(), sampleReference: varchar("sampleReference", { length: 2048 }).notNull(),
   authorizedAt: bigint("authorizedAt", { mode: "number" }).notNull(), readyAt: bigint("readyAt", { mode: "number" }), revokedAt: bigint("revokedAt", { mode: "number" }),
   revision: int("revision").notNull(),

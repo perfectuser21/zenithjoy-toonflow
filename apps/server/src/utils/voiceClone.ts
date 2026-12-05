@@ -5,6 +5,7 @@ import { openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { authorize } from "@/utils/multiTenant";
+import { modelGateway } from "@/utils/multiTenant/gateway";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
 import { resolveUserWorkspace, resolveWorkspace } from "@/utils/workspace";
 
@@ -19,6 +20,7 @@ export const voiceCloneWriteSchema = z.strictObject({
   name: z.string().trim().min(1).max(128),
   provider: z.literal("volcengine"),
   speakerId: z.string().trim().min(1).max(256),
+  modelRouteId: z.string().trim().min(1).max(128),
   authorizationSource: z.string().trim().min(1).max(2048),
   sampleReference: z.string().trim().min(1).max(2048),
   authorizedAt: timestampSchema,
@@ -68,6 +70,7 @@ export async function writeProfile(req: Request, input: z.infer<typeof voiceClon
     name: input.name,
     provider: input.provider,
     speakerId: input.speakerId,
+    modelRouteId: input.modelRouteId,
     authorizationSource: input.authorizationSource,
     sampleReference: input.sampleReference,
     authorizedAt: input.authorizedAt,
@@ -142,26 +145,39 @@ function audioChunks(body: string) {
 
 export async function synthesize(req: Request, input: z.infer<typeof voiceCloneSynthesisSchema>, signal: AbortSignal) {
   const profile = await requireProfile(req, input.profileId, input.directory);
-  const apiKey = credentials();
-  const response = await fetch(endpoint(), {
-    method: "POST",
-    signal,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Api-Key": apiKey,
-      "X-Api-Resource-Id": "seed-icl-2.0",
-      "X-Api-Request-Id": randomUUID(),
+  const actor = requestIdentity(req)!;
+  const execution = await modelGateway.resolve("audio", "multiTenant", profile.modelRouteId, undefined, {}, { actor });
+  if (execution.route.target !== "backend" || execution.route.providerId !== profile.provider
+    || execution.route.upstreamModelId !== "seed-tts-2.0-standard") {
+    throw Object.assign(new Error("克隆音色模型路由无效"), { status: 409 });
+  }
+  const requestId = randomUUID();
+  return (await modelGateway.run({
+    execution,
+    context: { actor, requestId, payload: {}, scope: input.directory },
+    async execute() {
+      const response = await fetch(endpoint(), {
+        method: "POST",
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Api-Key": credentials(),
+          "X-Api-Resource-Id": "seed-icl-2.0",
+          "X-Api-Request-Id": requestId,
+        },
+        body: JSON.stringify({
+          req_params: {
+            text: input.segments.join("\n"),
+            model: "seed-tts-2.0-standard",
+            speaker: profile.speakerId,
+            audio_params: { format: "wav", sample_rate: 24000 },
+          },
+        }),
+      });
+      const body = await response.text();
+      if (!response.ok) throw Object.assign(new Error("火山语音合成请求失败"), { status: 502 });
+      return { value: audioChunks(body), outcome: { kind: "usage" as const, usage: { requests: 1 } } };
     },
-    body: JSON.stringify({
-      req_params: {
-        text: input.segments.join("\n"),
-        model: "seed-tts-2.0-standard",
-        speaker: profile.speakerId,
-        audio_params: { format: "wav", sample_rate: 24000 },
-      },
-    }),
-  });
-  const body = await response.text();
-  if (!response.ok) throw Object.assign(new Error("火山语音合成请求失败"), { status: 502 });
-  return audioChunks(body);
+    failure: () => signal.aborted ? { kind: "cancelled", delivered: false } : { kind: "failed", delivered: false },
+  })).value;
 }
