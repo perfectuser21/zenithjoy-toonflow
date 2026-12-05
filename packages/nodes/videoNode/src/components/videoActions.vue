@@ -92,7 +92,7 @@ import { useNode, useVueFlow, type Node } from "@vue-flow/core";
 import { ElButton, ElDialog, ElMessage, ElMessageBox, ElProgress } from "element-plus";
 import { useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
-import { processVideo } from "../videoProcessing";
+import { processVideo } from "@toonflow/node-shared/videoProcessing";
 import { canClearUnsubmittedTrim } from "./trimNotSubmitted";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
