@@ -1,4 +1,4 @@
-export type NodeMediaValue = { url: string; mimeType: string };
+export type NodeMediaValue = { url: string; mimeType: string; revision?: string };
 
 export type NodeVideoBatchItem = NodeMediaValue & { name: string };
 

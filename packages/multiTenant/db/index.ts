@@ -8,7 +8,7 @@ export type { BackgroundJobKey, BackgroundJobCreate, BackgroundJobRecord, Backgr
 export { initializeBackgroundBudget, acquireBackgroundBudget, renewBackgroundBudget, finishBackgroundBudget, reconcileBackgroundReservation, listBackgroundReservations, hasBackgroundReservation, readOwnTrimReservation, listOwnTrimReservations, recordTrimIntent, recoverTrimIntent, releaseInterruptedTrim } from "./backgroundBudget";
 export type { BackgroundBudgetLease } from "./backgroundBudget";
 
-export type { AdminDatabase, AdminRecord, AdminUpdate, UserRecord, UserUpdate, WebSessionRecord, ManagedUser, ListUserOptions, SourceMappingRecord, ModelRoutingRecord, WalletRecord, BillingRecord } from "./schema";
+export type { AdminDatabase, AdminRecord, AdminUpdate, UserRecord, UserUpdate, WebSessionRecord, ManagedUser, ListUserOptions, SourceMappingRecord, ModelRoutingRecord, WalletRecord, BillingRecord, MaterialRecord, MashupRunRecord, VoiceCloneProfileRecord, VoiceCloneProfileWrite } from "./schema";
 
 export const dataSourceSchema = z.discriminatedUnion("provider", [
   z.strictObject({ provider: z.literal("sqlite"), sqlite: z.strictObject({ file: z.string().min(1).max(255).regex(/^[^\\/:*?"<>|\u0000-\u001f]+$/) }) }),

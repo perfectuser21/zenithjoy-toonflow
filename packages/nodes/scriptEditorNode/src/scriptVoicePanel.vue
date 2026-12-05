@@ -1,0 +1,285 @@
+<template>
+  <section class="scriptVoicePanel" aria-label="文案配音">
+    <div class="voiceOptions">
+      <label>
+        配音方式
+        <select v-model="mode" aria-label="配音方式" :disabled="disabled || generating">
+          <option value="preset">预设音色</option>
+          <option value="clone">授权克隆音色</option>
+        </select>
+      </label>
+      <template v-if="mode === 'preset'">
+        <label>
+          配音模型
+          <select v-model="modelKey" aria-label="配音模型" :disabled="disabled || generating || loadingModels">
+            <option value="">选择配音模型</option>
+            <option v-for="choice in models" :key="getNodeModelKey(choice)" :value="getNodeModelKey(choice)">
+              {{ choice.label }} · {{ choice.providerLabel }}
+            </option>
+          </select>
+        </label>
+        <label>
+          预设音色
+          <select v-model="voiceId" aria-label="预设音色" :disabled="disabled || generating || !voices.length">
+            <option value="">选择预设音色</option>
+            <option v-for="choice in voices" :key="choice.voice" :value="choice.voice">{{ choice.title }}</option>
+          </select>
+        </label>
+      </template>
+      <label v-else>
+        授权克隆音色
+        <select v-model="profileId" aria-label="授权克隆音色" :disabled="disabled || generating || loadingProfiles">
+          <option value="">选择授权克隆音色</option>
+          <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
+        </select>
+      </label>
+      <button type="button" :disabled="disabled || generating || !source" @click="generatePreview">生成分段试听</button>
+      <button v-if="generating" type="button" @click="controller?.abort()">停止生成试听</button>
+    </div>
+
+    <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">没有配置可用的预设音色，请先添加配音模型。</p>
+    <p v-if="mode === 'clone' && !loadingProfiles && !profiles.length && !error" role="status">这个工作区暂无可用的授权克隆音色。</p>
+    <p v-if="generating" role="status">{{ progress }}</p>
+    <p v-if="error" role="alert">{{ error }}</p>
+
+    <div v-if="preview" class="voicePlayback">
+      <label>
+        分段试听
+        <select v-model="selectedSegmentId" aria-label="分段试听">
+          <option v-for="(segment, index) in preview.segments" :key="segment.id" :value="segment.id">
+            第 {{ index + 1 }} 段 · {{ segment.duration.toFixed(2) }} 秒
+          </option>
+        </select>
+      </label>
+      <audio v-if="previewUrl" :key="previewUrl" :src="previewUrl" :aria-label="`试听第 ${selectedSegmentIndex + 1} 段`" preload="metadata" controls />
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { useNodeId } from "@vue-flow/core";
+import { z } from "@toonflow/nodes-scaffold/runtime";
+import {
+  getNodeModelIdentity, getNodeModelKey, useNodeAi, useNodeModelSelection, type NodeMediaModel,
+} from "@toonflow/nodes-scaffold/nodeAi";
+import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
+import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
+import {
+  generateScriptVoicePreview, isScriptVoicePreviewCurrent, type ScriptVoicePreview, type ScriptVoicePreviewSource,
+} from "@toonflow/node-audio-generation/scriptVoicePreview";
+import type { ScriptDocument } from "./scriptDocument";
+
+const props = defineProps<{ document: ScriptDocument; disabled?: boolean }>();
+const preview = defineModel<ScriptVoicePreview>("preview");
+const id = useNodeId();
+const getPersistence = useNodePersistence();
+const files = useNodeFiles();
+const ai = useNodeAi({ onModelsChanged: loadModels });
+const models = shallowRef<NodeMediaModel[]>([]);
+const loadingModels = ref(true);
+const modelKey = ref("");
+const voiceId = ref("");
+const mode = ref<"preset" | "clone">("preset");
+const profileId = ref("");
+const profileSchema = z.object({ id: z.uuid(), name: z.string().min(1), revision: z.number().int().positive() });
+const audioAssetSchema = z.object({ path: z.string().min(1), mimeType: z.string().startsWith("audio/"), duration: z.number().finite().positive() });
+const profiles = shallowRef<z.infer<typeof profileSchema>[]>([]);
+const activeProfile = computed(() => profiles.value.find(profile => profile.id === profileId.value));
+const profileRequest = shallowRef<AbortController>();
+const loadingProfiles = computed(() => profileRequest.value !== undefined);
+const controller = shallowRef<AbortController>();
+const generating = computed(() => controller.value !== undefined);
+const progress = ref("");
+const error = ref("");
+const selectedSegmentId = ref("");
+const model = useNodeModelSelection(models, modelKey);
+const voices = computed(() => model.value?.voices ?? []);
+const source = computed<ScriptVoicePreviewSource | undefined>(() => {
+  const choice = model.value;
+  const { document } = props;
+  const segments = document.segments.map(segment => ({ id: segment.id, text: segment.text.trim() }));
+  if (!segments.length || segments.some(segment => !segment.text)) return;
+  const version = [document.version, document.source, document.segments.map(segment => segment.revision)];
+  if (mode.value === "clone") {
+    const profile = activeProfile.value;
+    if (!profile || loadingProfiles.value) return;
+    return {
+      scriptVersion: JSON.stringify([...version, profile.id, profile.revision]),
+      voice: { type: "clone", voice: profile.id, authorized: true },
+      segments,
+    };
+  }
+  if (!choice || !voices.value.some(voice => voice.voice === voiceId.value)) return;
+  return {
+    scriptVersion: JSON.stringify([...version, getNodeModelKey(choice)]),
+    voice: { type: "preset", voice: voiceId.value },
+    segments,
+  };
+});
+const selectedSegmentIndex = computed(() => preview.value?.segments.findIndex(segment => segment.id === selectedSegmentId.value) ?? -1);
+const previewFile = computed(() => {
+  const segment = preview.value?.segments[selectedSegmentIndex.value];
+  return segment && { url: segment.path, mimeType: segment.mimeType };
+});
+const previewUrl = files.useFileUrl(previewFile, showError);
+
+watch(voices, (choices, previous) => {
+  if (choices === previous || choices.some(voice => voice.voice === voiceId.value)) return;
+  voiceId.value = choices[0]?.voice ?? "";
+}, { flush: "sync" });
+
+watch(source, (current, previous) => {
+  if (JSON.stringify(current) === JSON.stringify(previous)) return;
+  controller.value?.abort();
+  if (!current || !isScriptVoicePreviewCurrent(preview.value, current)) preview.value = undefined;
+}, { flush: "sync" });
+
+watch(mode, kind => {
+  error.value = "";
+  if (kind === "clone") void loadProfiles();
+  else profileRequest.value?.abort();
+});
+
+async function cloneRequest<T>(path: string, body: unknown, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> {
+  const response = await fetch("/api/ai/media/voiceClone/" + path, {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    body: JSON.stringify(body),
+  });
+  const envelope = z.object({ data: schema.optional(), message: z.string().optional() }).safeParse(await response.json());
+  if (!response.ok || !envelope.success || envelope.data.data === undefined) {
+    throw new Error(envelope.success && envelope.data.message || "无法使用授权克隆音色");
+  }
+  return envelope.data.data;
+}
+
+async function loadProfiles() {
+  const binding = getPersistence?.();
+  if (!binding) return showError(new Error("请先打开一个已保存的工作区画布"));
+  profileRequest.value?.abort();
+  const current = new AbortController();
+  profileRequest.value = current;
+  profiles.value = [];
+  profileId.value = "";
+  try {
+    const choices = await cloneRequest("list", { directory: binding.directory }, z.array(profileSchema), current.signal);
+    ensureCurrent(binding, current.signal);
+    profiles.value = choices;
+    profileId.value = choices[0]?.id ?? "";
+  } catch (value) {
+    if (!current.signal.aborted) showError(value);
+  } finally {
+    if (profileRequest.value === current) profileRequest.value = undefined;
+  }
+}
+
+function showError(value: unknown) {
+  error.value = value instanceof Error ? value.message : String(value);
+}
+
+async function loadModels() {
+  loadingModels.value = true;
+  try {
+    models.value = (await ai.getMediaModels()).filter(choice => choice.type === "audio" && choice.voices?.length);
+    if (!modelKey.value && models.value[0]) modelKey.value = getNodeModelKey(models.value[0]);
+  } catch (value) {
+    if (!(value instanceof Error && value.name === "AbortError")) showError(value);
+  } finally {
+    loadingModels.value = false;
+  }
+}
+
+function ensureCurrent(binding: NodePersistenceContext, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const current = getPersistence?.();
+  if (current?.directory !== binding.directory || current.canvasPath !== binding.canvasPath) {
+    throw new Error("画布或工作区已变化，请重新生成试听");
+  }
+}
+
+async function generatePreview() {
+  const choice = model.value;
+  const snapshot = source.value;
+  if (props.disabled || generating.value || !snapshot || (snapshot.voice.type === "preset" && !choice)) return;
+  const binding = getPersistence?.();
+  if (!binding || !id) return showError(new Error("请先打开一个已保存的工作区画布"));
+
+  const current = new AbortController();
+  const { signal } = current;
+  controller.value = current;
+  error.value = "";
+  preview.value = undefined;
+  progress.value = "正在准备分段配音…";
+  let segmentNumber = 0;
+  try {
+    const result = await generateScriptVoicePreview(snapshot, {
+      ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
+      prompt: snapshot.segments[0]?.text ?? "文案配音",
+      directory: binding.directory,
+      outputDirectory: `assets/${id}`,
+    }, async (request, segment) => {
+      ensureCurrent(binding, signal);
+      progress.value = `正在生成第 ${++segmentNumber} / ${snapshot.segments.length} 段…`;
+      if (snapshot.voice.type === "clone") {
+        const audio = await cloneRequest("synthesize", {
+          directory: binding.directory, profileId: snapshot.voice.voice,
+          taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
+        }, audioAssetSchema, signal);
+        ensureCurrent(binding, signal);
+        return audio;
+      }
+      const [audio] = await ai.generateAudio({ ...request, prompt: segment.text }, signal, { nodeId: id, canvasPath: binding.canvasPath });
+      ensureCurrent(binding, signal);
+      if (!audio || audio.mediaType !== "audio" || !audio.mimeType.startsWith("audio/")) throw new Error("生成任务未返回对应的音频结果");
+      return { path: audio.path, mimeType: audio.mimeType, duration: audio.duration };
+    });
+    const latest = source.value;
+    if (!latest || !isScriptVoicePreviewCurrent(result, latest)) throw new Error("文案或音色已变化，请重新生成试听");
+    ensureCurrent(binding, signal);
+    selectedSegmentId.value = result.segments[0]?.id ?? "";
+    preview.value = result;
+  } catch (value) {
+    if (!signal.aborted) showError(value);
+  } finally {
+    controller.value = undefined;
+  }
+}
+
+onMounted(loadModels);
+onScopeDispose(() => {
+  controller.value?.abort();
+  profileRequest.value?.abort();
+  preview.value = undefined;
+});
+</script>
+
+<style scoped lang="scss">
+.scriptVoicePanel {
+  display: grid;
+  gap: 8px;
+
+  .voiceOptions,
+  .voicePlayback {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    label {
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    select,
+    audio {
+      max-width: 100%;
+    }
+  }
+
+  p {
+    margin: 0;
+  }
+}
+</style>

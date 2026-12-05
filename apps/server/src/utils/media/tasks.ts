@@ -24,7 +24,12 @@ const mediaTypeSchema = z.enum(["image", "video", "audio"]);
 const relativePathSchema = z.string().min(1).max(4096).refine(value => !/^[\\/]|[:\u0000-\u001f]/.test(value)
   && value.split(/[\\/]/).every(part => part && part !== "." && part !== ".."));
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const mediaSchema = z.strictObject({ path: relativePathSchema, mimeType: z.string().min(1).max(256), mediaType: mediaTypeSchema });
+const mediaSchema = z.strictObject({
+  path: relativePathSchema,
+  mimeType: z.string().min(1).max(256),
+  mediaType: mediaTypeSchema,
+  duration: z.number().finite().positive().optional(),
+});
 const checkpointSchema = z.strictObject({
   providerData: z.record(z.string(), z.json()).optional(),
   assets: z.array(z.strictObject({
@@ -286,8 +291,14 @@ async function resumable(task: MediaTask) {
   return true;
 }
 
-function hasUnknownMinimaxH3Submission(checkpoint: MediaGenerationCheckpoint) {
-  return checkpoint.providerData?.kind === minimaxH3ProviderId && checkpoint.providerData.state === "submitting";
+function hasUnknownProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
+  return checkpoint.providerData?.state === "submitting"
+    && [minimaxH3ProviderId, "volcengineVoiceClone"].includes(String(checkpoint.providerData.kind));
+}
+
+function hasProtectedProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
+  return checkpoint.providerData?.kind === minimaxH3ProviderId
+    || hasUnknownProviderSubmission(checkpoint);
 }
 
 function publicData(task: MediaTask) {
@@ -366,7 +377,7 @@ async function releaseCharge(task: MediaTask, notSubmitted = false) {
   const { record } = task;
   if (!record.ownerUserId || task.chargeFinalized || !record.chargeId && !record.modelRouteCipher) return;
   if (record.chargeStatus === "settled" || record.chargeStatus === "released") { task.chargeFinalized = true; return; }
-  if (record.state === "cancelled" && hasUnknownMinimaxH3Submission(record.checkpoint)) {
+  if (record.state === "cancelled" && hasUnknownProviderSubmission(record.checkpoint)) {
     await finalizeCharge(task, { kind: "unknown" });
     return;
   }
@@ -819,9 +830,9 @@ export async function cancel(cwd: string, taskIds: string[], owner?: AuthIdentit
         return;
       }
       const abandonUnknown = task.record.state === "interrupted" && !task.active
-        && hasUnknownMinimaxH3Submission(task.record.checkpoint);
-      if (task.record.checkpoint.providerData?.kind === minimaxH3ProviderId && !abandonUnknown) {
-        invalid("MiniMax H3 任务已进入付费提交，需查询原供应商任务后确认结果", 409);
+        && hasUnknownProviderSubmission(task.record.checkpoint);
+      if (hasProtectedProviderSubmission(task.record.checkpoint) && !abandonUnknown) {
+        invalid("媒体任务已进入付费提交，需查询原供应商任务后确认结果", 409);
       }
       task.record.state = "cancelled";
       task.record.result = error<GeneratedMedia[]>(abandonUnknown ? "已放弃画布任务，供应商提交状态仍待核查" : "生成已取消", null, 499);

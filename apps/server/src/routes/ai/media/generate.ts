@@ -12,6 +12,10 @@ export default Router().post("/", validateFields({
   nodeId: z.string().min(1).max(256).optional(), canvasPath: z.string().min(1).max(4096).optional(),
 }), async (req, res) => {
   const { directory, mediaType, taskId, nodeId, canvasPath, ...request } = req.body;
+  if ("authorizedVoiceClone" in request) {
+    res.status(400).json(error("参数错误", null, 400));
+    return;
+  }
   const parsed = (mediaType === "image" ? u.mediaSchemas.imageGenerationSchema : mediaType === "video" ? u.mediaSchemas.videoGenerationSchema : u.mediaSchemas.audioGenerationSchema).safeParse(request, validationOptions());
   if (!parsed.success) {
     res.status(400).json(error("参数错误", parsed.error.issues.map(issue => ({ ...issue, message: translateMessage(issue.message) })), 400));
@@ -19,6 +23,14 @@ export default Router().post("/", validateFields({
   }
   const cwd = await u.workspace.resolveWorkspace(req, directory);
   const owner = u.multiTenant.requestIdentity(req);
+  if (mediaType === "audio" && owner && u.multiTenant.modelGateway.enabled()) {
+    const execution = await u.multiTenant.modelGateway.resolve("audio", parsed.data.providerId, parsed.data.modelId, undefined, parsed.data,
+      { actor: { id: owner.id, role: owner.role } });
+    if (execution.route.providerId === "volcengine" && execution.route.upstreamModelId === "seed-tts-2.0-standard") {
+      res.status(403).json(error("克隆音色只能通过授权档案使用", null, 403));
+      return;
+    }
+  }
   if (taskId) {
     if (req.aborted || res.destroyed) return;
     await u.mediaTasks.start(cwd, taskId, mediaType, parsed.data, { nodeId, canvasPath }, owner);

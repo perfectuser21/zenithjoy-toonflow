@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { and, asc, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
-import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteWallet, sqliteWebSession } from "./schema";
+import { and, asc, count, desc, eq, getTableColumns, inArray, like, sql } from "drizzle-orm";
+import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneProfile, sqliteWallet, sqliteWebSession } from "./schema";
 import type { AdminDatabase } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import { maxWalletMicros, validateWalletAmount, walletBalanceOverflow, walletSettlementExceeded, walletStateConflict } from "./billing";
@@ -27,6 +27,91 @@ export function connectSqlite(file: string): AdminDatabase {
     return and(backgroundIdentity(input), eq(sqliteBackgroundJob.leaseOwner, input.leaseOwner), eq(sqliteBackgroundJob.leaseGeneration, input.generation), sql`${sqliteBackgroundJob.leaseUntil} > ${backgroundNow}`);
   }
   return {
+    async initializeMashupMaterials() {
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantMaterial" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "recognized" INTEGER NOT NULL,
+        "searchText" TEXT NOT NULL, "score" INTEGER NOT NULL, "payload" TEXT NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantMaterialOwnerRecognizedScore" ON "multiTenantMaterial" ("ownerId", "recognized", "score")`);
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantMashupRun" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "selectedMaterialIds" TEXT,
+        "payload" TEXT NOT NULL, "createdAt" INTEGER NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantMashupRunOwnerCreatedAt" ON "multiTenantMashupRun" ("ownerId", "createdAt")`);
+    },
+    async writeMaterial(record) {
+      return client.transaction(() => {
+        const existing = db.select({ ownerId: sqliteMaterial.ownerId }).from(sqliteMaterial).where(eq(sqliteMaterial.id, record.id)).get();
+        if (existing && existing.ownerId !== record.ownerId) return false;
+        db.insert(sqliteMaterial).values(record).onConflictDoUpdate({ target: sqliteMaterial.id, set: {
+          recognized: record.recognized, searchText: record.searchText, score: record.score, payload: record.payload,
+        } }).run();
+        return true;
+      }).immediate();
+    },
+    async createMashupRun(record) {
+      return client.transaction(() => {
+        if (record.selectedMaterialIds !== null) {
+          const found = record.selectedMaterialIds.length === 0 ? [] : db.select({ id: sqliteMaterial.id }).from(sqliteMaterial)
+            .where(and(eq(sqliteMaterial.ownerId, record.ownerId), inArray(sqliteMaterial.id, record.selectedMaterialIds))).all();
+          if (found.length !== record.selectedMaterialIds.length) return "invalidMaterialScope" as const;
+        }
+        const inserted = db.insert(sqliteMashupRun).values(record).onConflictDoNothing({ target: sqliteMashupRun.id })
+          .returning({ id: sqliteMashupRun.id }).get();
+        return inserted ? "created" as const : "duplicate" as const;
+      }).immediate();
+    },
+    async getMashupRun(ownerId, id) {
+      return db.select().from(sqliteMashupRun).where(and(eq(sqliteMashupRun.ownerId, ownerId), eq(sqliteMashupRun.id, id))).get();
+    },
+    async listMashupCandidates(ownerId, runId, query, limit) {
+      const run = db.select().from(sqliteMashupRun).where(and(eq(sqliteMashupRun.ownerId, ownerId), eq(sqliteMashupRun.id, runId))).get();
+      if (!run) return [];
+      if (run.selectedMaterialIds?.length === 0) return [];
+      return db.select().from(sqliteMaterial).where(and(eq(sqliteMaterial.ownerId, ownerId), eq(sqliteMaterial.recognized, true),
+        query ? like(sqliteMaterial.searchText, `%${query}%`) : undefined,
+        run.selectedMaterialIds === null ? undefined : inArray(sqliteMaterial.id, run.selectedMaterialIds)))
+        .orderBy(desc(sqliteMaterial.score), asc(sqliteMaterial.id)).limit(limit).all();
+    },
+    async initializeVoiceCloneProfiles() {
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneProfile" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
+        "name" TEXT NOT NULL, "provider" TEXT NOT NULL CHECK ("provider" = 'volcengine'), "speakerId" TEXT NOT NULL,
+        "modelRouteId" TEXT NOT NULL,
+        "authorizationSource" TEXT NOT NULL, "sampleReference" TEXT NOT NULL, "authorizedAt" INTEGER NOT NULL,
+        "readyAt" INTEGER, "revokedAt" INTEGER, "revision" INTEGER NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
+        ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
+    },
+    async getVoiceCloneProfile(id) {
+      try { return db.select().from(sqliteVoiceCloneProfile).where(eq(sqliteVoiceCloneProfile.id, id)).get(); }
+      catch (error) {
+        const failure = error as { message?: string; cause?: { message?: string } };
+        if ((failure.cause?.message ?? failure.message)?.includes("no such table: multiTenantVoiceCloneProfile")) return;
+        throw error;
+      }
+    },
+    async listVoiceCloneProfiles(ownerId, workspaceHash) {
+      try {
+        return db.select().from(sqliteVoiceCloneProfile).where(and(
+          eq(sqliteVoiceCloneProfile.ownerId, ownerId), eq(sqliteVoiceCloneProfile.workspaceHash, workspaceHash),
+        )).orderBy(asc(sqliteVoiceCloneProfile.name), asc(sqliteVoiceCloneProfile.id)).all();
+      } catch (error) {
+        const failure = error as { message?: string; cause?: { message?: string } };
+        if ((failure.cause?.message ?? failure.message)?.includes("no such table: multiTenantVoiceCloneProfile")) return [];
+        throw error;
+      }
+    },
+    async writeVoiceCloneProfile(profile, expectedRevision) {
+      if (expectedRevision === 0) {
+        return db.insert(sqliteVoiceCloneProfile).values({ ...profile, revision: 1 }).onConflictDoNothing({ target: sqliteVoiceCloneProfile.id })
+          .returning({ id: sqliteVoiceCloneProfile.id }).get() !== undefined;
+      }
+      return db.update(sqliteVoiceCloneProfile).set({ ...profile, revision: expectedRevision + 1 })
+        .where(and(eq(sqliteVoiceCloneProfile.id, profile.id), eq(sqliteVoiceCloneProfile.revision, expectedRevision)))
+        .returning({ id: sqliteVoiceCloneProfile.id }).get() !== undefined;
+    },
     async initializeBackgroundJobs() {
       db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantBackgroundJob" (
         "jobId" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL, "payload" TEXT NOT NULL,
@@ -393,6 +478,14 @@ export function connectSqlite(file: string): AdminDatabase {
           db.run(sql`ALTER TABLE "multiTenantWebSession" ADD COLUMN "authVersion" INTEGER NOT NULL DEFAULT 0`);
         }
       }).immediate();
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneProfile" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
+        "name" TEXT NOT NULL, "provider" TEXT NOT NULL CHECK ("provider" = 'volcengine'), "speakerId" TEXT NOT NULL,
+        "modelRouteId" TEXT NOT NULL, "authorizationSource" TEXT NOT NULL, "sampleReference" TEXT NOT NULL,
+        "authorizedAt" INTEGER NOT NULL, "readyAt" INTEGER, "revokedAt" INTEGER, "revision" INTEGER NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
+        ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
       initialized = true;
     },
     async getAdmin() {

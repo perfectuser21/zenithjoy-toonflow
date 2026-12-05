@@ -11,14 +11,14 @@ export function useNodeAsr() {
   onScopeDispose(() => lifetime.abort());
 
   return {
-    async transcribe(path: string, options: BrowserAudioAsrOptions = {}) {
+    async transcribe(input: string | Blob, options: BrowserAudioAsrOptions = {}) {
       const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
       signal.throwIfAborted();
       if (!isBrowserAudioAsrSupported()) throw new DOMException("当前浏览器暂不支持音频转文本，可以换个浏览器再试。", "NotSupportedError");
-      const content = await files.getWorkspaceFiles().read(path);
+      const audio = typeof input === "string" ? new Blob([await files.getWorkspaceFiles().read(input)]) : input;
       signal.throwIfAborted();
-      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
-      const url = URL.createObjectURL(new Blob([content]));
+      if (!audio.size || audio.size > 100 * 1024 * 1024) throw new Error("音频不能为空且不能超过 100 MB");
+      const url = URL.createObjectURL(audio);
       try {
         return await transcribeBrowserAudio(url, { ...options, signal });
       } finally {
