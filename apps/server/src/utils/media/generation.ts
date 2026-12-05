@@ -263,17 +263,22 @@ async function prepareRequest<T>(directory: string | undefined, mediaType: "imag
       if (!referenceOrder[Number(match[1]) - 1]) invalid(`引用标记 ${match[0]} 没有对应素材，请重新选择引用`);
     }
   }
-  const references = async (items: MediaReference[] | undefined, type: string) => {
+  const references = async (items: (MediaReference & { text?: string })[] | undefined, type: string) => {
     if (!items?.length) return items ? [] : undefined;
     if (!directory) invalid("参考媒体需要工作目录");
     // ACT: 单次请求顺序处理引用，避免数十个参考媒体同时启动探测进程。
     const result: T[] = [];
-    for (const item of items) result.push(await read(directory, item, type, signal));
+    for (const item of items) {
+      const value = await read(directory, item, type, signal);
+      if (type === "audio" && item.text) Object.assign(value as object, { text: item.text });
+      result.push(value);
+    }
     return result;
   };
   const images = await references(request.images, "image");
   if (mediaType === "audio") return {
-    type: "audio" as const, model: request.modelId, text: request.prompt, images, audios: await references(request.audios, "audio"), other: request.other,
+    type: "audio" as const, model: request.modelId, text: request.text ?? request.prompt, prompt: request.prompt,
+    images, audios: await references(request.audios, "audio"), other: request.other,
     voice: request.voice, speed: request.speed, volume: request.volume, pitch: request.pitch, language: request.language, format: request.format, sampleRate: request.sampleRate,
   };
   if (mediaType === "image") return { type: "image" as const, model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size: request.size, other: request.other };
@@ -418,7 +423,13 @@ async function executeMedia(
       if (!info.isFile() || info.size > maxMediaSize) invalid("任务结果文件已被修改，不能覆盖");
       const bytes = await readFile(path, { signal });
       if (createHash("sha256").update(bytes).digest("hex") !== file.hash) invalid("任务结果文件已被修改，不能覆盖");
-      saved.set(file.index, { path: file.path, mimeType: file.mimeType, mediaType });
+      let duration = file.duration;
+      if (mediaType === "audio" && !duration) {
+        const metadata = await readPriceReference(directory, file, "audio", signal);
+        if (!metadata.duration) invalid("无法读取生成音频的实际时长");
+        duration = metadata.duration;
+      }
+      saved.set(file.index, { path: file.path, mimeType: file.mimeType, mediaType, ...(duration ? { duration } : {}) });
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   if (checkpoint?.assetCount && saved.size === checkpoint.assetCount && [...saved.keys()].every(index => index >= 0 && index < checkpoint.assetCount!)) {
@@ -623,6 +634,7 @@ async function executeMedia(
       signal?.throwIfAborted();
       const output = await resolveWorkspacePath(directory, outputDirectory, true);
       const release = lockWorkspaceFiles([output.path]);
+      let outputFile: GeneratedMedia;
       try {
         await mkdir(output.path, { recursive: true });
         if (task?.outputGeneration) {
@@ -632,7 +644,7 @@ async function executeMedia(
         const suffix = task ? `${task.taskId.replaceAll("-", "")}${index}${task.outputGeneration ? `g${task.outputGeneration}` : ""}` : crypto.randomUUID();
         const file = join(outputDirectory, `${mediaType}${suffix}.${mediaExtensions[mimeType]}`);
         const { path } = await resolveWorkspacePath(directory, file);
-        const outputFile = { path: relative(directory, path).replace(/\\/g, "/"), mimeType, mediaType };
+        outputFile = { path: relative(directory, path).replace(/\\/g, "/"), mimeType, mediaType };
         if (task) {
           const fileRecord = { ...outputFile, index, hash: createHash("sha256").update(bytes).digest("hex") };
           await task.save({ files: [...(checkpoint?.files ?? []).filter(item => item.index !== index), fileRecord] });
@@ -640,8 +652,17 @@ async function executeMedia(
         signal?.throwIfAborted();
         await writeWorkspaceFile(path, bytes, true);
         written.push(path);
-        result.push(outputFile);
       } finally { release(); }
+      if (mediaType === "audio") {
+        const metadata = await readPriceReference(directory, outputFile, "audio", signal);
+        if (!metadata.duration) invalid("无法读取生成音频的实际时长");
+        outputFile.duration = metadata.duration;
+        if (task) {
+          const fileRecord = { ...outputFile, index, hash: createHash("sha256").update(bytes).digest("hex") };
+          await task.save({ files: [...(checkpoint?.files ?? []).filter(item => item.index !== index), fileRecord] });
+        }
+      }
+      result.push(outputFile);
     }
     signal?.throwIfAborted();
     return result;

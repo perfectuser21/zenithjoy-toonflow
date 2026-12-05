@@ -24,7 +24,12 @@ const mediaTypeSchema = z.enum(["image", "video", "audio"]);
 const relativePathSchema = z.string().min(1).max(4096).refine(value => !/^[\\/]|[:\u0000-\u001f]/.test(value)
   && value.split(/[\\/]/).every(part => part && part !== "." && part !== ".."));
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const mediaSchema = z.strictObject({ path: relativePathSchema, mimeType: z.string().min(1).max(256), mediaType: mediaTypeSchema });
+const mediaSchema = z.strictObject({
+  path: relativePathSchema,
+  mimeType: z.string().min(1).max(256),
+  mediaType: mediaTypeSchema,
+  duration: z.number().finite().positive().optional(),
+});
 const checkpointSchema = z.strictObject({
   providerData: z.record(z.string(), z.json()).optional(),
   assets: z.array(z.strictObject({
