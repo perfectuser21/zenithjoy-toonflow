@@ -109,20 +109,19 @@ async function requireProfile(req: Request, id: string, directoryInput: string) 
   return profile;
 }
 
-function endpoint() {
-  const configured = process.env.TOONFLOW_VOLCENGINE_TTS_URL;
-  if (!configured) return "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
-  const url = new URL(configured);
-  if (!["127.0.0.1", "localhost", "::1"].includes(url.hostname)) {
+const volcengineConfigSchema = z.object({
+  apiKey: z.string().trim().min(1).max(16384),
+  endpoint: z.url().max(2048).optional(),
+});
+
+function providerConfig(input: Record<string, unknown>) {
+  const config = volcengineConfigSchema.parse(input);
+  const url = new URL(config.endpoint ?? "https://openspeech.bytedance.com/api/v3/tts/unidirectional");
+  const loopback = ["127.0.0.1", "localhost", "::1"].includes(url.hostname);
+  if (!loopback && (url.protocol !== "https:" || url.hostname !== "openspeech.bytedance.com")) {
     throw Object.assign(new Error("火山语音合成地址无效"), { status: 503 });
   }
-  return url.toString();
-}
-
-function credentials() {
-  const apiKey = process.env.TOONFLOW_VOLCENGINE_API_KEY;
-  if (!apiKey) throw Object.assign(new Error("火山语音合成凭据尚未配置"), { status: 503 });
-  return apiKey;
+  return { apiKey: config.apiKey, endpoint: url.toString() };
 }
 
 function audioChunks(body: string) {
@@ -157,15 +156,14 @@ export async function synthesize(req: Request, input: z.infer<typeof voiceCloneS
     execution,
     context: { actor, requestId, payload: {}, scope: input.directory },
     async execute() {
-      const url = endpoint();
-      const apiKey = credentials();
+      const config = providerConfig(execution.upstream.config);
       submitted = true;
-      const response = await fetch(url, {
+      const response = await fetch(config.endpoint, {
         method: "POST",
         signal,
         headers: {
           "Content-Type": "application/json",
-          "X-Api-Key": apiKey,
+          "X-Api-Key": config.apiKey,
           "X-Api-Resource-Id": "seed-icl-2.0",
           "X-Api-Request-Id": requestId,
         },
