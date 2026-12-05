@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { and, asc, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
-import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteWallet, sqliteWebSession } from "./schema";
+import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneProfile, sqliteWallet, sqliteWebSession } from "./schema";
 import type { AdminDatabase } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import { maxWalletMicros, validateWalletAmount, walletBalanceOverflow, walletSettlementExceeded, walletStateConflict } from "./billing";
@@ -27,6 +27,44 @@ export function connectSqlite(file: string): AdminDatabase {
     return and(backgroundIdentity(input), eq(sqliteBackgroundJob.leaseOwner, input.leaseOwner), eq(sqliteBackgroundJob.leaseGeneration, input.generation), sql`${sqliteBackgroundJob.leaseUntil} > ${backgroundNow}`);
   }
   return {
+    async initializeVoiceCloneProfiles() {
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneProfile" (
+        "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
+        "name" TEXT NOT NULL, "provider" TEXT NOT NULL CHECK ("provider" = 'volcengine'), "speakerId" TEXT NOT NULL,
+        "authorizationSource" TEXT NOT NULL, "sampleReference" TEXT NOT NULL, "authorizedAt" INTEGER NOT NULL,
+        "readyAt" INTEGER, "revokedAt" INTEGER, "revision" INTEGER NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
+        ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
+    },
+    async getVoiceCloneProfile(id) {
+      try { return db.select().from(sqliteVoiceCloneProfile).where(eq(sqliteVoiceCloneProfile.id, id)).get(); }
+      catch (error) {
+        const failure = error as { message?: string; cause?: { message?: string } };
+        if ((failure.cause?.message ?? failure.message)?.includes("no such table: multiTenantVoiceCloneProfile")) return;
+        throw error;
+      }
+    },
+    async listVoiceCloneProfiles(ownerId, workspaceHash) {
+      try {
+        return db.select().from(sqliteVoiceCloneProfile).where(and(
+          eq(sqliteVoiceCloneProfile.ownerId, ownerId), eq(sqliteVoiceCloneProfile.workspaceHash, workspaceHash),
+        )).orderBy(asc(sqliteVoiceCloneProfile.name), asc(sqliteVoiceCloneProfile.id)).all();
+      } catch (error) {
+        const failure = error as { message?: string; cause?: { message?: string } };
+        if ((failure.cause?.message ?? failure.message)?.includes("no such table: multiTenantVoiceCloneProfile")) return [];
+        throw error;
+      }
+    },
+    async writeVoiceCloneProfile(profile, expectedRevision) {
+      if (expectedRevision === 0) {
+        return db.insert(sqliteVoiceCloneProfile).values({ ...profile, revision: 1 }).onConflictDoNothing({ target: sqliteVoiceCloneProfile.id })
+          .returning({ id: sqliteVoiceCloneProfile.id }).get() !== undefined;
+      }
+      return db.update(sqliteVoiceCloneProfile).set({ ...profile, revision: expectedRevision + 1 })
+        .where(and(eq(sqliteVoiceCloneProfile.id, profile.id), eq(sqliteVoiceCloneProfile.revision, expectedRevision)))
+        .returning({ id: sqliteVoiceCloneProfile.id }).get() !== undefined;
+    },
     async initializeBackgroundJobs() {
       db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantBackgroundJob" (
         "jobId" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL, "payload" TEXT NOT NULL,

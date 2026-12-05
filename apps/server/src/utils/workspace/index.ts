@@ -20,15 +20,9 @@ export async function getWorkspaceRoot(req: Request) {
   if (user?.role === "user" && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(user.id)) {
     throw Object.assign(new Error("账号工作区身份无效"), { status: 403 });
   }
-  const quotaRoot = projectQuotaRoot();
-  if (user?.role === "user" && quotaRoot) {
-    await ensureProjectQuota(user.id, "check");
-    const root = await realpath(resolve(quotaRoot, "quotaWorkspaces", user.id, "workspace"));
-    if (root !== resolve(quotaRoot, "quotaWorkspaces", user.id, "workspace")) throw Object.assign(new Error("账号工作区无效"), { status: 403 });
-    return root;
-  }
+  if (user?.role === "user") return getUserWorkspaceRoot(user.id);
   let root = await realpath(dirname(conf.path));
-  const parts = user?.role === "user" ? ["multiTenant", "workspaces", user.id] : ["workspaces"];
+  const parts = ["workspaces"];
   for (const part of parts) {
     const path = resolve(root, part);
     try { await mkdir(path, { mode: 0o700 }); }
@@ -43,6 +37,46 @@ export async function getWorkspaceRoot(req: Request) {
     root = actual;
   }
   return root;
+}
+
+export async function getUserWorkspaceRoot(userId: string) {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(userId)) {
+    throw Object.assign(new Error("账号工作区身份无效"), { status: 403 });
+  }
+  const quotaRoot = projectQuotaRoot();
+  if (quotaRoot) {
+    await ensureProjectQuota(userId, "check");
+    const expected = resolve(quotaRoot, "quotaWorkspaces", userId, "workspace");
+    const root = await realpath(expected);
+    if (root !== expected) throw Object.assign(new Error("账号工作区无效"), { status: 403 });
+    return root;
+  }
+  let root = await realpath(dirname(conf.path));
+  for (const part of ["multiTenant", "workspaces", userId]) {
+    const path = resolve(root, part);
+    try { await mkdir(path, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    const info = await lstat(path);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw Object.assign(new Error("工作区目录必须是普通目录"), { status: 403 });
+    const actual = await realpath(path);
+    const offset = relative(root, actual);
+    if (offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset)) throw Object.assign(new Error("只能访问当前账号的工作区"), { status: 403 });
+    root = actual;
+  }
+  return root;
+}
+
+export async function resolveUserWorkspace(userId: string, path: string) {
+  if (!isAbsolute(path)) throw Object.assign(new Error("工作目录必须是绝对路径"), { status: 400 });
+  const root = await getUserWorkspaceRoot(userId);
+  const directory = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") throw Object.assign(new Error("工作目录不存在，请重新选择文件夹"), { status: 404 });
+    throw error;
+  });
+  const offset = relative(root, directory);
+  if (offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset)) throw Object.assign(new Error("只能访问当前账号的工作区"), { status: 403 });
+  if (!(await stat(directory)).isDirectory()) throw Object.assign(new Error("工作目录不是文件夹，请重新选择"), { status: 404 });
+  return directory;
 }
 
 export function isLocalWorkspaceRequest(req: Request) {
