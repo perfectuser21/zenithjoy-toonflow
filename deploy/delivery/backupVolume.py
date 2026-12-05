@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -69,6 +70,14 @@ def sealRestoreSnapshot(payload, snapshot, snapshotHash):
     return snapshotHash, compacted
 
 
+def reportCleanFailure(request, target, failure):
+    if request.get('attemptedBackupId') == target.name and not os.path.lexists(target / 'receipt.json'):
+        print(json.dumps({'backupFailedBeforeSwitch': target.name}), flush=True)
+        print('完整卷备份未完成: ' + type(failure).__name__, file=sys.stderr)
+        sys.exit(23)
+    raise failure
+
+
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('root required')
@@ -83,7 +92,9 @@ def main():
     thawTimeout = 660 if production else 300
     restoreTimeout = 480 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
-    key = str(time.time_ns())
+    key = request.get('attemptedBackupId', str(time.time_ns()))
+    if not isinstance(key, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', key):
+        raise RuntimeError('invalid backup attempt identity')
     target = Path(config['backupDirectory']) / key
     target.mkdir(mode=0o700, parents=False, exist_ok=False)
     volume = Path(config['volumeImage'])
@@ -107,23 +118,26 @@ def main():
     capacity = capsuleSize(config, estimatedPayload)
     requireSpace(target, capacity + reserve)
     capsule = target / 'capsule.ext4'
-    capsuleFd = os.open(capsule, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.posix_fallocate(capsuleFd, 0, capacity)
-        os.fsync(capsuleFd)
-    finally:
-        os.close(capsuleFd)
-    requireSpace(target, reserve)
-    command(['mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard,lazy_itable_init=0,lazy_journal_init=0', str(capsule)])
-    # 格式化不得撤销物理预留；再次实分配并核对后才允许停写。
-    with open(capsule,'r+b',buffering=0) as allocated:
-        os.posix_fallocate(allocated.fileno(),0,capacity)
-        os.fsync(allocated.fileno())
-    if capsule.stat().st_blocks * 512 < capacity:
-        raise RuntimeError('capsule allocation not fully reserved')
-    requireSpace(target,reserve)
-    payload = target / 'payload'
-    payload.mkdir(mode=0o700)
+        capsuleFd = os.open(capsule, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.posix_fallocate(capsuleFd, 0, capacity)
+            os.fsync(capsuleFd)
+        finally:
+            os.close(capsuleFd)
+        requireSpace(target, reserve)
+        command(['mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard,lazy_itable_init=0,lazy_journal_init=0', str(capsule)])
+        # 格式化不得撤销物理预留；再次实分配并核对后才允许停写。
+        with open(capsule,'r+b',buffering=0) as allocated:
+            os.posix_fallocate(allocated.fileno(),0,capacity)
+            os.fsync(allocated.fileno())
+        if capsule.stat().st_blocks * 512 < capacity:
+            raise RuntimeError('capsule allocation not fully reserved')
+        requireSpace(target,reserve)
+        payload = target / 'payload'
+        payload.mkdir(mode=0o700)
+    except Exception as error:
+        reportCleanFailure(request, target, error)
     snapshot = payload / 'data.ext4'
     restored = payload / 'restored'
     capsuleMounted = False
@@ -134,6 +148,7 @@ def main():
     mounted = False
     stopped = False
     backupReady = False
+    failure = None
     guard = 'aivideo-backup-thaw-' + key
     thawMarker = target / 'guardTriggered'
     try:
@@ -253,6 +268,8 @@ def main():
             finally:
                 os.close(fd)
         backupReady = True
+    except Exception as error:
+        failure = error
     finally:
         cleanupErrors = []
         if frozen:
@@ -288,6 +305,8 @@ def main():
         if cleanupErrors:
             raise RuntimeError('cleanup needs operator inspection')
         # 成功保持停写直到 switch；失败保留备份现场。
+    if failure is not None:
+        reportCleanFailure(request, target, failure)
     print(json.dumps(receipt))
 
 

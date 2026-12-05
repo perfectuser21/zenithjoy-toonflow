@@ -2,6 +2,7 @@
 """Move superseded rollback capsules to an environment-specific encrypted archive."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from releaseHost import inspect, resolvedTransaction
 from releasePolicy import publicOrigins
 from verifyBusiness import rootFile, rootJson, require
 from stagingBackupArchive import CosArchive, archiveKey, formatName
+from volumeSnapshot import reserve
 
 
 def syncDirectory(path):
@@ -46,7 +48,7 @@ def fingerprint(path):
 
 def eligible(capsule, latest):
     folder = capsule.parent
-    return (folder.name != latest and capsule.is_file() and not capsule.is_symlink()
+    return (folder.name != latest and not folder.is_symlink() and capsule.is_file() and not capsule.is_symlink()
             and not os.path.lexists(folder / 'compactArchive.json')
             and not any(folder.glob('referenceFor-*.json')))
 
@@ -76,8 +78,8 @@ def command(args):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=1800).stdout
 
 
-def retire(capsule, expected, receipt, verified, *, environment='staging'):
-    archive = capsule.parent / 'coldArchive.json'
+def retire(capsule, expected, receipt, verified, *, environment='staging', failed=False):
+    archive = capsule.parent / ('failedColdArchive.json' if failed else 'coldArchive.json')
     require(verified.get('key') == archiveKey(receipt, environment)
             and all(verified.get(field) == receipt[field] for field in
                     ('capsuleSha256', 'capsuleCapacityBytes')), 'archive identity mismatch')
@@ -97,19 +99,22 @@ def retire(capsule, expected, receipt, verified, *, environment='staging'):
 
 
 @contextlib.contextmanager
-def lock(path):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+def lock(path, *, shared=False):
+    flags = os.O_RDONLY if shared else os.O_CREAT | os.O_RDWR
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
 
 
-def completedBackups(config):
+def completedBackups(config, *, running=None):
     state = Path(config['stateDirectory'])
     environment = config['environment']
-    running = inspect(config['container'])
+    if running is None:
+        running = inspect(config['container'])
     require(running['State']['Running'], 'staging application is not running')
     completed = {}
     for path in state.glob('[0-9]*-[0-9]*.json'):
@@ -133,9 +138,132 @@ def completedBackups(config):
     return latest, completed
 
 
+def failedBackups(config, latest):
+    state = Path(config['stateDirectory'])
+    backup = Path(config['backupDirectory'])
+    failed = set()
+    protected = set()
+    for path in state.glob('[0-9]*-[0-9]*.json'):
+        transaction = rootJson(path, private=True)
+        if 'backup' in transaction:
+            protected.add(transaction['backup']['backupId'])
+        if transaction.get('phase') == 'backupFailedBeforeSwitch' and resolvedTransaction(state, path, config['environment']):
+            identifier = transaction['attemptedBackupId']
+            if identifier in failed:
+                protected.add(identifier)
+            failed.add(identifier)
+    candidates = set()
+    for identifier in failed - protected:
+        folder = backup / identifier
+        capsule = folder / 'capsule.ext4'
+        if (eligible(capsule, latest)
+                and not os.path.lexists(folder / 'receipt.json')
+                and not os.path.lexists(folder / 'coldArchive.json')):
+            info = capsule.lstat()
+            if info.st_nlink == 1 and 0 < info.st_size <= 64 * 1024**3:
+                candidates.add(identifier)
+    return candidates
+
+
+def failedManifest(capsule, expected):
+    require(0 < expected[2] <= 64 * 1024**3, 'invalid failed capsule size')
+    require(not command(['losetup', '--associated', str(capsule)]).strip(), 'failed capsule is attached')
+    digest = hashlib.sha256()
+    with capsule.open('rb') as stream:
+        for block in iter(lambda: stream.read(8 * 1024**2), b''):
+            digest.update(block)
+    require(fingerprint(capsule) == expected, 'failed capsule changed during hashing')
+    return {'backupId': capsule.parent.name, 'capsuleCapacityBytes': expected[2], 'capsuleSha256': digest.hexdigest()}
+
+
 def requireEnvironment(config, environment):
     require(config.get('environment') == environment and config.get('publicOrigin') == publicOrigins[environment],
             'backup retention environment mismatch')
+
+
+def availableBytes(path):
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+def localCapsuleUsage(backup, latest, completed, failed=()):
+    usage = {}
+    for folder in backup.iterdir():
+        if not re.fullmatch(r'[1-9][0-9]{0,19}', folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        capsule = folder / 'capsule.ext4'
+        try:
+            info = capsule.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+
+        identifier = folder.name
+        if identifier == latest:
+            reason = 'currentRollback'
+        elif identifier in failed:
+            reason = 'eligibleFailedBeforeSwitch'
+        elif any(folder.glob('referenceFor-*.json')):
+            reason = 'referencedAnchor'
+        elif os.path.lexists(folder / 'compactArchive.json'):
+            reason = 'localCopyWithCompactArchive'
+        else:
+            try:
+                transaction = completed.get(identifier)
+                receipt = (releaseBackupReceipt(backup, identifier, transaction) if transaction
+                           else backupReceipt(backup, identifier))
+                require(info.st_nlink == 1 and info.st_size == receipt['capsuleCapacityBytes'],
+                        'backup file does not match its receipt')
+            except (OSError, RuntimeError, KeyError, ValueError, TypeError, AttributeError):
+                reason = 'unfinishedOrInvalid'
+            else:
+                if latest is None:
+                    reason = 'verifiedReleaseUnconfirmed'
+                elif transaction and eligible(capsule, latest):
+                    reason = 'eligibleComplete'
+                else:
+                    reason = 'verifiedOutsideCompletedRelease'
+        bucket = usage.setdefault(reason, {'capsules': 0, 'allocatedBytes': 0})
+        bucket['capsules'] += 1
+        bucket['allocatedBytes'] += info.st_blocks * 512
+    return usage
+
+
+def backupAudit(config):
+    state = Path(config['stateDirectory'])
+    backup = Path(config['backupDirectory'])
+    result = {'environment': config['environment'], 'rootAvailableBytes': None,
+              'backupAvailableBytes': None, 'capsulesByReason': None, 'nextBackupEstimate': None}
+    try:
+        result['rootAvailableBytes'] = availableBytes('/')
+        result['backupAvailableBytes'] = availableBytes(backup)
+        # Docker observation can be slow. Do not hold the release lock while it runs.
+        try:
+            running = inspect(config['container'])
+        except (OSError, RuntimeError, ValueError, IndexError):
+            running = {}
+        with lock(state / 'release.lock', shared=True):
+            try:
+                latest, completed = completedBackups(config, running=running)
+            except (OSError, RuntimeError, KeyError, ValueError, TypeError, AttributeError):
+                latest, completed = None, {}
+            failed = failedBackups(config, latest) if latest is not None else ()
+            result['capsulesByReason'] = localCapsuleUsage(backup, latest, completed, failed)
+            result['backupAvailableBytes'] = availableBytes(backup)
+            if latest is None:
+                return {**result, 'status': 'releaseStateUnverified'}
+            capacity = completed[latest]['backup']['capsuleCapacityBytes']
+            result['nextBackupEstimate'] = {
+                'basisBackupId': latest, 'capsuleCapacityBytes': capacity, 'reserveBytes': reserve,
+                'requiredBytes': capacity + reserve,
+                'remainingBytes': result['backupAvailableBytes'] - capacity - reserve,
+            }
+            return {**result, 'status': 'observed'}
+    except BlockingIOError:
+        return {**result, 'status': 'releaseInProgress'}
+    except OSError:
+        return {**result, 'status': 'auditUnavailable'}
 
 
 def run(config, archive, *, environment='staging'):
@@ -149,11 +277,15 @@ def run(config, archive, *, environment='staging'):
         for identifier in transactions:
             if eligible(backup / identifier / 'capsule.ext4', latest):
                 allowed.add(identifier)
+        failures = failedBackups(config, latest)
     retired = []
-    for identifier in sorted(allowed, key=int):
+    retiredFailed = []
+    for identifier in sorted(allowed | failures, key=int):
         capsule = rootFile(backup / identifier / 'capsule.ext4', private=True)
-        receipt = releaseBackupReceipt(backup, identifier, transactions[identifier])
+        failed = identifier in failures
         expected = fingerprint(capsule)
+        receipt = (failedManifest(capsule, expected) if failed
+                   else releaseBackupReceipt(backup, identifier, transactions[identifier]))
         require(expected[2] == receipt['capsuleCapacityBytes'], 'backup size mismatch')
         archive.upload(capsule, receipt)
         # Do network reads without the release lock. Revalidate the archive
@@ -161,21 +293,39 @@ def run(config, archive, *, environment='staging'):
         verified = archive.verify(receipt)
         with lock(state / 'release.lock'):
             latest, completed = completedBackups(config)
-            if identifier in completed and eligible(capsule, latest):
+            if failed:
+                if identifier in failedBackups(config, latest) and retire(
+                        capsule, expected, receipt, verified, environment=environment, failed=True):
+                    retiredFailed.append(identifier)
+            elif identifier in completed and eligible(capsule, latest):
                 require(releaseBackupReceipt(backup, identifier, completed[identifier]) == receipt, 'backup receipt changed')
                 if retire(capsule, expected, receipt, verified, environment=environment):
                     retired.append(identifier)
-    return {'retiredBackups': retired}
+    return {'retiredBackups': retired, 'retiredFailedBackups': retiredFailed}
 
 
-def restore(config, archive, identifier, target, *, environment='staging'):
+def restore(config, archive, identifier, target, *, environment='staging', failed=False):
     backup = Path(config['backupDirectory'])
-    receipt = backupReceipt(backup, identifier)
-    saved = rootJson(backup / identifier / 'coldArchive.json', private=True)
-    require(saved == {'format': formatName, 'backupId': identifier, 'key': archiveKey(receipt, environment),
-                      'capsulePath': str(backup / identifier / 'capsule.ext4'),
-                      'capsuleSha256': receipt['capsuleSha256'],
-                      'capsuleCapacityBytes': receipt['capsuleCapacityBytes']}, 'cold archive pointer mismatch')
+    require(re.fullmatch(r'[1-9][0-9]{0,19}', identifier), 'invalid backup identity')
+    saved = rootJson(backup / identifier / ('failedColdArchive.json' if failed else 'coldArchive.json'), private=True)
+    if failed:
+        require(type(saved.get('capsuleCapacityBytes')) is int and 0 < saved['capsuleCapacityBytes'] <= 64 * 1024**3
+                and re.fullmatch(r'[a-f0-9]{64}', saved.get('capsuleSha256', '')), 'invalid failed archive receipt')
+        receipt = {**saved, 'backupId': identifier}
+    else:
+        receipt = backupReceipt(backup, identifier)
+    expected = {'format': formatName, 'backupId': identifier, 'key': archiveKey(receipt, environment),
+                'capsulePath': str(backup / identifier / 'capsule.ext4'),
+                'capsuleSha256': receipt['capsuleSha256'],
+                'capsuleCapacityBytes': receipt['capsuleCapacityBytes']}
+    if failed and saved.get('classification') == 'failedReleaseEvidence':
+        legacy = {key: saved.get(key) for key in
+                  ('releaseKey', 'latestSafeBackupAtStart', 'latestSafeBackupAtRetirement')}
+        require(re.fullmatch(r'[0-9]+-[0-9]+', legacy['releaseKey'] or '')
+                and all(re.fullmatch(r'[1-9][0-9]{0,19}', legacy[key] or '') for key in
+                        ('latestSafeBackupAtStart', 'latestSafeBackupAtRetirement')), 'invalid older archive pointer')
+        expected.update(classification='failedReleaseEvidence', **legacy)
+    require(saved == expected, 'cold archive pointer mismatch')
     require(target.is_absolute() and target.parent.resolve(strict=True) == target.parent,
             'restore requires a canonical output path')
     info = target.parent.lstat()
@@ -203,13 +353,23 @@ def main():
     if environment == 'production':
         arguments = arguments[1:]
     requireEnvironment(config, environment)
-    archive = CosArchive(environment=environment)
-    if len(arguments) == 3 and arguments[0] == '--restore':
-        print(json.dumps(restore(config, archive, arguments[1], Path(arguments[2]), environment=environment)))
+    if arguments == ['--audit']:
+        print(json.dumps(backupAudit(config)), flush=True)
+        return
+    if len(arguments) == 3 and arguments[0] in ('--restore', '--restore-failed'):
+        archive = CosArchive(environment=environment)
+        print(json.dumps(restore(config, archive, arguments[1], Path(arguments[2]), environment=environment,
+                                 failed=arguments[0] == '--restore-failed')))
         return
     require(not arguments, 'invalid retention arguments')
-    with lock(Path(config['stateDirectory']) / 'backupRetention.lock'):
-        print(json.dumps(run(config, archive, environment=environment)), flush=True)
+    try:
+        archive = CosArchive(environment=environment)
+        with lock(Path(config['stateDirectory']) / 'backupRetention.lock'):
+            result = run(config, archive, environment=environment)
+    except Exception:
+        print(json.dumps({'audit': backupAudit(config)}), flush=True)
+        raise
+    print(json.dumps({**result, 'audit': backupAudit(config)}), flush=True)
 
 
 if __name__ == '__main__':
