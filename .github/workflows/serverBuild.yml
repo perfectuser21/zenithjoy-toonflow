@@ -78,7 +78,7 @@ jobs:
           PY
           fi
           python3 -B - <<'PY'
-          from contextlib import ExitStack
+          from contextlib import ExitStack, redirect_stdout
           import hashlib
           import io
           import json
@@ -302,17 +302,20 @@ jobs:
               def test_production_preflight_proves_gate_without_switching(self):
                   self.assertEqual(self.release(candidate_passes=False, preflight=True), ('old', []))
 
-              def release(self, candidate_passes, preflight=False):
-                  with tempfile.TemporaryDirectory() as state:
-                      return self.drive_release(Path(state), candidate_passes, preflight)
+              def test_backup_failure_resolves_without_switching(self):
+                  self.assertEqual(self.release(candidate_passes=True, backupFails=True), ('old', ['verified']))
 
-              def drive_release(self, state, candidate_passes, preflight):
+              def release(self, candidate_passes, preflight=False, backupFails=False):
+                  with tempfile.TemporaryDirectory() as state:
+                      return self.drive_release(Path(state), candidate_passes, preflight, backupFails)
+
+              def drive_release(self, state, candidate_passes, preflight, backupFails):
                   (state / 'identity.json').write_text('{"environment":"production"}')
                   (state / 'quotaHelper').write_bytes(b'')
                   config = {
                       'environment': 'production', 'publicOrigin': releaseHost.publicOrigins['production'],
                       'stateDirectory': str(state), 'dataDirectory': '/live', 'container': 'public',
-                      'service': 'public.service', 'businessConfig': '/business.json',
+                      'service': 'public.service', 'quotaService': 'quota.service', 'businessConfig': '/business.json',
                       'productionCandidateConfig': '/candidate.json',
                       'quotaHelper': str(state / 'quotaHelper'), 'quotaHelperSha256': hashlib.sha256(b'').hexdigest(),
                       'businessVerifier': 'verify', 'backupCommand': 'backup', 'restoreVerifier': 'restore',
@@ -335,7 +338,7 @@ jobs:
                       verification.append('verified')
                       return {'bootId': 'candidate-boot'}
 
-                  def run(args, **_):
+                  def run(args, **options):
                       nonlocal public
                       if args[0] == 'witness':
                           return json.dumps(stage)
@@ -344,9 +347,13 @@ jobs:
                       if args[0] == 'docker':
                           return json.dumps([{'Config': {'Labels': {'org.opencontainers.image.revision': request['sourceSha']}}}])
                       if args[0] == 'backup':
+                          identifier = json.loads(options['input'])['attemptedBackupId']
+                          if backupFails:
+                              self.assertEqual(options['acceptedExit'], 23)
+                              return json.dumps({'backupFailedBeforeSwitch': identifier})
                           public = 'offline'
                           return json.dumps({'backupVerified': True, 'restoreVerified': True,
-                                             'quotaRestoreVerified': True, 'backupId': '1'})
+                                             'quotaRestoreVerified': True, 'backupId': identifier})
                       if args[0] == 'switch':
                           public = 'candidate'
                       if args[0] == 'verify':
@@ -371,7 +378,9 @@ jobs:
                       try:
                           releaseHost.main()
                       except RuntimeError:
-                          if candidate_passes or preflight:
+                          if backupFails:
+                              self.assertTrue(releaseHost.resolvedTransaction(state, state / '42-1.json', 'production'))
+                          elif candidate_passes or preflight:
                               raise
                       if preflight:
                           self.assertTrue(json.loads(output.getvalue())['productionCandidateGate'])
@@ -655,6 +664,126 @@ jobs:
                   (self.source.parent / 'referenceFor-50.json').unlink()
                   (self.source.parent / 'compactArchive.json').touch()
                   self.assertFalse(eligible(self.source, '200'))
+
+              def test_readonly_audit_counts_local_allocations_and_protects_unknown_budget(self):
+                  state = self.backups / 'state'
+                  state.mkdir()
+                  releaseLock = state / 'release.lock'
+                  releaseLock.touch()
+                  config = {'environment': 'production', 'publicOrigin': 'https://aivideo.zenithjoy.tech',
+                            'stateDirectory': str(state), 'backupDirectory': str(self.backups),
+                            'container': 'audit-fixture'}
+                  linked = {}
+                  for identifier in ('100', '150', '200', '300'):
+                      folder = self.backups / identifier
+                      folder.mkdir(exist_ok=True)
+                      capsule = folder / 'capsule.ext4'
+                      if not capsule.exists():
+                          capsule.write_bytes(b'x')
+                      manifest = {**self.manifest, 'backupId': identifier,
+                                  'capsuleCapacityBytes': capsule.stat().st_size, 'sourceSha': 'a' * 40}
+                      (folder / 'receipt.json').write_text(json.dumps(manifest))
+                      if identifier != '300':
+                          linked[identifier] = {'phase': 'completed', 'backup': manifest, 'request': {
+                              'environment': 'production', 'sourceSha': 'a' * 40, 'image': 'accepted-image'}}
+                  (self.backups / '150' / 'referenceFor-50.json').touch()
+                  for identifier, transaction in linked.items():
+                      (state / (identifier + '-1.json')).write_text(json.dumps(transaction))
+                  failed = self.backups / '400' / 'capsule.ext4'
+                  failed.parent.mkdir()
+                  with failed.open('wb') as stream:
+                      stream.write(b'failed')
+                      stream.truncate(32 * 1024**2)
+                  running = {'State': {'Running': True}, 'Config': {'Image': 'accepted-image'}}
+                  def readJson(path, **_):
+                      return config if path == '/etc/aivideo/release.json' else json.loads(Path(path).read_text())
+                  with ExitStack() as stack:
+                      stack.enter_context(patch.object(stagingBackupRetention, 'rootJson', side_effect=readJson))
+                      stack.enter_context(patch.object(stagingBackupRetention, 'rootFile', side_effect=lambda path, **_: Path(path)))
+                      stack.enter_context(patch.object(stagingBackupRetention, 'inspect', return_value=running))
+                      stack.enter_context(patch.object(stagingBackupRetention, 'CosArchive',
+                                                       side_effect=AssertionError('read-only audit cannot open COS')))
+                      stack.enter_context(patch.object(stagingBackupRetention.os, 'geteuid', return_value=0))
+                      stack.enter_context(patch.object(stagingBackupRetention.sys, 'argv',
+                                                       ['stagingBackupRetention.py', '--production', '--audit']))
+                      output = stack.enter_context(redirect_stdout(io.StringIO()))
+                      stagingBackupRetention.main()
+                      audit = json.loads(output.getvalue())
+                      self.assertEqual(audit['status'], 'observed')
+                      reasons = audit['capsulesByReason']
+                      self.assertEqual(reasons['unfinishedOrInvalid'],
+                                       {'capsules': 1, 'allocatedBytes': failed.stat().st_blocks * 512})
+                      self.assertEqual(reasons['currentRollback']['capsules'], 1)
+                      self.assertEqual(reasons['referencedAnchor']['capsules'], 1)
+                      self.assertEqual(reasons['eligibleComplete']['capsules'], 1)
+                      self.assertEqual(reasons['verifiedOutsideCompletedRelease']['capsules'], 1)
+                      self.assertEqual(audit['nextBackupEstimate']['requiredBytes'], self.latest.stat().st_size + 1024**3)
+                      self.assertEqual(audit['nextBackupEstimate']['remainingBytes'],
+                                       audit['backupAvailableBytes'] - audit['nextBackupEstimate']['requiredBytes'])
+                      with stagingBackupRetention.lock(releaseLock):
+                          busy = stagingBackupRetention.backupAudit(config)
+                      self.assertEqual(busy['status'], 'releaseInProgress')
+                      self.assertIsNone(busy['capsulesByReason'])
+                      self.assertIsNone(busy['nextBackupEstimate'])
+                      (state / '800-1.json').write_text(json.dumps({'phase': 'preparing'}))
+                      unresolved = stagingBackupRetention.backupAudit(config)
+                      self.assertEqual(unresolved['status'], 'releaseStateUnverified')
+                      self.assertIn('verifiedReleaseUnconfirmed', unresolved['capsulesByReason'])
+                      self.assertNotIn('eligibleComplete', unresolved['capsulesByReason'])
+                      self.assertIsNone(unresolved['nextBackupEstimate'])
+
+              def test_failed_capsule_retirement_requires_terminal_proof_and_readback(self):
+                  state = self.backups / 'state'
+                  state.mkdir()
+                  journal = state / '99-1.json'
+                  failed = {'phase': 'backupFailedBeforeSwitch', 'attemptedBackupId': '100',
+                            'request': {'environment': 'staging', 'runId': '99', 'runAttempt': '1'}}
+                  config = {'environment': 'staging', 'publicOrigin': stagingBackupRetention.publicOrigins['staging'],
+                            'stateDirectory': str(state), 'backupDirectory': str(self.backups)}
+                  pointer = self.source.parent / 'failedColdArchive.json'
+
+                  class Archive:
+                      environment = 'staging'
+
+                      def upload(archive, capsule, receipt):
+                          archive.contents = capsule.read_bytes()
+
+                      def verify(archive, receipt):
+                          self.assertTrue(self.source.exists())
+                          self.assertEqual(hashlib.sha256(archive.contents).hexdigest(), receipt['capsuleSha256'])
+                          return {**receipt, 'key': stagingBackupRetention.archiveKey(receipt)}
+
+                  archive = Archive()
+                  with patch.multiple(
+                      stagingBackupRetention,
+                      completedBackups=lambda _: ('200', {}),
+                      rootJson=lambda path, **_: json.loads(path.read_text()),
+                      rootFile=lambda path, **_: path,
+                      command=lambda _: '',
+                  ):
+                      journal.write_text(json.dumps({**failed, 'phase': 'preparing'}))
+                      self.assertEqual(stagingBackupRetention.run(config, archive)['retiredFailedBackups'], [])
+                      journal.write_text(json.dumps(failed))
+                      original = self.source.read_bytes()
+                      self.source.write_bytes(b'')
+                      self.assertEqual(stagingBackupRetention.run(config, archive)['retiredFailedBackups'], [])
+                      self.source.write_bytes(original)
+                      reference = self.source.parent / 'referenceFor-99.json'
+                      reference.touch()
+                      self.assertEqual(stagingBackupRetention.run(config, archive)['retiredFailedBackups'], [])
+                      reference.unlink()
+                      with patch.object(archive, 'verify', side_effect=RuntimeError('readback mismatch')):
+                          with self.assertRaisesRegex(RuntimeError, 'readback mismatch'):
+                              stagingBackupRetention.run(config, archive)
+                      self.assertTrue(self.source.exists())
+                      self.assertFalse(pointer.exists())
+
+                      self.assertEqual(stagingBackupRetention.run(config, archive)['retiredFailedBackups'], ['100'])
+                      self.assertTrue(pointer.is_file())
+                      self.assertFalse(self.source.exists())
+                      self.assertFalse((self.source.parent / 'receipt.json').exists())
+                      self.assertTrue(self.latest.exists())
+                      self.assertEqual(stagingBackupRetention.run(config, archive)['retiredFailedBackups'], [])
 
               def test_recovery_readback_precedes_removal_and_retries_are_safe(self):
                   fingerprint = stagingBackupRetention.fingerprint(self.source)

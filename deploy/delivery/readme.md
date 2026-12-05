@@ -29,11 +29,13 @@
 
 备份仍先为完整恢复演练预留空间。验收成功且临时可写副本已卸载后，香港备份器回收演练占用，并核对原快照哈希。回执的 `restoreScratchCompacted` 记录结果。核验失败的事务保留现场。
 
-两个环境各用独立的定时器运行 `stagingBackupRetention.py`。自动清理只处理已完成发布中被后继版本替代、没有增量恢复点引用的完整胶囊。最新回滚、失败事务和旧链的依赖都保留。程序将备份写入本环境的私有 COS 前缀，使用 AES-GCM 加密并从 COS 流式读回、解密，校验大小和 SHA-256，再持发布锁重新核对并持久化 `coldArchive.json` 后释放本机副本。归档失败时保留本机文件，下次重试时复用同一备份对象。
+两个环境各用独立的定时器运行 `stagingBackupRetention.py`。定时器归档被后继版本替代且没有恢复引用的完整胶囊，以及发布控制器确认可归档的失败胶囊。最新回滚、未确认的事务和旧链依赖继续保留。发布控制器确认切换前的备份失败、原容器及配额服务已恢复后，记录本次备份编号。定时器只归档具有这项终态且没有恢复引用的失败胶囊。缺少终态或已发生切换的历史记录仍需人工核对。程序将备份写入本环境的私有 COS 前缀，使用 AES-GCM 加密并从 COS 流式读回、解密，校验大小和 SHA-256，再持发布锁重新核对并保存归档指针，完整胶囊写入 `coldArchive.json`，失败胶囊写入 `failedColdArchive.json`，最后释放本机副本。归档失败时保留本机文件，下次重试时复用同一备份对象。
+
+使用 `stagingBackupRetention.py --audit` 查看备份盘点，杭州在 `--audit` 前加 `--production`。盘点不读取 COS 凭据、不连接网络。定时器回执也报告系统盘和备份盘的可用字节，以及本地胶囊按保留原因汇总的数量和实际分配字节。历史增量文件的体积另计。下次备份空间以当前回滚胶囊的容量加 1 GiB 预留估算，正式发布仍以实时扫描为准。发布锁被占用或回滚链无法确认时，回执记录状态并省略预算估算。
 
 香港以 root 安装 `aivideoStagingBackupRetention` 单元，杭州安装 `aivideoProductionBackupRetention` 单元，生产入口必须显式传 `--production` 并匹配正式域名与发布账本。固定执行目录为 `/opt/aivideo/delivery-staging-retention` 和 `/opt/aivideo/delivery-production-retention`，用各自的 `-venv` 安装 `cosRequirements.txt` 固定的 COS SDK 版本，并确认可导入 `cryptography`。两侧在各自 root 私有的 `stagingBackupArchive.json` 或 `productionBackupArchive.json` 中填写 `bucket`、`region`、`secretId`、`secretKey`、`keyFile`。香港凭据仅允许访问 `aivideoReleaseBackups/hk/retention/`，杭州凭据仅允许访问 `aivideoReleaseBackups/hz/retention/`，不得删除已提交对象。每个环境各有独立的 32 字节加密密钥，属主 root，权限 0600。启用定时器前先用隔离样本验证上传、私有访问检查和恢复。
 
-恢复时使用 `stagingBackupRetention.py --restore <backupId> <新输出路径>`，杭州在 `--restore` 前加 `--production`。程序读取 `coldArchive.json`，下载、解密并核对原始胶囊哈希，写入不覆盖已有文件的恢复目标。验真后再进入现有配额卷回滚流程。
+恢复时使用 `stagingBackupRetention.py --restore <backupId> <新输出路径>`，杭州在 `--restore` 前加 `--production`。程序读取 `coldArchive.json`，下载、解密并核对原始胶囊哈希，写入不覆盖已有文件的恢复目标。验真后再进入现有配额卷回滚流程。用 `--restore-failed <backupId> <新输出路径>` 可读回已归档的失败胶囊用于排查。失败胶囊没有恢复验收凭证。
 
 镜像传输失败时保留本次已接收 OCI 和 root 私有阶段诊断；启动时遇到已有 `imageTransfer*` 临时目录即拒绝新传输，由运维先读回身份、空间和事务后处理，不能自动删除未知结果。启动时保留至少两个归档上限加 1 GiB 空间；最终归档与加载后读回归档各有独立上限。归档验证后通过 Docker Engine `image load` 加载，与此前人工 898 导入使用的入口一致，再完整导出读回验证；这不说明之前失败的根因已确定。本机缓存导出或校验失败只是缓存未命中，其不完整缓存文件会删除；随后从 COS 接收的归档失败时保留。香港见证只提供验收回执。
 

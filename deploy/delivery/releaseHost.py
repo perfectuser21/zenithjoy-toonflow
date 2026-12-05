@@ -61,7 +61,7 @@ def rootFile(path, executable=False):
     return str(path)
 
 
-def run(args, timeout=120, input=None):
+def run(args, timeout=120, input=None, acceptedExit=0):
     try:
         result = subprocess.run(args, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, timeout=timeout, env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
@@ -80,7 +80,8 @@ def run(args, timeout=120, input=None):
                                        'exit': result.returncode,
                                        'stdout': result.stdout[-1048576:],
                                        'stderr': result.stderr[-1048576:]})
-        raise RuntimeError('子操作失败: ' + Path(args[0]).name)
+        if result.returncode != acceptedExit:
+            raise RuntimeError('子操作失败: ' + Path(args[0]).name)
     return result.stdout
 
 
@@ -130,6 +131,13 @@ def resolvedTransaction(state, journal, environment):
     transaction = json.loads(journal.read_text())
     if transaction.get('phase') == 'completed':
         return True
+    if transaction.get('phase') == 'backupFailedBeforeSwitch':
+        request = transaction.get('request', {})
+        identifier = transaction.get('attemptedBackupId')
+        return (request.get('environment') == environment
+                and isinstance(identifier, str) and re.fullmatch(r'[1-9][0-9]{0,19}', identifier) is not None
+                and journal.name == f"{request.get('runId')}-{request.get('runAttempt')}.json"
+                and 'backup' not in transaction and 'receipt' not in transaction)
     if environment != 'staging' or transaction.get('phase') != 'verifying':
         return False
     marker = state / ('rejected-' + journal.name)
@@ -374,12 +382,26 @@ def main():
             diagnosticPhase = 'production_candidate_verification'
             transaction['candidateVerification'] = verifyProductionCandidate(config, request, current, inspect, run)
         diagnosticPhase = 'transaction'
+        attemptedBackupId = str(time.time_ns())
+        transaction['attemptedBackupId'] = attemptedBackupId
         atomicJson(journal, transaction)
         # 备份成功后持续停写直到切换，避免回退备份遗漏期间的新数据。
         backupTimeout = 1200 if request['environment'] == 'production' else 900
-        backup = json.loads(run([config['backupCommand']], input=json.dumps(request), timeout=backupTimeout))
+        backup = json.loads(run([config['backupCommand']],
+                                input=json.dumps({**request, 'attemptedBackupId': attemptedBackupId}),
+                                timeout=backupTimeout, acceptedExit=23))
+        if backup == {'backupFailedBeforeSwitch': attemptedBackupId}:
+            incumbent = inspect(config['container'])
+            require(incumbent['State']['Running'] and not incumbent['State'].get('Restarting')
+                    and incumbent['Id'] == current['Id'] and incumbent['Image'] == current['Image'],
+                    '备份失败后未确认原容器恢复')
+            for unit in (config['service'], config['quotaService']):
+                run(['systemctl', 'is-active', '--quiet', unit])
+            transaction['phase'] = 'backupFailedBeforeSwitch'
+            atomicJson(journal, transaction)
+            raise RuntimeError('备份失败，原版本已恢复')
         require(backup.get('backupVerified') is True and backup.get('restoreVerified') is True
-                and backup.get('quotaRestoreVerified') is True and backup.get('backupId'), '完整配额卷备份恢复验证未通过')
+                and backup.get('quotaRestoreVerified') is True and backup.get('backupId') == attemptedBackupId, '完整配额卷备份恢复验证未通过')
         transaction.update(phase='backupVerified', backup=backup)
         atomicJson(journal, transaction)
         transaction['phase'] = 'switching'
