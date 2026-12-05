@@ -4,6 +4,8 @@
 
 参与讨论和协作前，请阅读 [社区行为准则](./CODE_OF_CONDUCT.md)。项目介绍和使用方法见 [README](./README.md)，完整开发说明见 [开发与扩展指南](./docs/development.md)，代码修改以 [开发规范](./AGENTS.md) 为准。
 
+开发直达：[准备开发环境](#准备开发环境) · [Web 与业务 Server](#web-与业务-server) · [桌面开发（按需）](#桌面开发按需)
+
 ## 从哪里开始
 
 - **报告问题**：在 [GitHub Issues](https://github.com/HBAI-Ltd/Toonflow-app/issues) 搜索已有记录，再补充信息或提交新问题。
