@@ -157,6 +157,7 @@ export async function synthesize(req: Request, input: z.infer<typeof voiceCloneS
     context: { actor, requestId, payload: {}, scope: input.directory },
     async execute() {
       const config = providerConfig(execution.upstream.config);
+      signal.throwIfAborted();
       submitted = true;
       const response = await fetch(config.endpoint, {
         method: "POST",
