@@ -7,6 +7,11 @@ const rules = [
 
 const modelId = "seed-tts-2.0-standard";
 
+function requestId() {
+  const hex = `${Date.now().toString(16).padStart(12, "0")}${Math.random().toString(16).slice(2).padEnd(20, "0")}`.slice(0, 32);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
+}
+
 function endpoint(value: unknown) {
   if (typeof value !== "string") throw new Error("请配置火山语音合成地址");
   const url = URL.parse(value);
@@ -39,7 +44,7 @@ export default {
   version: "1.0.0",
   readme: "使用火山豆包声音复刻 2.0 已就绪的授权音色合成 WAV 音频。",
   rules,
-  models: [{ id: modelId, label: "声音复刻 2.0", type: "audio" }],
+  models: [{ id: "seed-tts-2.0-standard", label: "声音复刻 2.0", type: "audio" }],
   async generateAudio(request) {
     if (request.model !== modelId || !request.text?.trim() || !request.voice?.trim()) throw new Error("火山克隆音色合成参数无效");
     const apiKey = typeof this.config.apiKey === "string" && this.config.apiKey.trim();
@@ -51,7 +56,7 @@ export default {
         "Content-Type": "application/json",
         "X-Api-Key": apiKey,
         "X-Api-Resource-Id": "seed-icl-2.0",
-        "X-Api-Request-Id": crypto.randomUUID(),
+        "X-Api-Request-Id": requestId(),
       },
       body: JSON.stringify({ req_params: { text: request.text, model: modelId, speaker: request.voice,
         audio_params: { format: "wav", sample_rate: 24000 } } }),
