@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { Request } from "express";
 import { openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
@@ -33,6 +33,7 @@ export const voiceCloneListSchema = z.strictObject({ directory: z.string().min(1
 export const voiceCloneSynthesisSchema = z.strictObject({
   directory: z.string().min(1).max(4096),
   profileId: profileIdSchema,
+  taskId: z.uuid(),
   segments: z.array(z.string().trim().min(1).max(5000)).min(1).max(100),
 });
 
@@ -109,40 +110,7 @@ async function requireProfile(req: Request, id: string, directoryInput: string) 
   return profile;
 }
 
-const volcengineConfigSchema = z.object({
-  apiKey: z.string().trim().min(1).max(16384),
-  endpoint: z.url().max(2048).optional(),
-});
-
-function providerConfig(input: Record<string, unknown>) {
-  const config = volcengineConfigSchema.parse(input);
-  const url = new URL(config.endpoint ?? "https://openspeech.bytedance.com/api/v3/tts/unidirectional");
-  const loopback = ["127.0.0.1", "localhost", "::1"].includes(url.hostname);
-  if (!loopback && (url.protocol !== "https:" || url.hostname !== "openspeech.bytedance.com")) {
-    throw Object.assign(new Error("火山语音合成地址无效"), { status: 503 });
-  }
-  return { apiKey: config.apiKey, endpoint: url.toString() };
-}
-
-function audioChunks(body: string) {
-  const chunks: Buffer[] = [];
-  for (const line of body.split("\n").map(value => value.trim()).filter(Boolean)) {
-    let message: unknown;
-    try { message = JSON.parse(line); }
-    catch { throw Object.assign(new Error("火山语音合成响应格式无效"), { status: 502 }); }
-    const result = z.object({ code: z.number().int().optional(), message: z.string().optional(), data: z.string().optional() }).passthrough().safeParse(message);
-    if (!result.success) throw Object.assign(new Error("火山语音合成响应格式无效"), { status: 502 });
-    const parsed = result.data;
-    if (parsed.code !== undefined && parsed.code !== 0 && parsed.code !== 20000000) {
-      throw Object.assign(new Error(parsed.message || "火山语音合成失败"), { status: 502 });
-    }
-    if (parsed.data) chunks.push(Buffer.from(parsed.data, "base64"));
-  }
-  if (chunks.length === 0) throw Object.assign(new Error("火山语音合成未返回音频"), { status: 502 });
-  return Buffer.concat(chunks);
-}
-
-export async function synthesize(req: Request, input: z.infer<typeof voiceCloneSynthesisSchema>, signal: AbortSignal) {
+export async function synthesisRequest(req: Request, input: z.infer<typeof voiceCloneSynthesisSchema>) {
   const profile = await requireProfile(req, input.profileId, input.directory);
   const actor = requestIdentity(req)!;
   const execution = await modelGateway.resolve("audio", "multiTenant", profile.modelRouteId, undefined, {}, { actor });
@@ -150,37 +118,12 @@ export async function synthesize(req: Request, input: z.infer<typeof voiceCloneS
     || execution.route.upstreamModelId !== "seed-tts-2.0-standard") {
     throw Object.assign(new Error("克隆音色模型路由无效"), { status: 409 });
   }
-  const requestId = randomUUID();
-  let submitted = false;
-  return (await modelGateway.run({
-    execution,
-    context: { actor, requestId, payload: {}, scope: input.directory },
-    async execute() {
-      const config = providerConfig(execution.upstream.config);
-      signal.throwIfAborted();
-      submitted = true;
-      const response = await fetch(config.endpoint, {
-        method: "POST",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Api-Key": config.apiKey,
-          "X-Api-Resource-Id": "seed-icl-2.0",
-          "X-Api-Request-Id": requestId,
-        },
-        body: JSON.stringify({
-          req_params: {
-            text: input.segments.join("\n"),
-            model: "seed-tts-2.0-standard",
-            speaker: profile.speakerId,
-            audio_params: { format: "wav", sample_rate: 24000 },
-          },
-        }),
-      });
-      const body = await response.text();
-      if (!response.ok) throw Object.assign(new Error("火山语音合成请求失败"), { status: 502 });
-      return { value: audioChunks(body), outcome: { kind: "usage" as const, usage: { requests: 1 } } };
-    },
-    failure: () => submitted ? { kind: "unknown" } : { kind: "notSubmitted" },
-  })).value;
+  return {
+    providerId: "multiTenant",
+    modelId: profile.modelRouteId,
+    prompt: input.segments.join("\n"),
+    format: "wav",
+    sampleRate: 24000,
+    authorizedVoiceClone: { profileId: profile.id, speakerId: profile.speakerId },
+  };
 }
