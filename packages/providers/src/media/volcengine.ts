@@ -7,6 +7,10 @@ const rules = [
 
 const modelId = "seed-tts-2.0-standard";
 
+function failed(message: string, status?: number): never {
+  throw Object.assign(new Error(message), { code: "MEDIA_TASK_FAILED", ...(status === undefined ? {} : { status }) });
+}
+
 function requestId() {
   const hex = `${Date.now().toString(16).padStart(12, "0")}${Math.random().toString(16).slice(2).padEnd(20, "0")}`.slice(0, 32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
@@ -31,7 +35,7 @@ function audio(body: string) {
     catch { throw new Error("火山语音合成响应格式无效"); }
     if (!message || typeof message !== "object") throw new Error("火山语音合成响应格式无效");
     const { code, data } = message as { code?: unknown; data?: unknown };
-    if (typeof code === "number" && code !== 0 && code !== 20000000) throw new Error("火山语音合成失败");
+    if (typeof code === "number" && code !== 0 && code !== 20000000) failed("火山语音合成失败");
     if (typeof data === "string" && data) chunks.push(Buffer.from(data, "base64"));
   }
   if (!chunks.length) throw new Error("火山语音合成未返回音频");
@@ -62,7 +66,7 @@ export default {
         audio_params: { format: "wav", sample_rate: 24000 } } }),
     });
     const body = await response.text();
-    if (!response.ok) throw new Error(`火山语音合成请求失败 HTTP ${response.status}`);
+    if (!response.ok) failed(`火山语音合成请求失败 HTTP ${response.status}`, response.status);
     return [{ type: "base64", data: audio(body).toString("base64"), mimeType: "audio/wav", mediaType: "audio" }];
   },
 } satisfies ProviderDefinition<typeof rules>;
