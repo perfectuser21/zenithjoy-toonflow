@@ -61,6 +61,7 @@ export default {
     if (request.model !== modelId || !request.text?.trim() || !request.voice?.trim()) throw new Error("火山克隆音色合成参数无效");
     const apiKey = typeof this.config.apiKey === "string" && this.config.apiKey.trim();
     if (!apiKey) throw new Error("请配置火山语音合成 API Key");
+    await this.saveTaskData?.({ kind: "volcengineVoiceClone", state: "submitting" });
     const response = await this.tool.fetch(endpoint(this.config.endpoint), {
       method: "POST",
       signal: this.signal,
