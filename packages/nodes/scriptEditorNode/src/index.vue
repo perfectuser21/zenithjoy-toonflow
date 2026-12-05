@@ -108,8 +108,9 @@ const roleOptions: { value: ScriptRole; label: string }[] = [
 const { id, node, nodeProps, outputs, ai, asr, files, ffmpeg: loadFfmpeg } = useNode({ label: "文案编辑", outputs: { script: { dataType: "STRING", value: "" } }, onModelsChanged: () => loadModels() });
 const nodeData = node.data as typeof node.data & { scriptEditor?: unknown; scriptEditorModel?: unknown };
 const document = shallowRef<ScriptDocument>();
+let savedDocumentError = "";
 try { if (nodeData.scriptEditor) document.value = parseScriptDocument(nodeData.scriptEditor); }
-catch { delete nodeData.scriptEditor; }
+catch (error) { savedDocumentError = error instanceof Error ? error.message : "保存的文案无法读取"; }
 const pastedText = ref("");
 const model = computed({
   get: () => typeof nodeData.scriptEditorModel === "string" ? nodeData.scriptEditorModel : "",
@@ -120,7 +121,7 @@ const selectedModel = useNodeModelSelection(models, model);
 const loadingModels = ref(false);
 const controller = shallowRef<AbortController>();
 const status = ref("");
-const errorMessage = ref("");
+const errorMessage = ref(savedDocumentError);
 const inputs = useNodeInputs();
 const getPersistence = useNodePersistence();
 const busy = computed(() => !!controller.value || loadingModels.value);
@@ -131,9 +132,9 @@ const videoSource = computed<NodeMediaValue | undefined>(() => {
 });
 const sourceMismatch = computed(() => document.value?.source.kind === "video" && document.value.source.path !== videoSource.value?.url);
 
-watch(document, value => {
-  nodeData.scriptEditor = value;
-  outputs.value.script.value = value?.segments.map(segment => segment.text).join("\n\n") ?? "";
+watch([document, sourceMismatch], ([value, mismatch]) => {
+  if (value || !savedDocumentError) nodeData.scriptEditor = value;
+  outputs.value.script.value = !mismatch && value ? value.segments.map(segment => segment.text).join("\n\n") : "";
 }, { deep: true, immediate: true });
 watch(() => videoSource.value?.url, () => controller.value?.abort(), { flush: "sync" });
 onScopeDispose(() => controller.value?.abort());
@@ -156,8 +157,8 @@ function showError(error: unknown) {
 }
 
 async function confirmReplacement() {
-  if (!document.value?.segments.some(segment => segment.revision > 0)) return true;
-  return window.confirm("当前改稿尚会保留在原画布保存记录中。确认以新来源开始当前稿？");
+  if (!document.value?.originalText && !document.value?.segments.length) return true;
+  return window.confirm("新来源会替换当前原稿和改稿。确认继续？");
 }
 
 async function startSource(source: ScriptSource, text: string) {
@@ -208,6 +209,7 @@ async function suggestStructure() {
   const choice = selectedModel.value;
   const current = document.value;
   if (!choice || !current) return;
+  if (current.segments.length && !window.confirm("AI 分段会替换当前编辑段落并生成新的段落 ID，原稿保持不变。确认继续？")) return;
   const source = JSON.stringify(current.source);
   await runBound("正在建议分段角色", async signal => {
     const response = await ai.generate({

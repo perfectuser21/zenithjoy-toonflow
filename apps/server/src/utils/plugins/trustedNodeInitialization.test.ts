@@ -16,6 +16,7 @@ import { createSceneDetector } from "../../../../../packages/nodes/frameAnalysis
 import { combinationCount, combinationAt, renderBatch, type MashupClip } from "../../../../../packages/nodes/mashupNode/src/mashupBatch";
 import {
   acceptScriptSuggestion,
+  applySuggestedSegments,
   changeScriptSource,
   createScriptDocument,
   moveScriptSegment,
@@ -179,6 +180,17 @@ test("script editing keeps the original and stable segment identities across edi
   const reopened = parseScriptDocument(JSON.parse(JSON.stringify(document)));
   expect(reopened).toEqual(document);
   expect(reopened.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
+
+  const resegmentedIds = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"];
+  applySuggestedSegments(reopened, [
+    { role: "hook", text: "先看结果" },
+    { role: "cta", text: "现在行动" },
+  ], () => resegmentedIds.shift()!);
+  expect(reopened.segments.map(segment => segment.id)).toEqual([
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000004",
+  ]);
+  expect(reopened.originalText).toBe(originalText);
 
   const changed = changeScriptSource(reopened, { kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
   expect(changed.originalText).toBe("");

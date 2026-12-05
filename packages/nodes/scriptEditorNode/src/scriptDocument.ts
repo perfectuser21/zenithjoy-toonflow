@@ -134,12 +134,7 @@ export function applySuggestedSegments(
 ) {
   if (!suggested.length || suggested.length > maxSegments || suggested.some(part => !part.text.trim()
     || part.text.length > maxSegmentLength || !scriptRoles.includes(part.role))) throw new Error("AI 分段格式无效，可改用手工分段");
-  document.segments = suggested.map((part, index) => {
-    const existing = document.segments[index];
-    if (!existing) return { id: createId(), role: part.role, text: part.text.trim(), revision: 0 };
-    const text = part.text.trim();
-    return { id: existing.id, role: part.role, text, revision: existing.revision + (text === existing.text ? 0 : 1) };
-  });
+  document.segments = suggested.map(part => ({ id: createId(), role: part.role, text: part.text.trim(), revision: 0 }));
 }
 
 export function acceptScriptSuggestion(document: ScriptDocument, id: string) {
