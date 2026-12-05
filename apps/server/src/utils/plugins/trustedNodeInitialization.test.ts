@@ -355,6 +355,43 @@ test("ordinary creator sessions survive eight hours and still honor revocation",
   }
 });
 
+test("mashup runs keep a tenant-scoped material snapshot", async () => {
+  const { openDatabase } = await import("@toonflow/multi-tenant-db");
+  const root = await mkdtemp(join(tmpdir(), "toonflowMashupScope"));
+  const selected = randomUUID();
+  const betterButUnselected = randomUUID();
+  const unrecognized = randomUUID();
+  const outsider = randomUUID();
+  const scopedRun = randomUUID();
+  const unrestrictedRun = randomUUID();
+  try {
+    const database = await openDatabase(root, true);
+    if (!database) throw new Error("选材范围验收缺少数据库");
+    await database.initializeMashupMaterials();
+    for (const material of [
+      { id: selected, ownerId: "tenant-a", recognized: true, searchText: "海边 日落", score: 10, payload: { path: "selected.mp4" } },
+      { id: betterButUnselected, ownerId: "tenant-a", recognized: true, searchText: "海边 日落", score: 100, payload: { path: "better.mp4" } },
+      { id: unrecognized, ownerId: "tenant-a", recognized: false, searchText: "海边 日落", score: 200, payload: { path: "pending.mp4" } },
+      { id: outsider, ownerId: "tenant-b", recognized: true, searchText: "海边 日落", score: 300, payload: { path: "outsider.mp4" } },
+    ]) expect(await database.writeMaterial(material)).toBe(true);
+
+    expect(await database.createMashupRun({ id: scopedRun, ownerId: "tenant-a", selectedMaterialIds: [selected],
+      payload: { reviewStatus: "pending", renderStatus: "idle" }, createdAt: 1 })).toBe("created");
+    expect(await database.getMashupRun("tenant-a", scopedRun)).toMatchObject({ selectedMaterialIds: [selected],
+      payload: { reviewStatus: "pending", renderStatus: "idle" } });
+    expect((await database.listMashupCandidates("tenant-a", scopedRun, "海边", 20)).map(item => item.id)).toEqual([selected]);
+
+    const rejectedRun = randomUUID();
+    expect(await database.createMashupRun({ id: rejectedRun, ownerId: "tenant-a", selectedMaterialIds: [selected, outsider], payload: {}, createdAt: 2 }))
+      .toBe("invalidMaterialScope");
+    expect(await database.getMashupRun("tenant-a", rejectedRun)).toBeUndefined();
+
+    expect(await database.createMashupRun({ id: unrestrictedRun, ownerId: "tenant-a", selectedMaterialIds: null, payload: {}, createdAt: 3 })).toBe("created");
+    expect((await database.listMashupCandidates("tenant-a", unrestrictedRun, "海边", 20)).map(item => item.id)).toEqual([betterButUnselected, selected]);
+    await database.close();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("platform image routes charge customer points and exempt administrators", async () => {
   const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
   const { createModelGateway } = await import("@toonflow/multi-tenant-gateway");
