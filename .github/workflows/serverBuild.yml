@@ -40,6 +40,7 @@ jobs:
         run: |
           bun -e 'import { canvasRelease } from "./canvasRelease"; import { readFileSync } from "@toonflow/file"; const version = canvasRelease.version; if (!/^\d+\.\d+\.\d+$/.test(version) || !readFileSync(`releaseNotes/v${version}.md`, "utf8").trim()) throw Error("缺少此版本的发布说明");'
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git fetch --no-tags --depth=1 origin "${RELEASE_PR_BASE_SHA:?Missing PR base SHA}"
             python3 - "${RELEASE_PR_BASE_SHA:?Missing PR base SHA}" <<'PY'
           import ast
           from pathlib import Path

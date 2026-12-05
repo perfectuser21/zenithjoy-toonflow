@@ -26,7 +26,8 @@ const sharedAssetRoutes = new Set([
   "GET /api/assets/list", "GET /api/assets/read", "HEAD /api/assets/read",
   "PUT /api/assets/save", "POST /api/assets/mkdir", `POST ${mashupPromotionPath}`,
 ]);
-const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
+const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel",
+  "/api/ai/media/voiceclone/list", "/api/ai/media/voiceclone/synthesize"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
 const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/ai/media/background/frame", "/api/ai/media/background/plan", "/api/ai/media/background/prepare",
   "/api/ai/media/background/confirm", "/api/ai/media/background/retry", "/api/ai/media/background/status", "/api/ai/media/background/cancel", "/api/ai/media/background/finish",
@@ -178,7 +179,7 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   if (!isEnabled()) return next();
   const publicWeb = res.locals.multiTenantWeb === true;
   const managementRoute = controlRoutes.has(path)
-    || ["/api/multitenant/users", "/api/multitenant/sourcemapping", "/api/multitenant/models", "/api/multitenant/providers", "/api/multitenant/billing"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
+    || ["/api/multitenant/users", "/api/multitenant/sourcemapping", "/api/multitenant/models", "/api/multitenant/providers", "/api/multitenant/billing", "/api/multitenant/voiceclone"].some(prefix => path === prefix || path.startsWith(`${prefix}/`));
   const desktopRoute = path === "/api/desktop" || path.startsWith("/api/desktop/");
   if (userRoutes.has(path) && (publicWeb || path === "/api/multitenant/user/session")) return next();
   if (!publicWeb && (managementRoute || path === "/api/desktop/ready")) return next();

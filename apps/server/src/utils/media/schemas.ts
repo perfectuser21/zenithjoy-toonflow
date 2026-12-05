@@ -56,4 +56,5 @@ export const audioGenerationSchema = z.strictObject({
   language: z.string().trim().min(1).max(64).optional(),
   format: z.string().trim().min(1).max(64).optional(),
   sampleRate: z.number().int().positive().optional(),
+  authorizedVoiceClone: z.strictObject({ profileId: z.uuid(), speakerId: z.string().trim().min(1).max(256) }).optional(),
 });

@@ -2,7 +2,7 @@ import mysql from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { and, asc, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { mysqlSchema, varchar } from "drizzle-orm/mysql-core";
-import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlWallet, mysqlWebSession } from "./schema";
+import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneProfile, mysqlWallet, mysqlWebSession } from "./schema";
 import type { AdminDatabase, WalletRecord } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import type { DataSource } from "./index";
@@ -67,6 +67,36 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
     return and(backgroundIdentity(input), eq(mysqlBackgroundJob.leaseOwner, input.leaseOwner), eq(mysqlBackgroundJob.leaseGeneration, input.generation), sql`${mysqlBackgroundJob.leaseUntil} > ${backgroundNow}`);
   }
   return {
+    async initializeVoiceCloneProfiles() {
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantVoiceCloneProfile (
+        id VARCHAR(36) PRIMARY KEY, ownerId VARCHAR(64) NOT NULL, workspaceHash VARCHAR(64) NOT NULL,
+        name VARCHAR(128) NOT NULL, provider ENUM('volcengine') NOT NULL, speakerId VARCHAR(256) NOT NULL,
+        modelRouteId VARCHAR(128) NOT NULL,
+        authorizationSource VARCHAR(2048) NOT NULL, sampleReference VARCHAR(2048) NOT NULL, authorizedAt BIGINT NOT NULL,
+        readyAt BIGINT, revokedAt BIGINT, revision INT NOT NULL,
+        INDEX multiTenantVoiceCloneOwnerWorkspace (ownerId, workspaceHash)
+      ) ENGINE=InnoDB`);
+    },
+    async getVoiceCloneProfile(id) {
+      try { return (await db.select().from(mysqlVoiceCloneProfile).where(eq(mysqlVoiceCloneProfile.id, id)).limit(1))[0]; }
+      catch (error) { if (errorCode(error) === "ER_NO_SUCH_TABLE") return; throw error; }
+    },
+    async listVoiceCloneProfiles(ownerId, workspaceHash) {
+      try {
+        return await db.select().from(mysqlVoiceCloneProfile).where(and(
+          eq(mysqlVoiceCloneProfile.ownerId, ownerId), eq(mysqlVoiceCloneProfile.workspaceHash, workspaceHash),
+        )).orderBy(asc(mysqlVoiceCloneProfile.name), asc(mysqlVoiceCloneProfile.id));
+      } catch (error) { if (errorCode(error) === "ER_NO_SUCH_TABLE") return []; throw error; }
+    },
+    async writeVoiceCloneProfile(profile, expectedRevision) {
+      if (expectedRevision === 0) {
+        try { await db.insert(mysqlVoiceCloneProfile).values({ ...profile, revision: 1 }); return true; }
+        catch (error) { if (errorCode(error) === "ER_DUP_ENTRY") return false; throw error; }
+      }
+      const [result] = await db.update(mysqlVoiceCloneProfile).set({ ...profile, revision: expectedRevision + 1 })
+        .where(and(eq(mysqlVoiceCloneProfile.id, profile.id), eq(mysqlVoiceCloneProfile.revision, expectedRevision)));
+      return result.affectedRows === 1;
+    },
     async initializeBackgroundJobs() {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantBackgroundJob (
         jobId VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, ownerId VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -494,6 +524,13 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
             || !(await columns("multiTenantWebSession")).some(column => column.columnName === "authVersion")) throw error;
         }
       }
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantVoiceCloneProfile (
+        id VARCHAR(36) PRIMARY KEY, ownerId VARCHAR(64) NOT NULL, workspaceHash VARCHAR(64) NOT NULL,
+        name VARCHAR(128) NOT NULL, provider ENUM('volcengine') NOT NULL, speakerId VARCHAR(256) NOT NULL,
+        modelRouteId VARCHAR(128) NOT NULL, authorizationSource VARCHAR(2048) NOT NULL, sampleReference VARCHAR(2048) NOT NULL,
+        authorizedAt BIGINT NOT NULL, readyAt BIGINT, revokedAt BIGINT, revision INT NOT NULL,
+        INDEX multiTenantVoiceCloneOwnerWorkspace (ownerId, workspaceHash)
+      ) ENGINE=InnoDB`);
       initialized = true;
     },
     async getAdmin() {
