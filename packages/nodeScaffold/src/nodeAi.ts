@@ -80,7 +80,12 @@ export type NodeVideoRequest = Omit<MediaGenerationRequest, "size"> & { director
 export type NodeVideoResult = { path: string; mimeType: string; mediaType: "video" };
 export type NodeMediaPriceRequest = (NodeImageRequest & { mediaType: "image" }) | (NodeVideoRequest & { mediaType: "video" }) | (NodeAudioRequest & { mediaType: "audio" });
 export type NodeMediaPrice = { price: string; tips: string };
-export type NodeAudioRequest = Pick<MediaGenerationRequest, "providerId" | "modelId" | "prompt" | "images" | "audios" | "voice" | "speed" | "volume" | "pitch" | "language" | "format" | "sampleRate" | "other"> & { directory: string; outputDirectory: string };
+export type NodeAudioRequest = Pick<MediaGenerationRequest, "providerId" | "modelId" | "prompt" | "images" | "voice" | "speed" | "volume" | "pitch" | "language" | "format" | "sampleRate" | "other"> & {
+  directory: string;
+  outputDirectory: string;
+  text?: string;
+  audios?: (NonNullable<MediaGenerationRequest["audios"]>[number] & { text?: string })[];
+};
 export type NodeAudioResult = { path: string; mimeType: string; mediaType: "audio" };
 export type NodeAiRequest = {
   providerId: string;
