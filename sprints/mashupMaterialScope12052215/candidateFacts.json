@@ -19,7 +19,7 @@
       "result": "PASS: server and database package type checks completed"
     },
     {
-      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/ac77c196-d9c6-416e-8853-04680590a7ea/repository/sprints/12052215-mashupMaterialScope/prepPrd.md",
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/ac77c196-d9c6-416e-8853-04680590a7ea/repository/sprints/mashupMaterialScope12052215/prepPrd.md",
       "sha256": "14f8b927e895440c7211c1c53d3bd5bfb6139960f0500b0ec644c7657b441723",
       "command": "bun run --cwd apps/server build",
       "result": "PASS: full server build completed; existing Vite chunk and configLoader warnings only"

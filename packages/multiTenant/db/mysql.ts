@@ -98,11 +98,11 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
       const connection = await client.getConnection();
       try {
         await connection.beginTransaction();
-        if (record.selectedMaterialIds !== null) {
-          const found = record.selectedMaterialIds.length === 0 ? [] : await connection.query(
+        if (record.selectedMaterialIds?.length) {
+          const [found] = await connection.query(
             `SELECT id FROM multiTenantMaterial WHERE ownerId = ? AND id IN (${record.selectedMaterialIds.map(() => "?").join(",")}) FOR SHARE`,
             [record.ownerId, ...record.selectedMaterialIds]);
-          if ((found[0] as unknown[]).length !== record.selectedMaterialIds.length) { await connection.rollback(); return "invalidMaterialScope"; }
+          if ((found as unknown[]).length !== record.selectedMaterialIds.length) { await connection.rollback(); return "invalidMaterialScope"; }
         }
         try { await connection.query("INSERT INTO multiTenantMashupRun (id, ownerId, selectedMaterialIds, payload, createdAt) VALUES (?, ?, ?, ?, ?)",
           [record.id, record.ownerId, record.selectedMaterialIds === null ? null : JSON.stringify(record.selectedMaterialIds), JSON.stringify(record.payload), record.createdAt]); }
