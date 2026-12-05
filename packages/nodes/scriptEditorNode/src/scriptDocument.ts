@@ -59,7 +59,7 @@ export function parseSuggestedSegments(text: string) {
 export function createScriptDocument(
   source: ScriptSource,
   originalText: string,
-  createId: () => string = crypto.randomUUID,
+  createId: () => string = () => crypto.randomUUID(),
   suggested?: { role: ScriptRole; text: string }[],
 ): ScriptDocument {
   const text = readText(originalText, "原稿", maxTextLength).trim();
@@ -130,7 +130,7 @@ export function moveScriptSegment(document: ScriptDocument, id: string, directio
 export function applySuggestedSegments(
   document: ScriptDocument,
   suggested: { role: ScriptRole; text: string }[],
-  createId: () => string = crypto.randomUUID,
+  createId: () => string = () => crypto.randomUUID(),
 ) {
   if (!suggested.length || suggested.length > maxSegments || suggested.some(part => !part.text.trim()
     || part.text.length > maxSegmentLength || !scriptRoles.includes(part.role))) throw new Error("AI 分段格式无效，可改用手工分段");

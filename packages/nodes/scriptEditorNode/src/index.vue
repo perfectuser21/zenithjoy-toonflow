@@ -30,7 +30,7 @@
         </details>
 
         <ol class="segments">
-          <li v-for="(segment, index) in document.segments" :key="segment.id" :data-segmentId="segment.id">
+          <li v-for="(segment, index) in document.segments" :key="segment.id" :data-segment-id="segment.id">
             <div class="segmentHeader">
               <select :value="segment.role" :disabled="busy" aria-label="段落角色" @change="changeRole(segment.id, $event)">
                 <option v-for="role in roleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
@@ -108,7 +108,7 @@ const roleOptions: { value: ScriptRole; label: string }[] = [
 ];
 const { id, node, nodeProps, outputs, ai, asr, files, ffmpeg: loadFfmpeg } = useNode({ label: "文案编辑", outputs: { script: { dataType: "STRING", value: "" } }, onModelsChanged: () => loadModels() });
 const nodeData = node.data as typeof node.data & { scriptEditor?: unknown; scriptEditorModel?: unknown };
-const document = shallowRef<ScriptDocument>();
+const document = ref<ScriptDocument>();
 let savedDocumentError = "";
 try { if (nodeData.scriptEditor) document.value = parseScriptDocument(nodeData.scriptEditor); }
 catch (error) { savedDocumentError = error instanceof Error ? error.message : "保存的文案无法读取"; }
