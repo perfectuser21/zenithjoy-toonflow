@@ -14,7 +14,6 @@ async function withDatabase<T>(operation: (database: NonNullable<Awaited<ReturnT
   const database = await openDatabase(dirname(conf.path));
   if (!database) throw Object.assign(new Error("多租户数据源尚未初始化"), { status: 503 });
   try {
-    await database.initializeMashupMaterials();
     return await operation(database);
   } finally { await database.close(); }
 }

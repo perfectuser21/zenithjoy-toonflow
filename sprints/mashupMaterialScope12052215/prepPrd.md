@@ -49,6 +49,10 @@
 - 新的素材识别算法、渲染器或审核状态机。
 - 组织租户、成员角色或项目共享扩展。
 
+## 发布准备
+
+- 在开放混剪素材接口前，由单一发布实例执行 `bun packages/multiTenant/db/migrateMashupMaterials.ts <绝对数据目录> --confirm-mashup-materials-migration`。普通素材与候选请求不执行结构迁移。
+
 ## 判定点登记表（对模糊现实的判断假设）
 
 | 判定点 | 候选方法 | 所选方法 | 依据 | 误判后果 |
