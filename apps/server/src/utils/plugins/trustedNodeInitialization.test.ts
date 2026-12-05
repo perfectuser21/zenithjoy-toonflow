@@ -14,15 +14,6 @@ import { fileURLToPath } from "node:url";
 import { remakeMovieOptions } from "../../../../../packages/nodes/frameAnalysisNode/src/remakeMovieOptions";
 import { createSceneDetector } from "../../../../../packages/nodes/frameAnalysisNode/src/sceneDetector";
 import { combinationCount, combinationAt, renderBatch, type MashupClip } from "../../../../../packages/nodes/mashupNode/src/mashupBatch";
-import {
-  acceptScriptSuggestion,
-  applySuggestedSegments,
-  changeScriptSource,
-  createScriptDocument,
-  moveScriptSegment,
-  parseScriptDocument,
-  updateScriptSegment,
-} from "../../../../../packages/nodes/scriptEditorNode/src/scriptDocument";
 import { initializeHostedSharedCanvasNodes, initializeTrustedNodes, trustedNodeNames } from "./initialize";
 import { canvasRelease } from "../../../../../canvasRelease";
 import { aliyunImageFailure, browserCanvasDiagnosticSchema, workspaceErrorDiagnostic } from "../../lib/diagnosticReport";
@@ -123,7 +114,6 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     expect(trustedNodeNames.videoConcatNode).toBe("合成成片");
     expect(trustedNodeNames.frameAnalysisNode).toBe("逐帧拉片");
     expect(trustedNodeNames.skillNode).toBe("Skill");
-    expect(trustedNodeNames.scriptEditorNode).toBe("文案编辑");
     for (const file of nodeFiles) {
       await writeFile(join(source, file), `candidate:${file}`);
       await writeFile(join(target, file), `old:${file}`);
@@ -155,48 +145,6 @@ test("existing workspaces receive trusted nodes from each release", async () => 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
-
-test("script editing keeps the original and stable segment identities across edits, reloads and source changes", () => {
-  const identities = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
-  const originalText = "三秒抓住注意力\n你是否也被反复返工困扰";
-  const document = createScriptDocument({ kind: "pasted" }, originalText, () => identities.shift()!);
-  const [hook, pain] = document.segments;
-  expect(document.originalText).toBe(originalText);
-  expect(hook.role).toBe("hook");
-  expect(pain.role).toBe("pain");
-
-  updateScriptSegment(document, pain.id, { text: "别再把时间浪费在反复返工上", role: "product" });
-  moveScriptSegment(document, pain.id, "up");
-  expect(document.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
-  expect(document.originalText).toBe(originalText);
-  expect(document.segments[0]).toMatchObject({ id: pain.id, role: "product", revision: 1 });
-
-  document.segments[0].aiSuggestion = { text: "让返工一次结束", segmentRevision: 1 };
-  acceptScriptSuggestion(document, pain.id);
-  expect(document.segments[0]).toMatchObject({ id: pain.id, text: "让返工一次结束", revision: 2 });
-  expect(document.originalText).toBe(originalText);
-
-  const reopened = parseScriptDocument(JSON.parse(JSON.stringify(document)));
-  expect(reopened).toEqual(document);
-  expect(reopened.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
-
-  const resegmentedIds = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"];
-  applySuggestedSegments(reopened, [
-    { role: "hook", text: "先看结果" },
-    { role: "cta", text: "现在行动" },
-  ], () => resegmentedIds.shift()!);
-  expect(reopened.segments.map(segment => segment.id)).toEqual([
-    "00000000-0000-4000-8000-000000000003",
-    "00000000-0000-4000-8000-000000000004",
-  ]);
-  expect(reopened.originalText).toBe(originalText);
-
-  const changed = changeScriptSource(reopened, { kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
-  expect(changed.originalText).toBe("");
-  expect(changed.segments).toEqual([]);
-  expect(changed.source).toEqual({ kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
-  expect(document.originalText).toBe(originalText);
 });
 
 
@@ -760,7 +708,6 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillSource", type: "remote-textNode", position: { x: 30, y: 1300 },
           data: { textPath: skillSourcePath } },
         { id: "skill", type: "remote-skillNode", position: { x: 1970, y: 110 }, data: {} },
-        { id: "scriptEditor", type: "remote-scriptEditorNode", position: { x: 1970, y: 620 }, data: {} },
         ...referenceImages.map((id, index) => ({
           id, type: "remote-imageNode", position: { x: 1550 + 200 * index, y: 650 },
           data: { outputs: { image: { dataType: "IMAGE", value: { url: "assets/" + id + ".png", mimeType: "image/png" } } } },
@@ -1094,28 +1041,6 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
-    const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
-    await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
-    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="使用贴稿"]`).click();
-    await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
-      { timeout: 5000 }, scriptEditorNode);
-    const scriptIds = await generating.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id")));
-    await generating.page.locator(scriptEditorNode + " .segments li:nth-child(2) textarea").fill("别再把时间浪费在反复返工上");
-    await generating.page.locator(scriptEditorNode + ' .segments li:nth-child(2) button[aria-label="上移段落"]').click();
-    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="保存画布"]`).click();
-    const savedScript = await waitForSaved(async () => {
-      const saved = await savedNodeData("scriptEditor");
-      return saved?.scriptEditor?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved.scriptEditor : undefined;
-    });
-    expect(savedScript.originalText).toBe(originalScript);
-    expect(savedScript.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds.reverse());
-    const reopenedScript = await openCanvas();
-    await reopenedScript.page.waitForSelector(scriptEditorNode + " .segments li", { visible: true, timeout: 5000 });
-    expect(await reopenedScript.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id"))))
-      .toEqual(scriptIds);
-    expect(await reopenedScript.page.$eval(scriptEditorNode + " details pre", node => node.textContent)).toBe(originalScript);
-    await reopenedScript.context.close();
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");
