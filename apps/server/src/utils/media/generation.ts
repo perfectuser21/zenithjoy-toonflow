@@ -411,6 +411,7 @@ async function executeMedia(
   await resolveWorkspacePath(directory, outputDirectory, true);
   const checkpoint = task?.checkpoint;
   const saved = new Map<number, GeneratedMedia>();
+  let audioProbeReady = false;
   for (const file of checkpoint?.files ?? []) {
     const prefix = `${mediaType}${task!.taskId.replaceAll("-", "")}${file.index}`;
     const expected = join(outputDirectory, `${prefix}.${mediaExtensions[file.mimeType]}`).replace(/\\/g, "/");
@@ -425,6 +426,8 @@ async function executeMedia(
       if (createHash("sha256").update(bytes).digest("hex") !== file.hash) invalid("任务结果文件已被修改，不能覆盖");
       let duration = file.duration;
       if (mediaType === "audio" && !duration) {
+        await prepareWorkspaceFfmpeg(signal);
+        audioProbeReady = true;
         const metadata = await readPriceReference(directory, file, "audio", signal);
         if (!metadata.duration) invalid("无法读取生成音频的实际时长");
         duration = metadata.duration;
@@ -435,6 +438,7 @@ async function executeMedia(
   if (checkpoint?.assetCount && saved.size === checkpoint.assetCount && [...saved.keys()].every(index => index >= 0 && index < checkpoint.assetCount!)) {
     return Array.from({ length: checkpoint.assetCount }, (_, index) => saved.get(index)!);
   }
+  if (mediaType === "audio" && !audioProbeReady) await prepareWorkspaceFfmpeg(signal);
   let finish = () => {};
   const resumeAssets = async () => {
     const resumeActor = task?.actor ?? currentIdentity();
