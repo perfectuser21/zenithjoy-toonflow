@@ -3,6 +3,43 @@ import { mkdtemp, rm } from "@toonflow/file";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMultiTenant } from "./index";
+import {
+  acceptScriptSuggestion,
+  applySuggestedSegments,
+  changeScriptSource,
+  createScriptDocument,
+  moveScriptSegment,
+  parseScriptDocument,
+  updateScriptSegment,
+} from "../../nodes/scriptEditorNode/src/scriptDocument";
+
+test("script editing preserves the original and segment identities through reopen", () => {
+  const identities = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  const originalText = "三秒抓住注意力\n你是否也被反复返工困扰";
+  const document = createScriptDocument({ kind: "pasted" }, originalText, () => identities.shift()!);
+  const [hook, pain] = document.segments;
+
+  updateScriptSegment(document, pain.id, { text: "别再把时间浪费在反复返工上", role: "product" });
+  moveScriptSegment(document, pain.id, "up");
+  document.segments[0].aiSuggestion = { text: "让返工一次结束", segmentRevision: 1 };
+  acceptScriptSuggestion(document, pain.id);
+
+  const reopened = parseScriptDocument(JSON.parse(JSON.stringify(document)));
+  expect(reopened.originalText).toBe(originalText);
+  expect(reopened.segments.map(segment => segment.id)).toEqual([pain.id, hook.id]);
+  expect(reopened.segments[0]).toMatchObject({ id: pain.id, text: "让返工一次结束", revision: 2 });
+
+  const resegmentedIds = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"];
+  applySuggestedSegments(reopened, [{ role: "hook", text: "先看结果" }, { role: "cta", text: "现在行动" }], () => resegmentedIds.shift()!);
+  expect(reopened.segments.map(segment => segment.id)).toEqual([
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000004",
+  ]);
+  expect(reopened.originalText).toBe(originalText);
+
+  const changed = changeScriptSource(reopened, { kind: "video", path: "assets/new.mp4", revision: "sha256:new" });
+  expect(changed).toMatchObject({ originalText: "", segments: [], source: { path: "assets/new.mp4", revision: "sha256:new" } });
+});
 
 test("named superadmins use separate control sessions and keep their creative accounts", async () => {
   const directory = await mkdtemp(join(tmpdir(), "toonflowNamedAdmin"));

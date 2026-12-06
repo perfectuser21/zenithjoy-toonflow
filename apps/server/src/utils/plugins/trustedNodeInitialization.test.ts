@@ -114,6 +114,7 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     expect(trustedNodeNames.videoConcatNode).toBe("合成成片");
     expect(trustedNodeNames.frameAnalysisNode).toBe("逐帧拉片");
     expect(trustedNodeNames.skillNode).toBe("Skill");
+    expect(trustedNodeNames.scriptEditorNode).toBe("文案编辑");
     for (const file of nodeFiles) {
       await writeFile(join(source, file), `candidate:${file}`);
       await writeFile(join(target, file), `old:${file}`);
@@ -353,6 +354,43 @@ test("ordinary creator sessions survive eight hours and still honor revocation",
     clock.mockRestore();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("mashup runs keep a tenant-scoped material snapshot", async () => {
+  const { openDatabase } = await import("@toonflow/multi-tenant-db");
+  const root = await mkdtemp(join(tmpdir(), "toonflowMashupScope"));
+  const selected = randomUUID();
+  const betterButUnselected = randomUUID();
+  const unrecognized = randomUUID();
+  const outsider = randomUUID();
+  const scopedRun = randomUUID();
+  const unrestrictedRun = randomUUID();
+  try {
+    const database = await openDatabase(root, true);
+    if (!database) throw new Error("选材范围验收缺少数据库");
+    await database.initializeMashupMaterials();
+    for (const material of [
+      { id: selected, ownerId: "tenant-a", recognized: true, searchText: "海边 日落", score: 10, payload: { path: "selected.mp4" } },
+      { id: betterButUnselected, ownerId: "tenant-a", recognized: true, searchText: "海边 日落", score: 100, payload: { path: "better.mp4" } },
+      { id: unrecognized, ownerId: "tenant-a", recognized: false, searchText: "海边 日落", score: 200, payload: { path: "pending.mp4" } },
+      { id: outsider, ownerId: "tenant-b", recognized: true, searchText: "海边 日落", score: 300, payload: { path: "outsider.mp4" } },
+    ]) expect(await database.writeMaterial(material)).toBe(true);
+
+    expect(await database.createMashupRun({ id: scopedRun, ownerId: "tenant-a", selectedMaterialIds: [selected],
+      payload: { reviewStatus: "pending", renderStatus: "idle" }, createdAt: 1 })).toBe("created");
+    expect(await database.getMashupRun("tenant-a", scopedRun)).toMatchObject({ selectedMaterialIds: [selected],
+      payload: { reviewStatus: "pending", renderStatus: "idle" } });
+    expect((await database.listMashupCandidates("tenant-a", scopedRun, "海边", 20)).map(item => item.id)).toEqual([selected]);
+
+    const rejectedRun = randomUUID();
+    expect(await database.createMashupRun({ id: rejectedRun, ownerId: "tenant-a", selectedMaterialIds: [selected, outsider], payload: {}, createdAt: 2 }))
+      .toBe("invalidMaterialScope");
+    expect(await database.getMashupRun("tenant-a", rejectedRun)).toBeUndefined();
+
+    expect(await database.createMashupRun({ id: unrestrictedRun, ownerId: "tenant-a", selectedMaterialIds: null, payload: {}, createdAt: 3 })).toBe("created");
+    expect((await database.listMashupCandidates("tenant-a", unrestrictedRun, "海边", 20)).map(item => item.id)).toEqual([betterButUnselected, selected]);
+    await database.close();
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("platform image routes charge customer points and exempt administrators", async () => {
@@ -659,6 +697,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const replacementVideo = ffmpeg("-f", "lavfi", "-i", "color=purple:size=64x64:rate=12:duration=3",
       "-c:v", "libx264", "-bf", "0", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1");
     await mkdir(join(root, "providers"));
+    await writeFile(join(root, "providers", "volcengineTts.ts"), await readFile(join(build, "../packages/providers/src/media/volcengineTts.ts")));
+    const voiceRequests: { text: string; voice: string }[] = [];
+    const audioFixtures = [0.55, 0.85].map((duration, index) => ffmpeg("-f", "lavfi", "-i",
+      `sine=frequency=${320 + index * 160}:sample_rate=48000:duration=${duration}`,
+      "-codec:a", "libmp3lame", "-b:a", "64k", "-f", "mp3", "pipe:1").toString("base64"));
     await writeFile(join(root, "providers", "fixtureMedia.ts"), `
       export default {
         id: "fixtureMedia", label: "离线模型",
@@ -692,6 +735,13 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       return { id: name, type: "remote-videoNode", position: { x: 350 + index * 320, y: 1000 },
         data: { label: name, outputs: { video: { dataType: "VIDEO", value: { url, mimeType: "video/mp4" } } } } };
     }));
+    await mkdir(join(root, "assets"), { recursive: true });
+    const mashupAssetNames = ["文案混剪画面一.mp4", "文案混剪画面二.mp4"];
+    for (const [index, name] of mashupAssetNames.entries()) {
+      const original = videoNodes[index]?.data.outputs.video.value.url;
+      if (!original) throw new Error("文案混剪验收素材缺失");
+      await writeFile(join(root, "assets", name), await readFile(join(project.directory, original)));
+    }
     const skillSourcePath = "assets/skillSource/content.md";
     await mkdir(join(project.directory, "assets", "skillSource"));
     await writeFile(join(project.directory, skillSourcePath), "上游素材");
@@ -708,6 +758,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillSource", type: "remote-textNode", position: { x: 30, y: 1300 },
           data: { textPath: skillSourcePath } },
         { id: "skill", type: "remote-skillNode", position: { x: 1970, y: 110 }, data: {} },
+        { id: "scriptEditor", type: "remote-scriptEditorNode", position: { x: 1970, y: 620 }, data: {} },
         ...referenceImages.map((id, index) => ({
           id, type: "remote-imageNode", position: { x: 1550 + 200 * index, y: 650 },
           data: { outputs: { image: { dataType: "IMAGE", value: { url: "assets/" + id + ".png", mimeType: "image/png" } } } },
@@ -743,6 +794,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       { id: "insecureFixture", apiUrl: `http://${dashScopeHost}/compatible-mode/v1`, models: [reviewModel] },
     ];
     await writeFile(join(root, "settings.json"), JSON.stringify({ settings: {
+      mediaProviderConfigs: { volcengineTts: { appId: "fixture-app", accessKey: "fixture-access" } },
       customProviders: budgetProviders.map(provider => ({
         ...provider, label: provider.id, apiKey: "offline-fixture", protocol: "openai-completions",
         models: provider.models.map(id => ({ id, label: id })),
@@ -856,9 +908,36 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       } });
     });
     const sentReasoningBudgets: unknown[] = [];
+    const approvedVoiceId = randomUUID();
+    let approvedVoiceAvailable = false;
+    const cloneRequests: string[] = [];
+    gateway.post("/api/ai/media/voiceClone/list", express.json(), (request, response) => {
+      expect(request.body).toEqual({ directory: project.directory });
+      return response.json({ code: 200, data: approvedVoiceAvailable ? [{ id: approvedVoiceId, revision: 2, name: "验收专用已授权音色" }] : [] });
+    });
+    gateway.post("/api/ai/media/voiceClone/synthesize", express.json(), async (request, response) => {
+      expect(request.body.profileId).toBe(approvedVoiceId);
+      expect(request.body.directory).toBe(project.directory);
+      expect(request.body.resultFormat).toBe("asset");
+      expect(Object.keys(request.body).sort()).toEqual(["directory", "profileId", "resultFormat", "segments", "taskId"]);
+      expect(request.body.segments).toHaveLength(1);
+      const index = cloneRequests.length;
+      cloneRequests.push(request.body.segments[0]);
+      const file = `assets/authorized-voice-review-${index}.mp3`;
+      await writeFile(join(project.directory, file), Buffer.from(audioFixtures[index], "base64"));
+      return response.json({ code: 200, data: { path: file, mimeType: "audio/mpeg", duration: [0.55, 0.85][index] } });
+    });
     const { createApp } = await import("../../app");
     gateway.use(await createApp({ webRoot: join(build, "web"), nodesRoot: join(build, "nodes"), dataDirectory: root }));
     globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input) === "https://openspeech.bytedance.com/api/v1/tts") {
+        const payload = JSON.parse(String(init?.body));
+        expect(init?.method).toBe("POST");
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer; fixture-access");
+        const data = audioFixtures[voiceRequests.length % audioFixtures.length];
+        voiceRequests.push({ text: payload.request.text, voice: payload.audio.voice_type });
+        return Response.json({ code: 3000, data });
+      }
       if (budgetProviders.some(provider => String(input) === `${provider.apiUrl}/chat/completions`)) {
         if (typeof init?.body !== "string") throw Error("模型请求缺少 JSON 请求体");
         const payload = JSON.parse(init.body);
@@ -1041,6 +1120,155 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
+    await generating.page.setViewport({ width: 2200, height: 1650 });
+    const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
+    const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
+    await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
+    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="使用贴稿"]`).click();
+    await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
+      { timeout: 5000 }, scriptEditorNode);
+    const scriptIds = await generating.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id")));
+    expect(scriptIds.every(id => id !== null)).toBe(true);
+    expect(new Set(scriptIds).size).toBe(scriptIds.length);
+    await generating.page.locator(scriptEditorNode + " .segments li:nth-child(2) textarea").fill("别再把时间浪费在反复返工上");
+    await generating.page.locator(scriptEditorNode + ' .segments li:nth-child(2) button[aria-label="上移段落"]').click();
+    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="保存画布"]`).click();
+    const savedScript = await waitForSaved(async () => {
+      const saved = await savedNodeData("scriptEditor");
+      return saved?.scriptEditor?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved.scriptEditor : undefined;
+    });
+    expect(savedScript.originalText).toBe(originalScript);
+    expect(savedScript.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds.reverse());
+    const reopenedScript = await openCanvas();
+    await reopenedScript.page.waitForSelector(scriptEditorNode + " .segments li", { visible: true, timeout: 5000 });
+    expect(await reopenedScript.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id"))))
+      .toEqual(scriptIds);
+    expect(await reopenedScript.page.$eval(scriptEditorNode + " details pre", node => node.textContent)).toBe(originalScript);
+    await reopenedScript.context.close();
+    const voiceModelSelector = scriptEditorNode + ' select[aria-label="配音模型"]';
+    const voiceSelector = scriptEditorNode + ' select[aria-label="预设音色"]';
+    const voicePlayback = scriptEditorNode + ' select[aria-label="分段试听"]';
+    const voiceButton = `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成分段试听" and not(@disabled)]`;
+    const player = scriptEditorNode + ' .voicePlayback audio';
+    const voiceSegments = async () => generating.page.$$eval(voicePlayback + " option", options => options.map(option => option.getAttribute("value")!));
+    const listen = async (index: number, expectedDuration: number) => {
+      const segmentIds = await voiceSegments();
+      expect(segmentIds).toEqual(scriptIds);
+      await generating.page.select(voicePlayback, segmentIds[index]!);
+      await generating.page.waitForFunction((selector, duration, index) => {
+        const element = Reflect.get(globalThis, "document").querySelector(selector);
+        return element?.tagName === "AUDIO" && element.getAttribute("aria-label") === `试听第 ${index + 1} 段`
+          && Math.abs(element.duration - duration) < 0.09;
+      }, { timeout: 10000 }, player, expectedDuration, index);
+      expect(await generating.page.$eval(player, element => element.getAttribute("src"))).toBeTruthy();
+    };
+    const createVoicePreview = async () => {
+      await generating.page.locator(voiceButton).setTimeout(12000).click();
+      await generating.page.waitForSelector(voicePlayback, { visible: true, timeout: 18000 });
+    };
+    const waitPreviewRemoved = async () => generating.page.waitForSelector(voicePlayback, { hidden: true, timeout: 5000 });
+    expect(await generating.page.$eval(voiceModelSelector, element => Reflect.get(element, "value")))
+      .toBe(JSON.stringify(["volcengineTts", "volcanoTts"]));
+    await createVoicePreview();
+    expect(voiceRequests).toEqual([
+      { text: "别再把时间浪费在反复返工上", voice: "BV001_streaming" },
+      { text: "三秒抓住注意力", voice: "BV001_streaming" },
+    ]);
+    await listen(0, 0.55);
+    await listen(1, 0.85);
+    await generating.page.locator(scriptEditorNode + " .segments li:first-child textarea").fill("修改后再配音");
+    await waitPreviewRemoved();
+    await createVoicePreview();
+    expect(voiceRequests[2]).toEqual({ text: "修改后再配音", voice: "BV001_streaming" });
+    await generating.page.select(voiceSelector, "BV002_streaming");
+    await waitPreviewRemoved();
+    await createVoicePreview();
+    expect(voiceRequests.slice(4)).toEqual([
+      { text: "修改后再配音", voice: "BV002_streaming" },
+      { text: "三秒抓住注意力", voice: "BV002_streaming" },
+    ]);
+    await listen(1, 0.85);
+    console.info("SCRIPT_VOICE_PREVIEW_PASSED_IN_BROWSER", JSON.stringify({ requests: voiceRequests.length, orderedSegments: scriptIds.length }));
+    const voiceMode = scriptEditorNode + ' select[aria-label="配音方式"]';
+    const authorizedVoice = scriptEditorNode + ' select[aria-label="授权克隆音色"]';
+    await generating.page.select(voiceMode, "clone");
+    await waitPreviewRemoved();
+    await generating.page.waitForFunction(selector =>
+      Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("这个工作区暂无可用的授权克隆音色"),
+    { timeout: 8000 }, scriptEditorNode);
+    expect(cloneRequests).toHaveLength(0);
+    approvedVoiceAvailable = true;
+    await generating.page.select(voiceMode, "preset");
+    await generating.page.waitForSelector(authorizedVoice, { hidden: true, timeout: 4000 });
+    await generating.page.select(voiceMode, "clone");
+    await generating.page.waitForFunction((selector, profile) => {
+      const field = Reflect.get(globalThis, "document").querySelector(selector);
+      return field?.tagName === "SELECT" && field.value === profile;
+    }, { timeout: 9000 }, authorizedVoice, approvedVoiceId);
+    await createVoicePreview();
+    await listen(0, 0.55);
+    await listen(1, 0.85);
+    expect(cloneRequests).toEqual(["修改后再配音", "三秒抓住注意力"]);
+    console.log("SCRIPT_MASHUP_AUTHORIZED_CLONE_CANVAS_VERIFIED");
+
+    for (const name of mashupAssetNames) {
+      await generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="从素材库选视频"]').setTimeout(10000).click();
+      const asset = `button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
+      await generating.page.locator(asset).setTimeout(10000).click();
+      await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
+    }
+    const firstMaterial = scriptEditorNode + ' select[aria-label="第 1 段画面"]';
+    const secondMaterial = scriptEditorNode + ' select[aria-label="第 2 段画面"]';
+    const materialOptions = await generating.page.$$eval(firstMaterial + " option", options => options.flatMap(option => {
+      const value = Reflect.get(option, "value");
+      return typeof value === "string" && value ? [{ value, label: option.textContent ?? "" }] : [];
+    }));
+    console.log("SCRIPT_MASHUP_MATERIAL_SELECTION", JSON.stringify(materialOptions));
+    const available = mashupAssetNames.map(name => {
+      const item = materialOptions.find(option => option.label.includes(name.slice(0, -4)));
+      if (!item) throw new Error("没有读回刚选中的素材：" + name);
+      return item.value;
+    });
+    expect(await generating.page.select(firstMaterial, available[0])).toEqual([available[0]]);
+    expect(await generating.page.select(secondMaterial, available[1])).toEqual([available[1]]);
+    const localRenderResponse = generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render");
+    await generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click();
+    const renderResponse = await localRenderResponse;
+    const renderReceipt = await renderResponse.json();
+    expect(renderResponse.status()).toBe(200);
+    expect(renderReceipt.data.mimeType).toBe("video/mp4");
+    expect(renderReceipt.data.path).toMatch(/^assets\//);
+    expect(renderReceipt.data.captionsPath).toMatch(/\.vtt$/);
+    expect(renderReceipt.data.duration).toBeGreaterThan(1.35);
+    expect(renderReceipt.data.duration).toBeLessThan(1.60);
+    const persistedOutput = await waitForSaved(async () => {
+      const data = await savedNodeData("scriptEditor");
+      return data?.outputs?.result?.value?.url === renderReceipt.data.path ? data : undefined;
+    });
+    expect(persistedOutput.scriptMashupCaptions.path).toBe(renderReceipt.data.captionsPath);
+    const subtitles = (await readFile(join(project.directory, renderReceipt.data.captionsPath), "utf8"));
+    expect(subtitles).toContain("修改后再配音");
+    expect(subtitles).toContain("三秒抓住注意力");
+    const reopenedMashup = await openCanvas();
+    const renderedVideo = scriptEditorNode + ' video[aria-label="文案混剪成片"]';
+    await reopenedMashup.page.waitForSelector(renderedVideo, { timeout: 10000 });
+    await reopenedMashup.page.$eval(renderedVideo, async video => {
+      if (video.tagName !== "VIDEO") throw new Error("缺少成片播放器");
+      Reflect.set(video, "muted", true);
+      await Reflect.get(video, "play").call(video);
+    });
+    await reopenedMashup.page.waitForFunction(selector => {
+      const video = Reflect.get(globalThis, "document").querySelector(selector);
+      return video?.tagName === "VIDEO" && video.currentTime > 0.6 && !video.error;
+    }, { timeout: 15000 }, renderedVideo);
+    expect(await reopenedMashup.page.$eval(scriptEditorNode + " details pre", node => node.textContent)).toBe(originalScript);
+    await reopenedMashup.page.waitForFunction(selector => {
+      const track = Reflect.get(globalThis, "document").querySelector(selector + " track");
+      return track?.tagName === "TRACK" && track.readyState === 2 && track.track.cues?.length === 2;
+    }, { timeout: 10000 }, renderedVideo);
+    await reopenedMashup.context.close();
+    console.log("SCRIPT_MASHUP_PRODUCT_CANVAS_E2E_VERIFIED", JSON.stringify(renderReceipt.data));
+
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");
@@ -1895,7 +2123,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     }
     await rm(root, { recursive: true, force: true });
   }
-}, 120000);
+}, 180000);
 
 async function concatInBrowser(sources: Blob[]) {
   const { launch } = await import("puppeteer-core");
