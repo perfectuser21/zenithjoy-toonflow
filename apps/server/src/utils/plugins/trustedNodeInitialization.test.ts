@@ -591,6 +591,143 @@ test("the MiniMax H3 platform reconciles the 768P quote and holds funds when an 
   }
 }, 15000);
 
+test("reference voice enrollment submits once and revokes only in the owner's workspace", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowReferenceVoice"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { createHash } from "node:crypto";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { mkdir, readFile } from "@toonflow/file";
+      import { createMultiTenant } from "@toonflow/multi-tenant-auth";
+      import express from "express";
+      import { createApp } from "@/app";
+      import conf from "@/utils/conf";
+      import { modelGateway } from "@/utils/multiTenant/gateway";
+
+      const root = process.env.TOONFLOW_DATA_DIR;
+      await mkdir(join(root, "web"));
+      conf.set("settings.multiTenantEnabled", true);
+      conf.set("settings.ffmpeg", { mode: "system" });
+      const auth = createMultiTenant(root);
+      const password = "reference-voice-password";
+      await auth.setup("voice-fixture-admin", password);
+      const owner = await auth.createUser("voice-fixture-owner", password);
+      const other = await auth.createUser("voice-fixture-other", password);
+      const ownerToken = (await auth.loginWeb(owner.userName, password)).token;
+      const otherToken = (await auth.loginWeb(other.userName, password)).token;
+      const directory = join(root, "multiTenant", "workspaces", owner.id, "studio");
+      await mkdir(directory, { recursive: true });
+
+      const sourcePath = "reference.mp4";
+      const source = join(directory, sourcePath);
+      const media = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=12",
+        "-f", "lavfi", "-i", "sine=frequency=310:sample_rate=24000", "-t", "6", "-c:v", "libx264", source]);
+      assert.equal(media.exitCode, 0, media.stderr.toString());
+      const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+      const key = "reference-voice-fixture";
+      const speaker = "S_referenceFixture";
+      const routeId = "reference-fixture-route";
+      process.env.TOONFLOW_REFERENCE_VOICE_SLOTS = JSON.stringify([{ ownerId: owner.id, workspaceHash: digest(directory),
+        accountId: "fixture", apiKeyHash: digest(key), speakerId: speaker, modelRouteId: routeId }]);
+      modelGateway.resolve = async () => ({
+        route: { id: routeId, target: "backend", providerId: "volcengine", upstreamModelId: "seed-tts-2.0-standard" },
+        upstream: { config: { apiKey: key } },
+      });
+
+      let baselineReads = 0;
+      const baselinesReady = Promise.withResolvers();
+      let uploadCount = 0;
+      let status = 0;
+      let createdAt = 0;
+      const localFetch = globalThis.fetch;
+      const gateway = express();
+      gateway.use((_req, res, next) => { res.locals.multiTenantWeb = true; next(); });
+      gateway.use(await createApp({ webRoot: join(root, "web"), dataDirectory: root }));
+      globalThis.fetch = async (url, options) => {
+        const vendor = "https://openspeech.bytedance.com/api/v3/tts/";
+        assert([vendor + "get_voice", vendor + "voice_clone"].includes(String(url)), String(url));
+        const body = JSON.parse(options.body);
+        assert.equal(body.speaker_id, speaker);
+        assert.equal(new Headers(options.headers).get("X-Api-Key"), key);
+        if (url === vendor + "get_voice") {
+          const snapshot = { speaker_id: speaker, status, available_training_times: status === 0 ? 2 : 1,
+            create_time: createdAt, speaker_status: [{ model_type: 4 }] };
+          if (status === 0) {
+            baselineReads++;
+            if (baselineReads === 2) baselinesReady.resolve();
+            await baselinesReady.promise;
+          }
+          return Response.json(snapshot);
+        }
+        uploadCount++;
+        assert.equal(body.audio.format, "wav");
+        const audio = Buffer.from(body.audio.data, "base64");
+        assert.equal(audio.toString("ascii", 0, 4), "RIFF");
+        assert.equal(audio.readUInt16LE(22), 1);
+        assert.equal(audio.readUInt32LE(24), 24000);
+        status = 1;
+        throw new Error("accepted upload, lost reply");
+      };
+
+      // Keep tracked route registration and use the ordinary workspace root of a local development process.
+      process.env.NODE_ENV = "dev";
+      const http = gateway.listen(0, "127.0.0.1");
+      try {
+        await once(http, "listening");
+        const address = http.address();
+        assert(address && typeof address === "object");
+        const origin = "http://127.0.0.1:" + address.port;
+        const call = async (action, data, token = ownerToken) => {
+          const response = await localFetch(origin + "/api/ai/media/voiceClone/" + action, {
+            method: "POST", headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1",
+              Cookie: "toonflowWebSession=" + token }, body: JSON.stringify(data),
+          });
+          return { code: response.status, body: await response.json() };
+        };
+        const scope = { directory, sourceSha256: digest(await readFile(source)) };
+        const start = { ...scope, sourcePath, consent: "reference-voice-volcengine-v1" };
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "available");
+        assert.equal((await call("startEnrollment", { ...start, sourceSha256: "b".repeat(64) })).code, 409);
+        assert.equal((await call("startEnrollment", { ...start, consent: "declined" })).code, 400);
+        assert.equal(uploadCount, 0);
+
+        const attempts = await Promise.all([call("startEnrollment", start), call("startEnrollment", start)]);
+        assert(attempts.every(result => result.code === 200 && result.body.data.state === "submitting"), JSON.stringify(attempts));
+        assert.equal(attempts[0].body.data.id, attempts[1].body.data.id);
+        assert.equal(baselineReads, 2);
+        assert.equal(uploadCount, 1);
+        status = 2;
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "submitting");
+        createdAt = Date.now();
+        const { body: { data: ready } } = await call("enrollmentStatus", scope);
+        assert.equal(ready.state, "ready");
+        assert.deepEqual(Object.keys(ready).sort(), ["id", "state"]);
+        const profiles = await call("list", { directory });
+        assert.equal(profiles.body.data[0].id, ready.id);
+
+        const revoke = { ...scope, id: ready.id };
+        assert.equal((await call("enrollmentStatus", scope, otherToken)).code, 403);
+        assert.equal((await call("revokeEnrollment", revoke, otherToken)).code, 403);
+        assert.equal((await call("revokeEnrollment", revoke)).body.data.state, "revoked");
+        assert.deepEqual((await call("list", { directory })).body.data, []);
+        assert.equal((await call("startEnrollment", start)).body.data.state, "revoked");
+        assert.equal(uploadCount, 1);
+        console.log("Reference voice enrollment verified");
+      } finally {
+        http.close();
+      }
+      process.exit(0);
+    `], { cwd: server, env: { ...process.env, NODE_ENV: "production", TOONFLOW_DATA_DIR: root, TOONFLOW_PROJECT_QUOTA_ROOT: "" },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 });
+    expect(output).toContain("Reference voice enrollment verified");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("OpenAI image editing forwards sixteen references and rejects seventeen", () => {
   const workspace = fileURLToPath(new URL("../../../../../", import.meta.url));
   const output = execFileSync(process.execPath, ["-e", `
