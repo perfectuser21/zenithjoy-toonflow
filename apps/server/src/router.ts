@@ -251,6 +251,10 @@ import route248 from "./routes/workspaces/list";
 import route249 from "./routes/workspaces/promoteMashupAsset";
 import route250 from "./routes/workspaces/selectDirectory";
 
+import route251 from "./routes/ai/media/voiceClone/enrollmentStatus";
+import route252 from "./routes/ai/media/voiceClone/revokeEnrollment";
+import route253 from "./routes/ai/media/voiceClone/startEnrollment";
+
 export default (app: Express) => {
   app.use("/api/agent", route1);
   app.use("/api/agent/answer", route2);
@@ -304,6 +308,9 @@ export default (app: Express) => {
   app.use("/api/ai/media/tasks/status", route50);
   app.use("/api/ai/media/voiceClone/list", route51);
   app.use("/api/ai/media/voiceClone/synthesize", route52);
+  app.use("/api/ai/media/voiceClone/enrollmentStatus", route251);
+  app.use("/api/ai/media/voiceClone/revokeEnrollment", route252);
+  app.use("/api/ai/media/voiceClone/startEnrollment", route253);
   app.use("/api/ai/models", route53);
   app.use("/api/assets/list", route54);
   app.use("/api/assets/mkdir", route55);

@@ -49,7 +49,7 @@
             </div>
           </li>
         </ol>
-        <scriptVoicePanel v-model:preview="voicePreview" :document="document" :disabled="busy" />
+        <scriptVoicePanel v-model:preview="voicePreview" :document="document" :disabled="busy" :reference-validated="!sourceMismatch" />
         <section class="renderSection" aria-label="文案混剪">
           <button v-if="selectNodeAsset" type="button" :disabled="busy" @click="pickMaterial">从素材库选视频</button>
           <small v-if="!connectedMaterials.length">连接视频素材，给每段文案选一条画面。</small>

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, sql } from "drizzle-orm";
-import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneProfile, sqliteWallet, sqliteWebSession } from "./schema";
+import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneEnrollment, sqliteVoiceCloneProfile, enrollmentProfile, sqliteWallet, sqliteWebSession } from "./schema";
 import type { AdminDatabase } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import { maxWalletMicros, validateWalletAmount, walletBalanceOverflow, walletSettlementExceeded, walletStateConflict } from "./billing";
@@ -25,6 +25,16 @@ export function connectSqlite(file: string): AdminDatabase {
   }
   function backgroundLease(input: { jobId: string; ownerId: string; workspaceHash: string; leaseOwner: string; generation: number }) {
     return and(backgroundIdentity(input), eq(sqliteBackgroundJob.leaseOwner, input.leaseOwner), eq(sqliteBackgroundJob.leaseGeneration, input.generation), sql`${sqliteBackgroundJob.leaseUntil} > ${backgroundNow}`);
+  }
+  async function initializeVoiceCloneEnrollments() {
+    db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneEnrollment" (
+      "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
+      "sourceSha256" TEXT NOT NULL, "slotKey" TEXT NOT NULL UNIQUE, "reference" TEXT NOT NULL,
+      "state" TEXT NOT NULL, "revision" INTEGER NOT NULL,
+      "submittedAt" INTEGER, "remainingBefore" INTEGER, "vendorCreatedAt" INTEGER
+    )`);
+    db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS "multiTenantVoiceCloneEnrollmentSource"
+      ON "multiTenantVoiceCloneEnrollment" ("ownerId", "workspaceHash", "sourceSha256")`);
   }
   return {
     async initializeMashupMaterials() {
@@ -83,6 +93,41 @@ export function connectSqlite(file: string): AdminDatabase {
       )`);
       db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
         ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
+    },
+    initializeVoiceCloneEnrollments,
+    async getVoiceCloneEnrollment(scope) {
+      const scopeFilter = and(eq(sqliteVoiceCloneEnrollment.ownerId, scope.ownerId),
+        eq(sqliteVoiceCloneEnrollment.workspaceHash, scope.workspaceHash), eq(sqliteVoiceCloneEnrollment.sourceSha256, scope.sourceSha256));
+      return db.select().from(sqliteVoiceCloneEnrollment).where(scopeFilter).get();
+    },
+    async getVoiceCloneEnrollmentById(id) {
+      try { return db.select().from(sqliteVoiceCloneEnrollment).where(eq(sqliteVoiceCloneEnrollment.id, id)).get(); }
+      catch (error) {
+        const failure = error as { message?: string; cause?: { message?: string } };
+        if ((failure.cause?.message ?? failure.message)?.includes("no such table: multiTenantVoiceCloneEnrollment")) return;
+        throw error;
+      }
+    },
+    async createVoiceCloneEnrollment(record) {
+      return !!db.insert(sqliteVoiceCloneEnrollment).values({ ...record, state: "reserved", revision: 1 })
+        .onConflictDoNothing().returning({ id: sqliteVoiceCloneEnrollment.id }).get();
+    },
+    async transitionVoiceCloneEnrollment(record, transition) {
+      const checkpoint = transition.to === "submitting"
+        ? { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore }
+        : transition.to === "ready" ? { vendorCreatedAt: transition.vendorCreatedAt } : {};
+      return db.transaction(tx => {
+        const advanced = tx.update(sqliteVoiceCloneEnrollment).set({ state: transition.to, revision: record.revision + 1, ...checkpoint })
+          .where(and(eq(sqliteVoiceCloneEnrollment.id, record.id), eq(sqliteVoiceCloneEnrollment.revision, record.revision),
+            eq(sqliteVoiceCloneEnrollment.state, transition.from))).returning({ id: sqliteVoiceCloneEnrollment.id }).get();
+        if (!advanced) return false;
+        if (transition.to === "ready") tx.insert(sqliteVoiceCloneProfile).values(enrollmentProfile(record, transition.at)).run();
+        if (transition.to === "revoked" && transition.from === "ready") {
+          tx.update(sqliteVoiceCloneProfile).set({ revokedAt: transition.at, revision: sql`${sqliteVoiceCloneProfile.revision} + 1` })
+            .where(eq(sqliteVoiceCloneProfile.id, record.id)).run();
+        }
+        return true;
+      }, { behavior: "immediate" });
     },
     async getVoiceCloneProfile(id) {
       try { return db.select().from(sqliteVoiceCloneProfile).where(eq(sqliteVoiceCloneProfile.id, id)).get(); }
@@ -486,6 +531,7 @@ export function connectSqlite(file: string): AdminDatabase {
       )`);
       db.run(sql`CREATE INDEX IF NOT EXISTS "multiTenantVoiceCloneOwnerWorkspace"
         ON "multiTenantVoiceCloneProfile" ("ownerId", "workspaceHash")`);
+      await initializeVoiceCloneEnrollments();
       initialized = true;
     },
     async getAdmin() {

@@ -2,7 +2,7 @@ import mysql from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, sql } from "drizzle-orm";
 import { mysqlSchema, varchar } from "drizzle-orm/mysql-core";
-import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneProfile, mysqlWallet, mysqlWebSession } from "./schema";
+import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneEnrollment, mysqlVoiceCloneProfile, enrollmentProfile, mysqlWallet, mysqlWebSession } from "./schema";
 import type { AdminDatabase, WalletRecord } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import type { DataSource } from "./index";
@@ -65,6 +65,15 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
   }
   function backgroundLease(input: { jobId: string; ownerId: string; workspaceHash: string; leaseOwner: string; generation: number }) {
     return and(backgroundIdentity(input), eq(mysqlBackgroundJob.leaseOwner, input.leaseOwner), eq(mysqlBackgroundJob.leaseGeneration, input.generation), sql`${mysqlBackgroundJob.leaseUntil} > ${backgroundNow}`);
+  }
+  async function initializeVoiceCloneEnrollments() {
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantVoiceCloneEnrollment (
+      id VARCHAR(36) PRIMARY KEY, ownerId VARCHAR(64) NOT NULL, workspaceHash VARCHAR(64) NOT NULL,
+      sourceSha256 VARCHAR(64) NOT NULL, slotKey VARCHAR(64) NOT NULL UNIQUE,
+      \`reference\` JSON NOT NULL, state ENUM('reserved','submitting','ready','failed','revoked') NOT NULL, revision INT NOT NULL,
+      submittedAt BIGINT, remainingBefore INT, vendorCreatedAt BIGINT,
+      UNIQUE INDEX multiTenantVoiceCloneEnrollmentSource (ownerId, workspaceHash, sourceSha256)
+    ) ENGINE=InnoDB`);
   }
   return {
     async initializeMashupMaterials() {
@@ -133,6 +142,42 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
         readyAt BIGINT, revokedAt BIGINT, revision INT NOT NULL,
         INDEX multiTenantVoiceCloneOwnerWorkspace (ownerId, workspaceHash)
       ) ENGINE=InnoDB`);
+    },
+    initializeVoiceCloneEnrollments,
+    async getVoiceCloneEnrollment(scope) {
+      const scopeFilter = and(eq(mysqlVoiceCloneEnrollment.ownerId, scope.ownerId),
+        eq(mysqlVoiceCloneEnrollment.workspaceHash, scope.workspaceHash), eq(mysqlVoiceCloneEnrollment.sourceSha256, scope.sourceSha256));
+      return (await db.select().from(mysqlVoiceCloneEnrollment).where(scopeFilter).limit(1))[0];
+    },
+    async getVoiceCloneEnrollmentById(id) {
+      try { return (await db.select().from(mysqlVoiceCloneEnrollment).where(eq(mysqlVoiceCloneEnrollment.id, id)).limit(1))[0]; }
+      catch (error) { if (errorCode(error) !== "ER_NO_SUCH_TABLE") throw error; }
+    },
+    async createVoiceCloneEnrollment(record) {
+      try {
+        await db.insert(mysqlVoiceCloneEnrollment).values({ ...record, state: "reserved", revision: 1 });
+        return true;
+      } catch (error) {
+        if (errorCode(error) === "ER_DUP_ENTRY") return false;
+        throw error;
+      }
+    },
+    async transitionVoiceCloneEnrollment(record, transition) {
+      const checkpoint = transition.to === "submitting"
+        ? { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore }
+        : transition.to === "ready" ? { vendorCreatedAt: transition.vendorCreatedAt } : {};
+      return db.transaction(async tx => {
+        const [result] = await tx.update(mysqlVoiceCloneEnrollment).set({ state: transition.to, revision: record.revision + 1, ...checkpoint })
+          .where(and(eq(mysqlVoiceCloneEnrollment.id, record.id), eq(mysqlVoiceCloneEnrollment.revision, record.revision),
+            eq(mysqlVoiceCloneEnrollment.state, transition.from)));
+        if (result.affectedRows !== 1) return false;
+        if (transition.to === "ready") await tx.insert(mysqlVoiceCloneProfile).values(enrollmentProfile(record, transition.at));
+        if (transition.to === "revoked" && transition.from === "ready") {
+          await tx.update(mysqlVoiceCloneProfile).set({ revokedAt: transition.at, revision: sql`${mysqlVoiceCloneProfile.revision} + 1` })
+            .where(eq(mysqlVoiceCloneProfile.id, record.id));
+        }
+        return true;
+      });
     },
     async getVoiceCloneProfile(id) {
       try { return (await db.select().from(mysqlVoiceCloneProfile).where(eq(mysqlVoiceCloneProfile.id, id)).limit(1))[0]; }
@@ -588,6 +633,7 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
         authorizedAt BIGINT NOT NULL, readyAt BIGINT, revokedAt BIGINT, revision INT NOT NULL,
         INDEX multiTenantVoiceCloneOwnerWorkspace (ownerId, workspaceHash)
       ) ENGINE=InnoDB`);
+      await initializeVoiceCloneEnrollments();
       initialized = true;
     },
     async getAdmin() {
