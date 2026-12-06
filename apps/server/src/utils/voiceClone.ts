@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { Request } from "express";
-import { openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
+import { normalizeVoiceCloneSpeaker, openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { authorize } from "@/utils/multiTenant";
@@ -12,6 +12,25 @@ import { resolveUserWorkspace, resolveWorkspace } from "@/utils/workspace";
 const profileIdSchema = z.uuid();
 const timestampSchema = z.number().int().nonnegative().safe();
 const nullableTimestampSchema = timestampSchema.nullable();
+
+const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const bindingSchema = z.strictObject({
+  ownerId: z.uuid(),
+  workspaceHash: digestSchema,
+  accountId: z.string().trim().min(1).max(128),
+  apiKeyHash: digestSchema,
+  speakerId: z.string().regex(/^S_[A-Za-z0-9_-]{1,120}$/),
+  modelRouteId: z.string().trim().min(1).max(128),
+});
+export function configuredEnrollmentSlots() {
+  const value = process.env.TOONFLOW_REFERENCE_VOICE_SLOTS;
+  if (!value) return [];
+  try {
+    return z.array(bindingSchema).max(100).parse(JSON.parse(value));
+  } catch {
+    throw Object.assign(new Error("参考音色配额配置无效，请联系工作区管理员"), { status: 503 });
+  }
+}
 
 export const voiceCloneWriteSchema = z.strictObject({
   id: profileIdSchema,
@@ -45,7 +64,7 @@ function accessDatabase() {
   return database;
 }
 
-function workspaceHash(directory: string) {
+export function voiceCloneWorkspaceHash(directory: string) {
   return createHash("sha256").update(directory).digest("hex");
 }
 
@@ -53,7 +72,7 @@ function usable(profile: VoiceCloneProfileRecord) {
   return profile.authorizedAt > 0 && profile.readyAt !== null && profile.revokedAt === null;
 }
 
-async function requireDatabase() {
+export async function requireVoiceCloneDatabase() {
   const value = await accessDatabase();
   if (!value) throw Object.assign(new Error("多租户数据库尚未初始化"), { status: 503 });
   return value;
@@ -62,12 +81,15 @@ async function requireDatabase() {
 export async function writeProfile(req: Request, input: z.infer<typeof voiceCloneWriteSchema>) {
   await authorize(req);
   const directory = await resolveUserWorkspace(input.ownerId, input.directory);
-  const db = await requireDatabase();
+  const db = await requireVoiceCloneDatabase();
+  if (configuredEnrollmentSlots().some(slot => normalizeVoiceCloneSpeaker(slot.speakerId) === normalizeVoiceCloneSpeaker(input.speakerId))) {
+    throw Object.assign(new Error("参考视频音色需通过登记或撤销操作更新"), { status: 409 });
+  }
   if (!await db.getUserById(input.ownerId)) throw Object.assign(new Error("创作账号不存在"), { status: 404 });
   const written = await db.writeVoiceCloneProfile({
     id: input.id,
     ownerId: input.ownerId,
-    workspaceHash: workspaceHash(directory),
+    workspaceHash: voiceCloneWorkspaceHash(directory),
     name: input.name,
     provider: input.provider,
     speakerId: input.speakerId,
@@ -86,24 +108,28 @@ export async function listProfiles(req: Request, directoryInput: string) {
   const actor = requestIdentity(req);
   if (!actor) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
   const directory = await resolveWorkspace(req, directoryInput);
-  const db = await requireDatabase();
-  return (await db.listVoiceCloneProfiles(actor.id, workspaceHash(directory))).filter(usable).map(profile => ({
-    id: profile.id,
-    name: profile.name,
-    provider: profile.provider,
-    revision: profile.revision,
+  const db = await requireVoiceCloneDatabase();
+  const profiles = (await db.listVoiceCloneProfiles(actor.id, voiceCloneWorkspaceHash(directory))).filter(usable);
+  const choices = await Promise.all(profiles.map(async profile => {
+    if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) return;
+    return { id: profile.id, name: profile.name, provider: profile.provider, revision: profile.revision };
   }));
+  return choices.filter(choice => choice !== undefined);
 }
 
 export async function requireAuthorizedProfile(ownerId: string, id: string, directory: string) {
-  const profile = await (await requireDatabase()).getVoiceCloneProfile(id);
+  const db = await requireVoiceCloneDatabase();
+  const profile = await db.getVoiceCloneProfile(id);
   if (!profile) throw Object.assign(new Error("克隆音色档案不存在"), { status: 404 });
-  if (profile.ownerId !== ownerId || profile.workspaceHash !== workspaceHash(directory)) {
+  if (profile.ownerId !== ownerId || profile.workspaceHash !== voiceCloneWorkspaceHash(directory)) {
     throw Object.assign(new Error("无权使用此克隆音色档案"), { status: 403 });
   }
   if (profile.revokedAt !== null) throw Object.assign(new Error("克隆音色授权已注销"), { status: 410 });
   if (profile.authorizedAt <= 0) throw Object.assign(new Error("克隆音色尚未确认授权"), { status: 403 });
   if (profile.readyAt === null) throw Object.assign(new Error("克隆音色供应商尚未就绪"), { status: 409 });
+  if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) {
+    throw Object.assign(new Error("此供应商音色保留给原登记档案"), { status: 403 });
+  }
   return profile;
 }
 

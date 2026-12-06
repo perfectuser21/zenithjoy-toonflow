@@ -27,7 +27,8 @@ const sharedAssetRoutes = new Set([
   "PUT /api/assets/save", "POST /api/assets/mkdir", `POST ${mashupPromotionPath}`,
 ]);
 const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel",
-  "/api/ai/media/voiceclone/list", "/api/ai/media/voiceclone/synthesize"]);
+  "/api/ai/media/voiceclone/list", "/api/ai/media/voiceclone/synthesize",
+  "/api/ai/media/voiceclone/startenrollment", "/api/ai/media/voiceclone/enrollmentstatus", "/api/ai/media/voiceclone/revokeenrollment"]);
 const mashupMaterialRoutes = new Set(["PUT /api/mashup/materials/save", "POST /api/mashup/runs/create", "GET /api/mashup/runs/candidates", "POST /api/mashup/runs/render"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
 const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/ai/media/background/frame", "/api/ai/media/background/plan", "/api/ai/media/background/prepare",

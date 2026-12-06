@@ -1,5 +1,5 @@
-import { bigint, boolean, index as mysqlIndex, int, json, mysqlEnum, mysqlTable, primaryKey as mysqlPrimaryKey, varchar } from "drizzle-orm/mysql-core";
-import { index as sqliteIndex, integer, primaryKey as sqlitePrimaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { bigint, boolean, index as mysqlIndex, uniqueIndex as mysqlUniqueIndex, int, json, mysqlEnum, mysqlTable, primaryKey as mysqlPrimaryKey, varchar } from "drizzle-orm/mysql-core";
+import { index as sqliteIndex, uniqueIndex as sqliteUniqueIndex, integer, primaryKey as sqlitePrimaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const sqliteAdmin = sqliteTable("multiTenantAdmin", {
   id: integer("id").primaryKey(),
@@ -209,6 +209,59 @@ export const mysqlVoiceCloneProfile = mysqlTable("multiTenantVoiceCloneProfile",
   revision: int("revision").notNull(),
 }, table => [mysqlIndex("multiTenantVoiceCloneOwnerWorkspace").on(table.ownerId, table.workspaceHash)]);
 
+const enrollmentStates = ["reserved", "submitting", "ready", "failed", "revoked"] as const;
+type EnrollmentState = typeof enrollmentStates[number];
+type EnrollmentReference = Pick<VoiceCloneProfileWrite, "name" | "speakerId" | "modelRouteId" | "authorizationSource" | "sampleReference" | "authorizedAt"> & {
+  apiKeyHash: string;
+};
+
+export const sqliteVoiceCloneEnrollment = sqliteTable("multiTenantVoiceCloneEnrollment", {
+  id: text("id").primaryKey(),
+  ownerId: text("ownerId").notNull(),
+  workspaceHash: text("workspaceHash").notNull(),
+  sourceSha256: text("sourceSha256").notNull(),
+  slotKey: text("slotKey").notNull().unique(),
+  reference: text("reference", { mode: "json" }).$type<EnrollmentReference>().notNull(),
+  state: text("state", { enum: enrollmentStates }).notNull(),
+  submittedAt: integer("submittedAt"),
+  remainingBefore: integer("remainingBefore"),
+  vendorCreatedAt: integer("vendorCreatedAt"),
+  revision: integer("revision").notNull(),
+}, table => [sqliteUniqueIndex("multiTenantVoiceCloneEnrollmentSource").on(table.ownerId, table.workspaceHash, table.sourceSha256)]);
+
+export const mysqlVoiceCloneEnrollment = mysqlTable("multiTenantVoiceCloneEnrollment", {
+  id: varchar("id", { length: 36 }).primaryKey(),
+  ownerId: varchar("ownerId", { length: 64 }).notNull(),
+  workspaceHash: varchar("workspaceHash", { length: 64 }).notNull(),
+  sourceSha256: varchar("sourceSha256", { length: 64 }).notNull(),
+  slotKey: varchar("slotKey", { length: 64 }).notNull().unique(),
+  reference: json("reference").$type<EnrollmentReference>().notNull(),
+  state: mysqlEnum("state", enrollmentStates).notNull(),
+  submittedAt: bigint("submittedAt", { mode: "number" }),
+  remainingBefore: int("remainingBefore"),
+  vendorCreatedAt: bigint("vendorCreatedAt", { mode: "number" }),
+  revision: int("revision").notNull(),
+}, table => [mysqlUniqueIndex("multiTenantVoiceCloneEnrollmentSource").on(table.ownerId, table.workspaceHash, table.sourceSha256)]);
+
+export type VoiceCloneEnrollment = typeof sqliteVoiceCloneEnrollment.$inferSelect;
+export type VoiceCloneEnrollmentScope = Pick<VoiceCloneEnrollment, "ownerId" | "workspaceHash" | "sourceSha256">;
+export type VoiceCloneEnrollmentTransition =
+  | { from: "reserved"; to: "submitting"; submittedAt: number; remainingBefore: number }
+  | { from: "submitting"; to: "ready"; at: number; vendorCreatedAt: number }
+  | { from: "submitting"; to: "failed" }
+  | { from: Exclude<EnrollmentState, "revoked">; to: "revoked"; at: number };
+
+export function normalizeVoiceCloneSpeaker(speakerId: string) {
+  return speakerId.trim().toLowerCase();
+}
+
+export function enrollmentProfile(record: VoiceCloneEnrollment, readyAt: number): VoiceCloneProfileRecord {
+  const { name, speakerId, modelRouteId, authorizationSource, sampleReference, authorizedAt } = record.reference;
+  return { id: record.id, ownerId: record.ownerId, workspaceHash: record.workspaceHash,
+    name, speakerId, modelRouteId, authorizationSource, sampleReference, authorizedAt,
+    provider: "volcengine", readyAt, revokedAt: null, revision: 1 };
+}
+
 export type AdminRecord = typeof sqliteAdmin.$inferSelect;
 export type AdminUpdate = Partial<Omit<AdminRecord, "id" | "userName" | "passwordHash">>;
 export type UserRecord = typeof sqliteUser.$inferSelect;
@@ -262,6 +315,13 @@ export type AdminDatabase = {
   updateBackgroundJob(input: import("./backgroundJobs").BackgroundJobUpdate): Promise<boolean>;
   releaseBackgroundJobLease(input: import("./backgroundJobs").BackgroundJobRelease): Promise<boolean>;
   initializeVoiceCloneProfiles(): Promise<void>;
+  initializeVoiceCloneEnrollments(): Promise<void>;
+  getVoiceCloneEnrollment(scope: VoiceCloneEnrollmentScope): Promise<VoiceCloneEnrollment | undefined>;
+  getVoiceCloneEnrollmentById(id: string): Promise<VoiceCloneEnrollment | undefined>;
+  hasVoiceCloneEnrollmentForSpeaker(speakerId: string, excludingProfileId?: string): Promise<boolean>;
+  hasVoiceCloneProfileSpeaker(speakerId: string): Promise<boolean>;
+  createVoiceCloneEnrollment(record: Pick<VoiceCloneEnrollment, "id" | "ownerId" | "workspaceHash" | "sourceSha256" | "slotKey" | "reference">): Promise<boolean>;
+  transitionVoiceCloneEnrollment(record: VoiceCloneEnrollment, transition: VoiceCloneEnrollmentTransition): Promise<boolean>;
   getVoiceCloneProfile(id: string): Promise<VoiceCloneProfileRecord | undefined>;
   listVoiceCloneProfiles(ownerId: string, workspaceHash: string): Promise<VoiceCloneProfileRecord[]>;
   writeVoiceCloneProfile(profile: VoiceCloneProfileWrite, expectedRevision: number): Promise<boolean>;

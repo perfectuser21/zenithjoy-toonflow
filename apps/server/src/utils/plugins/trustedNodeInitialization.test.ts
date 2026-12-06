@@ -591,6 +591,228 @@ test("the MiniMax H3 platform reconciles the 768P quote and holds funds when an 
   }
 }, 15000);
 
+test("reference voice enrollment renders the edited script and revokes only in the owner's workspace", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowReferenceVoice"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { createHash, randomUUID } from "node:crypto";
+      import { Database } from "bun:sqlite";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { mkdir, readFile } from "@toonflow/file";
+      import { createMultiTenant } from "@toonflow/multi-tenant-auth";
+      import { openDatabase } from "@toonflow/multi-tenant-db";
+      import express from "express";
+      import { createApp } from "@/app";
+      import conf from "@/utils/conf";
+      import { modelGateway } from "@/utils/multiTenant/gateway";
+
+      const root = process.env.TOONFLOW_DATA_DIR;
+      await mkdir(join(root, "web"));
+      conf.set("settings.multiTenantEnabled", true);
+      conf.set("settings.ffmpeg", { mode: "system" });
+      const auth = createMultiTenant(root);
+      const password = "reference-voice-password";
+      await auth.setup("voice-fixture-admin", password);
+      const owner = await auth.createUser("voice-fixture-owner", password);
+      const other = await auth.createUser("voice-fixture-other", password);
+      const ownerToken = (await auth.loginWeb(owner.userName, password)).token;
+      const otherToken = (await auth.loginWeb(other.userName, password)).token;
+      const directory = join(root, "multiTenant", "workspaces", owner.id, "studio");
+      const otherDirectory = join(root, "multiTenant", "workspaces", other.id, "studio");
+      await Promise.all([directory, otherDirectory].map(path => mkdir(path, { recursive: true })));
+
+      const sourcePath = "reference.mp4";
+      const source = join(directory, sourcePath);
+      const media = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=12",
+        "-f", "lavfi", "-i", "sine=frequency=310:sample_rate=24000", "-t", "6", "-c:v", "libx264", source]);
+      assert.equal(media.exitCode, 0, media.stderr.toString());
+      await mkdir(join(directory, "assets"));
+      const materialPath = "assets/material.mp4";
+      const material = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi",
+        "-i", "color=blue:s=64x64:r=12:d=2", "-c:v", "libx264", join(directory, materialPath)]);
+      assert.equal(material.exitCode, 0, material.stderr.toString());
+      const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+      const key = "reference-voice-fixture";
+      const speaker = "S_referenceFixture";
+      const routeId = randomUUID();
+      const edited = "这是已经修改的文案。";
+      const narration = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=660:sample_rate=24000:duration=1", "-f", "s16le", "-"]);
+      assert.equal(narration.exitCode, 0, narration.stderr.toString());
+      process.env.TOONFLOW_REFERENCE_VOICE_SLOTS = JSON.stringify([{ ownerId: owner.id, workspaceHash: digest(directory),
+        accountId: "fixture", apiKeyHash: digest(key), speakerId: speaker, modelRouteId: routeId }]);
+      const profileDb = await openDatabase(root);
+      const alias = { id: randomUUID(), ownerId: other.id, workspaceHash: digest(otherDirectory), name: "Legacy voice",
+        provider: "volcengine", speakerId: speaker.toLowerCase(), modelRouteId: "previous-route", authorizationSource: "legacy",
+        sampleReference: "old.wav", authorizedAt: Date.now(), readyAt: Date.now(), revokedAt: null };
+      assert.equal(await profileDb.writeVoiceCloneProfile(alias, 0), true);
+      function modifyLegacyAlias(statement, values) {
+        const sqlite = new Database(join(root, "multiTenant", "multiTenant.sqlite"));
+        try { sqlite.query(statement).run(...values); }
+        finally { sqlite.close(); }
+      }
+      const providers = await modelGateway.getProviders();
+      const providerSource = await readFile("../../packages/providers/src/media/volcengine.ts", "utf8");
+      await modelGateway.saveProviders([{ kind: "media", id: "volcengine", label: "Volcengine",
+        config: { apiKey: key }, source: providerSource }], providers.revision);
+      const routing = await modelGateway.read();
+      await modelGateway.save([{ id: routeId, publicId: "reference-fixture-route", label: "Reference fixture", type: "audio",
+        enabled: true, target: "backend", providerId: "volcengine", upstreamModelId: "seed-tts-2.0-standard",
+        allowedUserIds: [owner.id], costPrice: null, salePrice: { currency: "CNY", mode: "perRequest", amount: "0.01" } }], routing.revision);
+      await modelGateway.credit({ userId: owner.id, currency: "CNY", amount: "1", requestId: randomUUID() });
+
+      let baselineReads = 0;
+      const baselinesReady = Promise.withResolvers();
+      let uploadCount = 0;
+      let synthesisCount = 0;
+      let status = 0;
+      let createdAt = 0;
+      let modelType = 1;
+      const localFetch = globalThis.fetch;
+      const gateway = express();
+      gateway.use((_req, res, next) => { res.locals.multiTenantWeb = true; next(); });
+      gateway.use(await createApp({ webRoot: join(root, "web"), dataDirectory: root }));
+      globalThis.fetch = async (url, options) => {
+        const vendor = "https://openspeech.bytedance.com/api/v3/tts/";
+        const endpoint = String(url);
+        assert([vendor + "get_voice", vendor + "voice_clone", vendor + "unidirectional"].includes(endpoint), endpoint);
+        const body = JSON.parse(options.body);
+        assert.equal(new Headers(options.headers).get("X-Api-Key"), key);
+        if (endpoint === vendor + "unidirectional") {
+          synthesisCount++;
+          assert.equal(new Headers(options.headers).get("X-Api-Resource-Id"), "seed-icl-2.0");
+          assert.equal(body.req_params.speaker, speaker);
+          assert.equal(body.req_params.text, edited);
+          return new Response(JSON.stringify({ code: 0, data: narration.stdout.toString("base64") }) + "\\n" +
+            JSON.stringify({ code: 20000000 }));
+        }
+        assert.equal(body.speaker_id, speaker);
+        if (endpoint === vendor + "get_voice") {
+          const snapshot = { speaker_id: speaker, status, available_training_times: status === 0 ? 2 : 1,
+            create_time: createdAt, speaker_status: [{ model_type: modelType }] };
+          if (status === 0) {
+            baselineReads++;
+            if (baselineReads === 2) baselinesReady.resolve();
+            await baselinesReady.promise;
+          }
+          return Response.json(snapshot);
+        }
+        uploadCount++;
+        assert.equal(body.audio.format, "wav");
+        const audio = Buffer.from(body.audio.data, "base64");
+        assert.equal(audio.toString("ascii", 0, 4), "RIFF");
+        assert.equal(audio.readUInt16LE(22), 1);
+        assert.equal(audio.readUInt32LE(24), 24000);
+        status = 1;
+        throw new Error("accepted upload, lost reply");
+      };
+
+      // Keep tracked route registration and use the ordinary workspace root of a local development process.
+      process.env.NODE_ENV = "dev";
+      const http = gateway.listen(0, "127.0.0.1");
+      try {
+        await once(http, "listening");
+        const address = http.address();
+        assert(address && typeof address === "object");
+        const origin = "http://127.0.0.1:" + address.port;
+        const post = async (route, data, token = ownerToken) => {
+          const response = await localFetch(origin + route, {
+            method: "POST", headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1",
+              Cookie: "toonflowWebSession=" + token }, body: JSON.stringify(data),
+          });
+          return { code: response.status, body: await response.json() };
+        };
+        const call = (action, data, token) => post("/api/ai/media/voiceClone/" + action, data, token);
+        const scope = { directory, sourceSha256: digest(await readFile(source)) };
+        const start = { ...scope, sourcePath, consent: "reference-voice-volcengine-v1" };
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "unavailable");
+        assert.equal((await call("startEnrollment", start)).code, 409);
+        assert.equal(baselineReads, 0);
+        assert.equal(uploadCount, 0);
+        modifyLegacyAlias("DELETE FROM multiTenantVoiceCloneProfile WHERE id = ?", [alias.id]);
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "available");
+        assert.equal((await call("startEnrollment", { ...start, sourceSha256: "b".repeat(64) })).code, 409);
+        assert.equal((await call("startEnrollment", { ...start, consent: "declined" })).code, 400);
+        assert.equal(uploadCount, 0);
+
+        const attempts = await Promise.all([call("startEnrollment", start), call("startEnrollment", start)]);
+        assert(attempts.every(result => result.code === 200 && result.body.data.state === "submitting"), JSON.stringify(attempts));
+        assert.equal(attempts[0].body.data.id, attempts[1].body.data.id);
+        assert.equal(baselineReads, 2);
+        assert.equal(uploadCount, 1);
+        status = 2;
+        modelType = 5;
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "submitting");
+        createdAt = Date.now();
+        modelType = 1;
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "submitting");
+        modelType = 5;
+        const { body: { data: ready } } = await call("enrollmentStatus", scope);
+        assert.equal(ready.state, "ready");
+        assert.deepEqual(Object.keys(ready).sort(), ["id", "state"]);
+        const profiles = await call("list", { directory });
+        assert.equal(profiles.body.data[0].id, ready.id);
+
+        const synthesis = { directory, profileId: ready.id, taskId: randomUUID(), segments: [edited], resultFormat: "asset" };
+        const audio = await call("synthesize", synthesis);
+        assert.equal(audio.code, 200, JSON.stringify(audio.body));
+        assert.equal(audio.body.data.mimeType, "audio/wav");
+        assert.equal(audio.body.data.duration, 1);
+        assert.equal(synthesisCount, 1);
+        const rendered = await post("/api/mashup/runs/render", { directory, segments: [
+          { videoPath: materialPath, audioPath: audio.body.data.path, text: edited },
+        ] });
+        assert.equal(rendered.code, 200, JSON.stringify(rendered.body));
+        assert.ok(Math.abs(rendered.body.data.duration - 1) < 0.04);
+        const captions = await readFile(join(directory, rendered.body.data.captionsPath), "utf8");
+        assert.ok(captions.includes("00:00:00.000 --> 00:00:01.000\\n" + edited), captions);
+        const output = Bun.spawnSync(["ffmpeg", "-v", "error", "-i", join(directory, rendered.body.data.path),
+          "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]);
+        assert.equal(output.exitCode, 0, output.stderr.toString());
+        const samples = Bun.spawnSync(["ffmpeg", "-v", "error", "-ss", "0.2", "-i", join(directory, rendered.body.data.path),
+          "-t", "0.2", "-map", "0:a:0", "-ac", "1", "-ar", "24000", "-f", "s16le", "-"]);
+        assert.equal(samples.exitCode, 0, samples.stderr.toString());
+        let crossings = 0;
+        for (let byte = 2; byte < samples.stdout.length; byte += 2) {
+          if (samples.stdout.readInt16LE(byte - 2) <= 0 && samples.stdout.readInt16LE(byte) > 0) crossings++;
+        }
+        assert.ok(Math.abs(crossings - 132) < 5, "成片包含新配音（660 Hz），实际过零数：" + crossings);
+
+        delete process.env.TOONFLOW_REFERENCE_VOICE_SLOTS;
+        assert.equal(await profileDb.writeVoiceCloneProfile(alias, 0), false);
+        modifyLegacyAlias(\`INSERT INTO multiTenantVoiceCloneProfile
+          (id, ownerId, workspaceHash, name, provider, speakerId, modelRouteId, authorizationSource, sampleReference, authorizedAt, readyAt, revokedAt, revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)\`, Object.values(alias));
+        const aliasedSynthesis = { directory: otherDirectory, profileId: alias.id, taskId: randomUUID(), segments: ["修改后的文案"] };
+        assert.deepEqual((await call("list", { directory: otherDirectory }, otherToken)).body.data, []);
+        assert.equal((await call("synthesize", aliasedSynthesis, otherToken)).code, 403);
+        const revoke = { ...scope, id: ready.id };
+        assert.equal((await call("enrollmentStatus", scope, otherToken)).code, 403);
+        assert.equal((await call("revokeEnrollment", revoke, otherToken)).code, 403);
+        assert.equal((await call("revokeEnrollment", revoke)).body.data.state, "revoked");
+        assert.deepEqual((await call("list", { directory })).body.data, []);
+        assert.equal((await call("startEnrollment", start)).body.data.state, "revoked");
+        assert.equal((await call("synthesize", { ...synthesis, taskId: randomUUID() })).code, 410);
+        assert.equal((await call("synthesize", aliasedSynthesis, otherToken)).code, 403);
+        assert.equal(uploadCount, 1);
+        assert.equal(synthesisCount, 1);
+        console.log("Reference voice enrollment verified");
+      } finally {
+        http.close();
+        await profileDb.close();
+      }
+      process.exit(0);
+    `], { cwd: server, env: { ...process.env, NODE_ENV: "production", TOONFLOW_DATA_DIR: root, TOONFLOW_PROJECT_QUOTA_ROOT: "" },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 });
+    expect(output).toContain("Reference voice enrollment verified");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20000);
+
 test("OpenAI image editing forwards sixteen references and rejects seventeen", () => {
   const workspace = fileURLToPath(new URL("../../../../../", import.meta.url));
   const output = execFileSync(process.execPath, ["-e", `

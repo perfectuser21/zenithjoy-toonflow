@@ -23,6 +23,7 @@ import { assertActiveTrimOwner, listTrimRecoveries, withManagedTrim } from "@/ut
 import { assertReferenceHash, assertSingleManagedReference, assertVideoHashes, assertWanReferenceMeta, guardedTrimUploadFetch, useUploadedTrim } from "@/utils/media/uploadedTrim";
 import { aliyunUploadSourceSha256 } from "@/utils/media/aliyunTrustedVersion";
 import { requireAuthorizedProfile } from "@/utils/voiceClone";
+import { verifyEnrolledVoiceBeforeSynthesis } from "@/utils/voiceCloneEnrollment";
 
 const maxMediaSize = 100 * 1024 * 1024;
 let activeVideoInspections = 0;
@@ -497,6 +498,8 @@ async function executeMedia(
           if (actor?.role !== "user") throw Object.assign(new Error("克隆音色任务归属无效"), { status: 403 });
           const profile = await requireAuthorizedProfile(actor.id, authorizedVoiceClone.profileId, directory);
           if (profile.speakerId !== authorizedVoiceClone.speakerId) throw Object.assign(new Error("克隆音色档案已更新"), { status: 409 });
+          await verifyEnrolledVoiceBeforeSynthesis(profile.id, provider.config.apiKey);
+          await requireAuthorizedProfile(actor.id, profile.id, directory);
         }
         await task?.beforeSubmit?.();
         markSubmitted();

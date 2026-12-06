@@ -39,6 +39,20 @@
 
     <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">没有配置可用的预设音色，请先添加配音模型。</p>
     <p v-if="mode === 'clone' && !loadingProfiles && !profiles.length && !error" role="status">这个工作区暂无可用的授权克隆音色。</p>
+    <div v-if="mode === 'clone' && reference" class="voicePlayback" aria-label="参考视频音色">
+      <p v-if="enrollment" role="status">{{ enrollmentMessages[enrollment.state] }}</p>
+      <label v-if="canStartEnrollment">
+        <input v-model="enrollmentConsent" type="checkbox" :disabled="loadingEnrollment" />
+        我是声音本人或已获得授权，同意将参考视频中最多 25 秒的原声发送给火山引擎用于克隆。
+      </label>
+      <div class="voiceOptions">
+        <button v-if="canStartEnrollment" type="button" :disabled="disabled || loadingEnrollment || !enrollmentConsent" @click="requestEnrollment('startEnrollment')">克隆参考视频原声</button>
+        <button v-if="enrollment?.state === 'submitting' || (!enrollment && !loadingEnrollment)" type="button"
+          :disabled="disabled || loadingEnrollment" @click="requestEnrollment('enrollmentStatus')">刷新参考音色状态</button>
+        <button v-if="enrollment?.id && enrollment.state !== 'revoked'" type="button"
+          :disabled="disabled || generating || loadingEnrollment" @click="requestEnrollment('revokeEnrollment')">撤销 Toonflow 使用授权</button>
+      </div>
+    </div>
     <p v-if="generating" role="status">{{ progress }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
 
@@ -70,7 +84,7 @@ import {
 } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import type { ScriptDocument } from "./scriptDocument";
 
-const props = defineProps<{ document: ScriptDocument; disabled?: boolean }>();
+const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceValidated?: boolean }>();
 const preview = defineModel<ScriptVoicePreview>("preview");
 const id = useNodeId();
 const getPersistence = useNodePersistence();
@@ -83,6 +97,25 @@ const voiceId = ref("");
 const mode = ref<"preset" | "clone">("preset");
 const profileId = ref("");
 const profileSchema = z.object({ id: z.uuid(), name: z.string().min(1), revision: z.number().int().positive() });
+const enrollmentSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.enum(["available", "unavailable"]), id: z.never().optional() }),
+  z.object({ state: z.enum(["reserved", "submitting", "ready", "failed", "revoked"]), id: z.uuid() }),
+]);
+const enrollmentMessages = {
+  available: "可从当前参考视频克隆原声音色。",
+  unavailable: "此工作区暂无可用的参考音色额度，请联系管理员。",
+  reserved: "参考音色额度已保留，可以重新确认后提交。",
+  submitting: "参考音色登记中，可刷新查看供应商进度。",
+  ready: "参考音色已就绪，可使用当前修改后的文案生成试听。",
+  failed: "供应商未能完成音色登记，请联系管理员。",
+  revoked: "Toonflow 已撤销对此参考音色的使用授权。",
+};
+const reference = computed(() => props.document.source.kind === "video" && props.referenceValidated ? props.document.source : undefined);
+const enrollment = shallowRef<z.infer<typeof enrollmentSchema>>();
+const enrollmentRequest = shallowRef<AbortController>();
+const loadingEnrollment = computed(() => !!enrollmentRequest.value);
+const enrollmentConsent = ref(false);
+const canStartEnrollment = computed(() => enrollment.value?.state === "available" || enrollment.value?.state === "reserved");
 const audioAssetSchema = z.object({ path: z.string().min(1), mimeType: z.string().startsWith("audio/"), duration: z.number().finite().positive() });
 const profiles = shallowRef<z.infer<typeof profileSchema>[]>([]);
 const activeProfile = computed(() => profiles.value.find(profile => profile.id === profileId.value));
@@ -140,6 +173,13 @@ watch(mode, kind => {
   if (kind === "clone") void loadProfiles();
   else profileRequest.value?.abort();
 });
+watch([mode, reference], ([kind, current]) => {
+  enrollmentRequest.value?.abort();
+  enrollmentRequest.value = undefined;
+  enrollment.value = undefined;
+  enrollmentConsent.value = false;
+  if (kind === "clone" && current) void requestEnrollment("enrollmentStatus");
+});
 
 async function cloneRequest<T>(path: string, body: unknown, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> {
   const response = await fetch("/api/ai/media/voiceClone/" + path, {
@@ -154,7 +194,31 @@ async function cloneRequest<T>(path: string, body: unknown, schema: z.ZodType<T>
   return envelope.data.data;
 }
 
-async function loadProfiles() {
+async function requestEnrollment(action: "enrollmentStatus" | "startEnrollment" | "revokeEnrollment") {
+  const source = reference.value;
+  const binding = getPersistence?.();
+  if (!source || !binding || loadingEnrollment.value) return;
+  const current = new AbortController();
+  enrollmentRequest.value = current;
+  error.value = "";
+  const scope = { directory: binding.directory, sourceSha256: source.revision };
+  try {
+    const body = action === "startEnrollment"
+      ? { ...scope, sourcePath: source.path, consent: "reference-voice-volcengine-v1" }
+      : action === "revokeEnrollment" ? { ...scope, id: enrollment.value?.id } : scope;
+    const status = await cloneRequest(action, body, enrollmentSchema, current.signal);
+    ensureCurrent(binding, current.signal);
+    if (reference.value !== source) return;
+    enrollment.value = status;
+    if (status.state === "ready" || status.state === "revoked") await loadProfiles(status.state === "ready" ? status.id : undefined);
+  } catch (value) {
+    if (!current.signal.aborted) showError(value);
+  } finally {
+    if (enrollmentRequest.value === current) enrollmentRequest.value = undefined;
+  }
+}
+
+async function loadProfiles(preferredId?: string) {
   const binding = getPersistence?.();
   if (!binding) return showError(new Error("请先打开一个已保存的工作区画布"));
   profileRequest.value?.abort();
@@ -166,7 +230,7 @@ async function loadProfiles() {
     const choices = await cloneRequest("list", { directory: binding.directory }, z.array(profileSchema), current.signal);
     ensureCurrent(binding, current.signal);
     profiles.value = choices;
-    profileId.value = choices[0]?.id ?? "";
+    profileId.value = choices.find(profile => profile.id === preferredId)?.id ?? choices[0]?.id ?? "";
   } catch (value) {
     if (!current.signal.aborted) showError(value);
   } finally {
@@ -248,6 +312,7 @@ async function generatePreview() {
 
 onMounted(loadModels);
 onScopeDispose(() => {
+  enrollmentRequest.value?.abort();
   controller.value?.abort();
   profileRequest.value?.abort();
   preview.value = undefined;
