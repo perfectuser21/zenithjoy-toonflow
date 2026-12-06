@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { Request } from "express";
-import { openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
+import { normalizeVoiceCloneSpeaker, openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { authorize } from "@/utils/multiTenant";
@@ -82,7 +82,7 @@ export async function writeProfile(req: Request, input: z.infer<typeof voiceClon
   await authorize(req);
   const directory = await resolveUserWorkspace(input.ownerId, input.directory);
   const db = await requireVoiceCloneDatabase();
-  if (configuredEnrollmentSlots().some(slot => slot.speakerId === input.speakerId) || await db.getVoiceCloneEnrollmentById(input.id)) {
+  if (configuredEnrollmentSlots().some(slot => normalizeVoiceCloneSpeaker(slot.speakerId) === normalizeVoiceCloneSpeaker(input.speakerId))) {
     throw Object.assign(new Error("参考视频音色需通过登记或撤销操作更新"), { status: 409 });
   }
   if (!await db.getUserById(input.ownerId)) throw Object.assign(new Error("创作账号不存在"), { status: 404 });
@@ -109,16 +109,17 @@ export async function listProfiles(req: Request, directoryInput: string) {
   if (!actor) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
   const directory = await resolveWorkspace(req, directoryInput);
   const db = await requireVoiceCloneDatabase();
-  return (await db.listVoiceCloneProfiles(actor.id, voiceCloneWorkspaceHash(directory))).filter(usable).map(profile => ({
-    id: profile.id,
-    name: profile.name,
-    provider: profile.provider,
-    revision: profile.revision,
+  const profiles = (await db.listVoiceCloneProfiles(actor.id, voiceCloneWorkspaceHash(directory))).filter(usable);
+  const choices = await Promise.all(profiles.map(async profile => {
+    if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) return;
+    return { id: profile.id, name: profile.name, provider: profile.provider, revision: profile.revision };
   }));
+  return choices.filter(choice => choice !== undefined);
 }
 
 export async function requireAuthorizedProfile(ownerId: string, id: string, directory: string) {
-  const profile = await (await requireVoiceCloneDatabase()).getVoiceCloneProfile(id);
+  const db = await requireVoiceCloneDatabase();
+  const profile = await db.getVoiceCloneProfile(id);
   if (!profile) throw Object.assign(new Error("克隆音色档案不存在"), { status: 404 });
   if (profile.ownerId !== ownerId || profile.workspaceHash !== voiceCloneWorkspaceHash(directory)) {
     throw Object.assign(new Error("无权使用此克隆音色档案"), { status: 403 });
@@ -126,6 +127,9 @@ export async function requireAuthorizedProfile(ownerId: string, id: string, dire
   if (profile.revokedAt !== null) throw Object.assign(new Error("克隆音色授权已注销"), { status: 410 });
   if (profile.authorizedAt <= 0) throw Object.assign(new Error("克隆音色尚未确认授权"), { status: 403 });
   if (profile.readyAt === null) throw Object.assign(new Error("克隆音色供应商尚未就绪"), { status: 409 });
+  if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) {
+    throw Object.assign(new Error("此供应商音色保留给原登记档案"), { status: 403 });
+  }
   return profile;
 }
 

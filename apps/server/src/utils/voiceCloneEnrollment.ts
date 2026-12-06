@@ -163,7 +163,11 @@ function publicState(record: VoiceCloneEnrollment | undefined, available = false
 export async function enrollmentStatus(req: Request, input: z.infer<typeof enrollmentStatusSchema>) {
   const { scope, db } = await requireScope(req, input);
   const record = await db.getVoiceCloneEnrollment(scope);
-  if (!record) return publicState(undefined, Boolean(assignedSlot(scope)));
+  if (!record) {
+    const slot = assignedSlot(scope);
+    return publicState(undefined, Boolean(slot && !await db.hasVoiceCloneProfileSpeaker(slot.speakerId)
+      && !await db.hasVoiceCloneEnrollmentForSpeaker(slot.speakerId)));
+  }
   if (record.state !== "submitting") return publicState(record);
   const key = await providerKey(req, record.reference.modelRouteId, record.reference.apiKeyHash);
   let result: Awaited<ReturnType<typeof queryVendor>>;
@@ -195,6 +199,11 @@ export async function startEnrollment(req: Request, input: z.infer<typeof enroll
   if (current && (current.slotKey !== slotKey || current.reference.modelRouteId !== slot.modelRouteId
     || current.reference.apiKeyHash !== slot.apiKeyHash || current.reference.sampleReference !== input.sourcePath)) {
     fail(409, "此参考音色配额的来源或配置已变化，请联系管理员");
+  }
+  await db.initializeVoiceCloneProfiles();
+  // Legacy profiles do not carry a provider account ID. Fence this speaker across all platform routes.
+  if (await db.hasVoiceCloneProfileSpeaker(slot.speakerId)) {
+    fail(409, "此预分配音色已关联其他档案，请联系工作区管理员");
   }
   const key = await providerKey(req, slot.modelRouteId, slot.apiKeyHash);
   const audio = await extractAudio(directory, input.sourcePath, input.sourceSha256);

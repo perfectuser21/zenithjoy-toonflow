@@ -251,6 +251,10 @@ export type VoiceCloneEnrollmentTransition =
   | { from: "submitting"; to: "failed" }
   | { from: Exclude<EnrollmentState, "revoked">; to: "revoked"; at: number };
 
+export function normalizeVoiceCloneSpeaker(speakerId: string) {
+  return speakerId.trim().toLowerCase();
+}
+
 export function enrollmentProfile(record: VoiceCloneEnrollment, readyAt: number): VoiceCloneProfileRecord {
   const { name, speakerId, modelRouteId, authorizationSource, sampleReference, authorizedAt } = record.reference;
   return { id: record.id, ownerId: record.ownerId, workspaceHash: record.workspaceHash,
@@ -314,6 +318,8 @@ export type AdminDatabase = {
   initializeVoiceCloneEnrollments(): Promise<void>;
   getVoiceCloneEnrollment(scope: VoiceCloneEnrollmentScope): Promise<VoiceCloneEnrollment | undefined>;
   getVoiceCloneEnrollmentById(id: string): Promise<VoiceCloneEnrollment | undefined>;
+  hasVoiceCloneEnrollmentForSpeaker(speakerId: string, excludingProfileId?: string): Promise<boolean>;
+  hasVoiceCloneProfileSpeaker(speakerId: string): Promise<boolean>;
   createVoiceCloneEnrollment(record: Pick<VoiceCloneEnrollment, "id" | "ownerId" | "workspaceHash" | "sourceSha256" | "slotKey" | "reference">): Promise<boolean>;
   transitionVoiceCloneEnrollment(record: VoiceCloneEnrollment, transition: VoiceCloneEnrollmentTransition): Promise<boolean>;
   getVoiceCloneProfile(id: string): Promise<VoiceCloneProfileRecord | undefined>;

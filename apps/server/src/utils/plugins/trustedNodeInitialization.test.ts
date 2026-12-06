@@ -597,11 +597,13 @@ test("reference voice enrollment submits once and revokes only in the owner's wo
   try {
     const output = execFileSync(process.execPath, ["-e", `
       import assert from "node:assert/strict";
-      import { createHash } from "node:crypto";
+      import { createHash, randomUUID } from "node:crypto";
+      import { Database } from "bun:sqlite";
       import { once } from "node:events";
       import { join } from "node:path";
       import { mkdir, readFile } from "@toonflow/file";
       import { createMultiTenant } from "@toonflow/multi-tenant-auth";
+      import { openDatabase } from "@toonflow/multi-tenant-db";
       import express from "express";
       import { createApp } from "@/app";
       import conf from "@/utils/conf";
@@ -619,7 +621,8 @@ test("reference voice enrollment submits once and revokes only in the owner's wo
       const ownerToken = (await auth.loginWeb(owner.userName, password)).token;
       const otherToken = (await auth.loginWeb(other.userName, password)).token;
       const directory = join(root, "multiTenant", "workspaces", owner.id, "studio");
-      await mkdir(directory, { recursive: true });
+      const otherDirectory = join(root, "multiTenant", "workspaces", other.id, "studio");
+      await Promise.all([directory, otherDirectory].map(path => mkdir(path, { recursive: true })));
 
       const sourcePath = "reference.mp4";
       const source = join(directory, sourcePath);
@@ -632,6 +635,16 @@ test("reference voice enrollment submits once and revokes only in the owner's wo
       const routeId = "reference-fixture-route";
       process.env.TOONFLOW_REFERENCE_VOICE_SLOTS = JSON.stringify([{ ownerId: owner.id, workspaceHash: digest(directory),
         accountId: "fixture", apiKeyHash: digest(key), speakerId: speaker, modelRouteId: routeId }]);
+      const profileDb = await openDatabase(root);
+      const alias = { id: randomUUID(), ownerId: other.id, workspaceHash: digest(otherDirectory), name: "Legacy voice",
+        provider: "volcengine", speakerId: speaker.toLowerCase(), modelRouteId: "previous-route", authorizationSource: "legacy",
+        sampleReference: "old.wav", authorizedAt: Date.now(), readyAt: Date.now(), revokedAt: null };
+      assert.equal(await profileDb.writeVoiceCloneProfile(alias, 0), true);
+      function modifyLegacyAlias(statement, values) {
+        const sqlite = new Database(join(root, "multiTenant", "multiTenant.sqlite"));
+        try { sqlite.query(statement).run(...values); }
+        finally { sqlite.close(); }
+      }
       modelGateway.resolve = async () => ({
         route: { id: routeId, target: "backend", providerId: "volcengine", upstreamModelId: "seed-tts-2.0-standard" },
         upstream: { config: { apiKey: key } },
@@ -689,6 +702,11 @@ test("reference voice enrollment submits once and revokes only in the owner's wo
         };
         const scope = { directory, sourceSha256: digest(await readFile(source)) };
         const start = { ...scope, sourcePath, consent: "reference-voice-volcengine-v1" };
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "unavailable");
+        assert.equal((await call("startEnrollment", start)).code, 409);
+        assert.equal(baselineReads, 0);
+        assert.equal(uploadCount, 0);
+        modifyLegacyAlias("DELETE FROM multiTenantVoiceCloneProfile WHERE id = ?", [alias.id]);
         assert.equal((await call("enrollmentStatus", scope)).body.data.state, "available");
         assert.equal((await call("startEnrollment", { ...start, sourceSha256: "b".repeat(64) })).code, 409);
         assert.equal((await call("startEnrollment", { ...start, consent: "declined" })).code, 400);
@@ -708,16 +726,26 @@ test("reference voice enrollment submits once and revokes only in the owner's wo
         const profiles = await call("list", { directory });
         assert.equal(profiles.body.data[0].id, ready.id);
 
+        delete process.env.TOONFLOW_REFERENCE_VOICE_SLOTS;
+        assert.equal(await profileDb.writeVoiceCloneProfile(alias, 0), false);
+        modifyLegacyAlias(\`INSERT INTO multiTenantVoiceCloneProfile
+          (id, ownerId, workspaceHash, name, provider, speakerId, modelRouteId, authorizationSource, sampleReference, authorizedAt, readyAt, revokedAt, revision)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)\`, Object.values(alias));
+        const aliasedSynthesis = { directory: otherDirectory, profileId: alias.id, taskId: randomUUID(), segments: ["修改后的文案"] };
+        assert.deepEqual((await call("list", { directory: otherDirectory }, otherToken)).body.data, []);
+        assert.equal((await call("synthesize", aliasedSynthesis, otherToken)).code, 403);
         const revoke = { ...scope, id: ready.id };
         assert.equal((await call("enrollmentStatus", scope, otherToken)).code, 403);
         assert.equal((await call("revokeEnrollment", revoke, otherToken)).code, 403);
         assert.equal((await call("revokeEnrollment", revoke)).body.data.state, "revoked");
         assert.deepEqual((await call("list", { directory })).body.data, []);
         assert.equal((await call("startEnrollment", start)).body.data.state, "revoked");
+        assert.equal((await call("synthesize", aliasedSynthesis, otherToken)).code, 403);
         assert.equal(uploadCount, 1);
         console.log("Reference voice enrollment verified");
       } finally {
         http.close();
+        await profileDb.close();
       }
       process.exit(0);
     `], { cwd: server, env: { ...process.env, NODE_ENV: "production", TOONFLOW_DATA_DIR: root, TOONFLOW_PROJECT_QUOTA_ROOT: "" },
