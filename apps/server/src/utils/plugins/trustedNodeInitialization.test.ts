@@ -670,6 +670,7 @@ test("reference voice enrollment renders the edited script and revokes only in t
       let synthesisCount = 0;
       let status = 0;
       let createdAt = 0;
+      let modelType = 1;
       const localFetch = globalThis.fetch;
       const gateway = express();
       gateway.use((_req, res, next) => { res.locals.multiTenantWeb = true; next(); });
@@ -691,7 +692,7 @@ test("reference voice enrollment renders the edited script and revokes only in t
         assert.equal(body.speaker_id, speaker);
         if (endpoint === vendor + "get_voice") {
           const snapshot = { speaker_id: speaker, status, available_training_times: status === 0 ? 2 : 1,
-            create_time: createdAt, speaker_status: [{ model_type: 4 }] };
+            create_time: createdAt, speaker_status: [{ model_type: modelType }] };
           if (status === 0) {
             baselineReads++;
             if (baselineReads === 2) baselinesReady.resolve();
@@ -743,8 +744,12 @@ test("reference voice enrollment renders the edited script and revokes only in t
         assert.equal(baselineReads, 2);
         assert.equal(uploadCount, 1);
         status = 2;
+        modelType = 5;
         assert.equal((await call("enrollmentStatus", scope)).body.data.state, "submitting");
         createdAt = Date.now();
+        modelType = 1;
+        assert.equal((await call("enrollmentStatus", scope)).body.data.state, "submitting");
+        modelType = 5;
         const { body: { data: ready } } = await call("enrollmentStatus", scope);
         assert.equal(ready.state, "ready");
         assert.deepEqual(Object.keys(ready).sort(), ["id", "state"]);

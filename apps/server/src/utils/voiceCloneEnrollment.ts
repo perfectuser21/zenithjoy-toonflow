@@ -84,8 +84,8 @@ async function queryVendor(key: string, speakerId: string) {
 
 function confirmedReady(record: VoiceCloneEnrollment, vendor: z.infer<typeof vendorStatusSchema>) {
   const remainingBefore = record.remainingBefore;
-  const createsAudio = vendor.speaker_status?.some(model => model.model_type === 4);
-  return (vendor.status === 2 || vendor.status === 4) && createsAudio && remainingBefore !== null
+  const hasClone2Model = vendor.speaker_status?.some(({ model_type }) => model_type === 4 || model_type === 5);
+  return (vendor.status === 2 || vendor.status === 4) && hasClone2Model && remainingBefore !== null
     && vendor.available_training_times === remainingBefore - 1
     && (record.vendorCreatedAt === null || record.vendorCreatedAt === vendor.create_time);
 }
