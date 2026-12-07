@@ -1074,6 +1074,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     let trimReview: { request: { directory: string; operationId: string; source: string; start: number; end: number }; state: "notFound" | "queued" | "ready" } | undefined;
     let trimChecks = 0;
     let trimSubmissions = 0;
+    let dropUploadReceipt = false;
+    let droppedUploadReceipts = 0;
     gateway.use((req, res, next) => {
       if (ordinaryWeb) res.locals.multiTenantWeb = true;
       for (const { cookie, assertion } of staff.values()) {
@@ -1083,6 +1085,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         res.once("finish", () => prepareResponses.push(res.statusCode));
       }
       if (ordinaryWeb && req.method === "POST" && req.path === "/api/ffmpeg/trim") trimSubmissions++;
+      if (dropUploadReceipt && req.method === "PUT" && req.path === "/api/workspaces/files/write"
+        && typeof req.query.path === "string" && req.query.path.startsWith("assets/uploadForScript/")) {
+        const end = res.end;
+        res.end = function (...args: unknown[]) {
+          if (res.statusCode !== 200) return Reflect.apply(end, this, args);
+          dropUploadReceipt = false;
+          droppedUploadReceipts++;
+          return res.destroy();
+        };
+      }
       if (req.method === "GET" && req.path === "/api/workspaces/files/mashupZip") {
         nativeDownloadPaths.push(req.originalUrl);
         const index = nativeDownloads.push(0) - 1;
@@ -2342,10 +2354,30 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             } });
           });
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+          let droppedCanvasWrites = 0;
+          await tenantPage.setRequestInterception(true);
+          tenantPage.on("request", request => {
+            const url = new URL(request.url());
+            if (!droppedCanvasWrites && request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
+              && url.searchParams.get("path") === "旧画布.json" && request.postData()?.includes("assets/uploadForScript/")) {
+              droppedCanvasWrites++;
+              return void request.abort("connectionreset");
+            }
+            void request.continue();
+          });
           const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
           if (!extractionInput) throw new Error("视频上传入口未就绪");
+          dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
+          await extractScript.wait();
+          await waitForSaved(async () => {
+            const { nodes } = JSON.parse(await readFile(customerCanvas, "utf8"));
+            return nodes.find((node: { id: string }) => node.id === "uploadForScript")?.data.outputs?.video?.value?.url;
+          });
+          expect(droppedUploadReceipts).toBe(1);
+          expect(droppedCanvasWrites).toBe(1);
+          await tenantPage.reload({ waitUntil: "domcontentloaded" });
           await extractScript.click();
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
