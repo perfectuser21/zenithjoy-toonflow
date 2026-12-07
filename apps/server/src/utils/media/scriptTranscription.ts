@@ -59,7 +59,7 @@ export async function transcribeWorkspaceVideo(
   }
   if (transcriptionActive) throw reject("语音识别正在运行，请稍后重试", 429);
   transcriptionActive = true;
-  const deadline = AbortSignal.timeout(180000);
+  const deadline = AbortSignal.timeout(300000);
   const active = AbortSignal.any([signal, deadline]);
   let scratch: string | undefined;
   try {
