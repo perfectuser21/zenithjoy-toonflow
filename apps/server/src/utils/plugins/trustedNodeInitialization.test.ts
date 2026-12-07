@@ -393,6 +393,64 @@ test("mashup runs keep a tenant-scoped material snapshot", async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("product video analysis returns original shot timecodes only in its owner's workspace", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowProductShots"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { mkdir } from "@toonflow/file";
+      import { createMultiTenant } from "@toonflow/multi-tenant-auth";
+      import { createApp } from "@/app";
+      import conf from "@/utils/conf";
+      import express from "express";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      await mkdir(join(root, "web"));
+      conf.set("settings.multiTenantEnabled", true);
+      conf.set("settings.ffmpeg", { mode: "system" });
+      const auth = createMultiTenant(root);
+      const password = "fixture-product-shot-password";
+      await auth.setup("clip-admin", password);
+      const owner = await auth.createUser("clip-owner", password);
+      const other = await auth.createUser("clip-other", password);
+      const directory = join(root, "multiTenant", "workspaces", owner.id, "project");
+      const path = "assets/shots.mp4";
+      await mkdir(join(directory, "assets"), { recursive: true });
+      const video = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x96:d=1:r=25",
+        "-f", "lavfi", "-i", "color=white:s=160x96:d=1:r=25", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+        "-map", "[v]", "-c:v", "libx264", join(directory, path)]);
+      assert.equal(video.exitCode, 0, video.stderr.toString());
+      const gateway = express();
+      gateway.use((_req, res, next) => { res.locals.multiTenantWeb = true; next(); });
+      gateway.use(await createApp({ webRoot: join(root, "web"), dataDirectory: root }));
+      const http = gateway.listen(0, "127.0.0.1");
+      try {
+        await once(http, "listening");
+        const origin = "http://127.0.0.1:" + http.address().port;
+        const analyze = async user => {
+          const { token } = await auth.loginWeb(user.userName, password);
+          return fetch(origin + "/api/workspaces/files/analyzeProductVideo", { method: "POST",
+            headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1", Cookie: "toonflowWebSession=" + token },
+            body: JSON.stringify({ directory, path }),
+          });
+        };
+        const response = await analyze(owner);
+        assert.equal(response.status, 200, await response.clone().text());
+        const result = (await response.json()).data;
+        assert.deepEqual(result.shots, [{ startMs: 0, endMs: 1000, sampleMs: 500 }, { startMs: 1000, endMs: 2000, sampleMs: 1500 }]);
+        assert.match(result.sourceRevision, /^[a-f0-9]{64}$/);
+        assert.equal((await analyze(other)).status, 403);
+        console.log("PRODUCT_VIDEO_SHOTS_AUTHORIZED");
+      } finally { http.closeAllConnections(); http.close(); }
+    `], { cwd: server, encoding: "utf8", env: { ...process.env, TOONFLOW_DATA_DIR: root, NODE_ENV: "dev" } });
+    expect(output).toContain("PRODUCT_VIDEO_SHOTS_AUTHORIZED");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("platform image routes charge customer points and exempt administrators", async () => {
   const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
   const { createModelGateway } = await import("@toonflow/multi-tenant-gateway");

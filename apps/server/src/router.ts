@@ -254,6 +254,9 @@ import route250 from "./routes/workspaces/selectDirectory";
 import route251 from "./routes/ai/media/voiceClone/enrollmentStatus";
 import route252 from "./routes/ai/media/voiceClone/revokeEnrollment";
 import route253 from "./routes/ai/media/voiceClone/startEnrollment";
+import analyzeProductVideo from "./routes/workspaces/files/analyzeProductVideo";
+import indexProductClips from "./routes/workspaces/files/indexProductClips";
+import productVideoFrame from "./routes/workspaces/files/productVideoFrame";
 
 export default (app: Express) => {
   app.use("/api/agent", route1);
@@ -509,4 +512,7 @@ export default (app: Express) => {
   app.use("/api/workspaces/list", route248);
   app.use("/api/workspaces/promoteMashupAsset", route249);
   app.use("/api/workspaces/selectDirectory", route250);
+  app.use("/api/workspaces/files/analyzeProductVideo", analyzeProductVideo);
+  app.use("/api/workspaces/files/indexProductClips", indexProductClips);
+  app.use("/api/workspaces/files/productVideoFrame", productVideoFrame);
 }

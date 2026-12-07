@@ -13,7 +13,10 @@ function ownerId(req: Request) {
 }
 
 async function withDatabase<T>(operation: (database: NonNullable<Awaited<ReturnType<typeof openDatabase>>>) => Promise<T>) {
-  database ??= openDatabase(dirname(conf.path));
+  database ??= openDatabase(dirname(conf.path)).then(async current => {
+    await current?.initializeMashupMaterials();
+    return current;
+  });
   let current: Awaited<ReturnType<typeof openDatabase>>;
   try {
     current = await database;

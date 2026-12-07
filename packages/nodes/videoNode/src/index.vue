@@ -11,6 +11,7 @@
       <el-button :icon="IconMusic" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
       <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
       <el-button :icon="IconScissors" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
+      <el-button v-if="outputFile" text :disabled="uploading || exporting" @click.stop="productClipIndexVisible = true">识别产品素材</el-button>
       <el-button text title="为整条视频选择同一个背景" :disabled="!outputFile || !previewUrl || uploading || exporting || actions?.processing" @click.stop="backgroundVisible = true">换背景</el-button>
       <el-button :icon="IconMovie" text :loading="actions?.creatingAnalysis" :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis()">逐帧拉片</el-button>
       <el-button text :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis(true)">视频翻拍</el-button>
@@ -78,6 +79,7 @@
   </nodeSkeleton>
   <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" :getPreviewLoader="getPreviewLoader" />
   <videoBackground v-if="backgroundVisible" v-model="backgroundVisible" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
+  <productClipIndex v-if="productClipIndexVisible && outputFile" v-model="productClipIndexVisible" :file="outputFile" />
 </template>
 
 <script setup lang="ts">
@@ -88,6 +90,7 @@ import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/
 import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
 import videoBackground from "./components/videoBackground.vue";
+import productClipIndex from "./components/productClipIndex.vue";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import type { WorkspaceUploadProgress } from "@toonflow/nodes-scaffold/workspaceFiles";
@@ -112,6 +115,7 @@ onBeforeUnmount(() => uploadRequest?.abort());
 const player = ref<InstanceType<typeof videoPlayer>>();
 const actions = ref<InstanceType<typeof videoActions>>();
 const backgroundVisible = ref(false);
+const productClipIndexVisible = ref(false);
 const exportProgress = computed(() => (node.data as typeof node.data & { exportProgress?: number }).exportProgress);
 const exporting = computed(() => typeof exportProgress.value === "number");
 const videoWidth = ref(0);
