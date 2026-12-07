@@ -232,12 +232,20 @@ export async function startEnrollment(req: Request, input: z.infer<typeof enroll
     return publicState(await db.getVoiceCloneEnrollment(scope));
   }
   // A lost reply can follow a successful upload. Only the status endpoint may reconcile it.
+  const uploadSignal = AbortSignal.timeout(60_000);
   const response = await fetch(vendorOrigin + "voice_clone", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+    method: "POST", redirect: "error", signal: uploadSignal,
     headers: { "X-Api-Key": key, "X-Api-Request-Id": record.id, "Content-Type": "application/json" },
     body: JSON.stringify({ speaker_id: slot.speakerId, audio: { data: audio.toString("base64"), format: "wav" }, language: 0 }),
-  }).catch(() => undefined);
+  }).catch(() => {
+    console.warn(JSON.stringify({ event: "voiceCloneEnrollmentUploadUnconfirmed", enrollmentId: record.id,
+      reason: uploadSignal.aborted ? "timeout" : "transport" }));
+    return undefined;
+  });
   await response?.body?.cancel().catch(() => {});
+  if (response && !response.ok) {
+    console.warn(JSON.stringify({ event: "voiceCloneEnrollmentUploadRejected", enrollmentId: record.id, status: response.status }));
+  }
   if (response && [400, 401, 403, 422].includes(response.status)) {
     await db.transitionVoiceCloneEnrollment(record, { from: "submitting", to: "failed" });
   }
