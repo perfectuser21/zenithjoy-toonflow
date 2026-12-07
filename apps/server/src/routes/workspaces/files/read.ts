@@ -11,6 +11,7 @@ import { authenticateWeb } from "@/utils/multiTenant";
 import { withManagedTrim } from "@/utils/media/trimVideo";
 
 const router = Router();
+const maxManagedOpenRangeBytes = 4 * 1024 * 1024;
 
 export default router.get("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), snapshot: z.enum(["true"]).optional(), maxBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).optional() }, "query"), async (req, res, next) => {
   const actor = requestIdentity(req);
@@ -28,15 +29,23 @@ export default router.get("/", validateFields({ directory: z.string().min(1).max
         if (req.query.snapshot === "true") throw Object.assign(new Error("视频不是文本文件"), { status: 415 });
         if (res.destroyed) return;
         res.set({ "Cache-Control": "no-store", "Accept-Ranges": "bytes" }).type("video/mp4");
-        const acceptsRange = req.get("Range")?.startsWith("bytes=") && !req.get("If-Range");
+        const rangeHeader = req.get("Range");
+        const acceptsRange = rangeHeader?.startsWith("bytes=") && !req.get("If-Range");
         const range = acceptsRange ? req.range(bytes.length, { combine: true }) : undefined;
         if (range === -1) {
           res.set("Content-Range", `bytes */${bytes.length}`).status(416).end();
           return;
         }
         const single = Array.isArray(range) && range.type === "bytes" && range.length === 1 ? range[0] : undefined;
-        const body = single ? bytes.subarray(single.start, single.end + 1) : bytes;
-        if (single) res.set("Content-Range", `bytes ${single.start}-${single.end}/${bytes.length}`).status(206);
+        let body = bytes;
+        if (single) {
+          // 浏览器的开放式预览请求分段返回，释放读取槽后再处理下载或后续预览。
+          const end = /^bytes=\d+-$/.test(rangeHeader ?? "")
+            ? Math.min(single.end, single.start + maxManagedOpenRangeBytes - 1)
+            : single.end;
+          body = bytes.subarray(single.start, end + 1);
+          res.set("Content-Range", `bytes ${single.start}-${end}/${bytes.length}`).status(206);
+        }
         await new Promise<void>(done => {
           const timer = setTimeout(() => { res.destroy(); finish(); }, 30000);
           const finish = () => {
