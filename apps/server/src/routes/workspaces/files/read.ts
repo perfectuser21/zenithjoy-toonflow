@@ -1,4 +1,4 @@
-import { lstat, readFile } from "@toonflow/file";
+import { createReadStream, lstat, readFile } from "@toonflow/file";
 import { createHash } from "node:crypto";
 import { sendFile } from "@/utils/fileHttp";
 import { Router } from "express";
@@ -12,8 +12,10 @@ import { withManagedTrim } from "@/utils/media/trimVideo";
 
 const router = Router();
 const maxManagedOpenRangeBytes = 4 * 1024 * 1024;
+const maxRevisionBytes = 512 * 1024 * 1024;
 
-export default router.get("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), snapshot: z.enum(["true"]).optional(), maxBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).optional() }, "query"), async (req, res, next) => {
+export default router.get("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), snapshot: z.enum(["true"]).optional(), revision: z.enum(["true"]).optional(), maxBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).optional() }, "query"), async (req, res, next) => {
+  const revisionOnly = req.query.revision === "true";
   const actor = requestIdentity(req);
   if (actor?.role === "user") {
     const directory = await u.workspace.resolveWorkspace(req, req.query.directory as string);
@@ -28,6 +30,10 @@ export default router.get("/", validateFields({ directory: z.string().min(1).max
         if (!current || current.id !== actor.id || current.role !== "user" || await u.workspace.resolveWorkspace(req, req.query.directory as string) !== directory) throw Object.assign(new Error("账号或工作区权限已变化"), { status: 403 });
         if (req.query.snapshot === "true") throw Object.assign(new Error("视频不是文本文件"), { status: 415 });
         if (res.destroyed) return;
+        if (revisionOnly) {
+          res.set("Cache-Control", "no-store").json(success({ revision: createHash("sha256").update(bytes).digest("hex") }));
+          return;
+        }
         res.set({ "Cache-Control": "no-store", "Accept-Ranges": "bytes" }).type("video/mp4");
         const rangeHeader = req.get("Range");
         const acceptsRange = rangeHeader?.startsWith("bytes=") && !req.get("If-Range");
@@ -70,6 +76,35 @@ export default router.get("/", validateFields({ directory: z.string().min(1).max
   const file = await lstat(path);
   if (!file.isFile()) throw Object.assign(new Error("只能读取文件"), { status: 400 });
   res.set("Cache-Control", "no-store");
+  if (revisionOnly) {
+    if (file.size > maxRevisionBytes) throw Object.assign(new Error("文件超过 512 MiB，无法核对视频来源"), { status: 413 });
+    const release = u.workspaceFile.lockWorkspaceFiles([path]);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    if (res.destroyed) cancel();
+    try {
+      const hash = createHash("sha256");
+      let size = 0;
+      for await (const chunk of createReadStream(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })) {
+        size += chunk.length;
+        if (size > file.size) break;
+        hash.update(chunk);
+      }
+      const current = await lstat(path);
+      if (size !== file.size || current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size
+        || current.mtimeMs !== file.mtimeMs || current.ctimeMs !== file.ctimeMs) {
+        throw Object.assign(new Error("文件内容正在变化，请重试"), { status: 409, code: "EBUSY" });
+      }
+      if (!res.destroyed) res.json(success({ revision: hash.digest("hex") }));
+    } catch (error) {
+      if (!res.destroyed) throw error;
+    } finally {
+      res.off("close", cancel);
+      release();
+    }
+    return;
+  }
   if (req.query.snapshot === "true") {
     const maxBytes = req.query.maxBytes === undefined ? undefined : Number(req.query.maxBytes);
     if (maxBytes !== undefined && file.size > maxBytes) throw Object.assign(new Error("文件超过本次文本读取的大小限制"), { status: 413 });

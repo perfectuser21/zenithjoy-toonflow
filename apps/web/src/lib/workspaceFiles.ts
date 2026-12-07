@@ -176,6 +176,14 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data;
   }
 
+  async function readRevision(path: string, signal?: AbortSignal) {
+    const directory = getDirectory();
+    const { data } = await retryWorkspaceRequest(() => client.get<{ data: { revision: string } }>("/read", {
+      params: { directory, path, revision: true }, signal,
+    }), signal);
+    return data.data.revision;
+  }
+
   async function downloadClip(path: string) {
     const url = `${workspaceReadPath}?${new URLSearchParams({ directory: getDirectory(), path })}`;
     const first = await readClipPartWithRetry(url, 0, clipPartBytes - 1);
@@ -444,6 +452,6 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, downloadClip, normalizeVideo, analyzeProductVideo, readProductVideoFrame, indexProductClips, downloadMashupZip,
+  return { list, read, readRevision, downloadClip, normalizeVideo, analyzeProductVideo, readProductVideoFrame, indexProductClips, downloadMashupZip,
     importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
 }

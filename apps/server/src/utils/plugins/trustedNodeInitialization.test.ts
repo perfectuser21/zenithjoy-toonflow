@@ -2798,6 +2798,19 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(draftText).toContain("分析文案");
           expect(overwritePrompts).toEqual([]);
 
+          const persistedVideoPath = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value.url;
+          const restoredRevision = tenantPage.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.pathname === "/api/workspaces/files/read" && url.searchParams.get("path") === persistedVideoPath
+              && url.searchParams.get("revision") === "true";
+          });
+          await tenantPage.reload({ waitUntil: "domcontentloaded" });
+          const revisionResponse = await restoredRevision;
+          expect(await revisionResponse.json()).toMatchObject({ data: { revision: uploaded.revision } });
+          await tenantPage.waitForFunction(selector =>
+            Reflect.get(globalThis, "document").querySelector(selector)?.value === "这是用户改过的文案。"
+          , { timeout: 12000 }, editedScript);
+
           await tenantPage.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
           const uploadedSource = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
           delete uploadedSource.revision;
