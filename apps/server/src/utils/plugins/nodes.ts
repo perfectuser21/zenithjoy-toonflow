@@ -28,7 +28,10 @@ export async function readTrustedNode(name: string) {
 export async function listTrustedNodes() {
   const results = await Promise.all(Object.keys(trustedNodeNames).map(async name => {
     const node = await readTrustedNode(name);
-    return node ? { name, displayName: node.displayName, url: `/api/nodes/files?name=${name}`, enabled: true, config: {}, builtin: true, canConfigure: false } : undefined;
+    return node ? {
+      name, displayName: node.displayName, url: `/api/nodes/files?name=${name}`, enabled: true, config: {}, builtin: true, canConfigure: false,
+      requiresTiptapHost: node.bytes.includes("toonflowTiptapHost"),
+    } : undefined;
   }));
   return results.filter(node => node !== undefined);
 }
@@ -79,8 +82,8 @@ function nodeDetails(name: string, metadata: Record<string, unknown>, installedA
 }
 
 export async function readNode(name: string) {
-  const { metadata, file } = await readNodePackage(name);
-  return nodeDetails(name, metadata, file.mtimeMs);
+  const { metadata, file, source } = await readNodePackage(name);
+  return { ...nodeDetails(name, metadata, file.mtimeMs), requiresTiptapHost: source.includes("toonflowTiptapHost") };
 }
 
 export function parseNodeServerTool(source: string, name: string) {

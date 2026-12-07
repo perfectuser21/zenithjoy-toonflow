@@ -43,9 +43,10 @@ const instances = shallowReactive(new Map<string, CanvasInstance>());
 const activeInstance = computed(() => instances.get(activeKey.value));
 const canvasId = computed(() => activeInstance.value?.canvasId ?? "");
 const canvasReady = computed(() => activeInstance.value?.canvasReady ?? false);
+const canvasInteractive = computed(() => activeInstance.value?.canvasInteractive ?? false);
 const canvasListReady = computed(() => activeInstance.value?.canvasListReady ?? false);
 // 只记录真正处于前台且已载入的画布，覆盖菜单、文件树和重命名等入口。
-watch([canvasId, canvasReady, activeKey], ([id, ready]) => {
+watch([canvasId, canvasInteractive, activeKey], ([id, ready]) => {
   const directory = workspaceStore.project?.directory;
   if (!directory || !id || !ready) return;
   try { localStorage.setItem(`toonflow.lastCanvas:${directory}`, id); } catch { /* 不影响画布使用。 */ }
@@ -420,7 +421,7 @@ const mentionSource: MentionCanvasSource = {
   },
 };
 
-defineExpose({ canvasId, canvasReady, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
+defineExpose({ canvasId, canvasReady, canvasInteractive, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
   addNodeAtPointer: () => activeInstance.value?.addNodeAtPointer(),
   openNodeSearch: () => activeInstance.value?.openNodeSearch(),
   mentionSource,
