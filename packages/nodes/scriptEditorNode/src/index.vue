@@ -12,7 +12,9 @@
         <small>稿件最多 20000 字、100 段，单段最多 2000 字。服务器转写最长 5 分钟，浏览器转写上限 100 MB。</small>
       </section>
 
-      <p v-if="sourceMismatch" role="alert">连接的视频来源已变化，请重新转写后继续编辑。旧稿仍保存在画布数据中，但不会用于当前来源。</p>
+      <p v-if="sourceMismatch && validatingVideoSource" role="status">正在核对原视频…</p>
+      <p v-else-if="sourceMismatch && videoValidationFailed" role="alert">暂时无法核对原视频。稿件仍保存在画布中。</p>
+      <p v-else-if="sourceMismatch" role="alert">连接的视频来源已变化，请重新转写后继续编辑。旧稿仍保存在画布数据中，但不会用于当前来源。</p>
       <template v-if="document && !sourceMismatch">
         <section class="modelSection" aria-label="文案分析">
           <select v-model="model" :disabled="busy" aria-label="文案 AI 模型" @focus="loadModels">
@@ -188,6 +190,8 @@ const selectedModel = useNodeModelSelection(models, model);
 const loadingModels = ref(false);
 const controller = shallowRef<AbortController>();
 const validatedVideoRevision = ref("");
+const validatingVideoSource = ref(false);
+const videoValidationFailed = ref(false);
 let sourceValidation = 0;
 const status = ref("");
 const errorMessage = ref(savedDocumentError);
@@ -300,9 +304,13 @@ onScopeDispose(() => {
 async function validateVideoSource() {
   const source = videoSource.value;
   const request = ++sourceValidation;
+  validatingVideoSource.value = false;
+  videoValidationFailed.value = false;
   if (!source || document.value?.source.kind !== "video") return;
+  validatingVideoSource.value = true;
   try {
-    const revision = await getContentRevision(await files.getWorkspaceFiles().read(source.url));
+    const workspace = files.getWorkspaceFiles();
+    const revision = workspace.readRevision ? await workspace.readRevision(source.url) : await getContentRevision(await workspace.read(source.url));
     if (request === sourceValidation && videoSource.value?.url === source.url && videoSource.value?.revision === source.revision) {
       validatedVideoRevision.value = revision;
       return revision;
@@ -310,8 +318,11 @@ async function validateVideoSource() {
   } catch (error) {
     if (request === sourceValidation) {
       validatedVideoRevision.value = "";
+      videoValidationFailed.value = true;
       showError(error);
     }
+  } finally {
+    if (request === sourceValidation) validatingVideoSource.value = false;
   }
 }
 

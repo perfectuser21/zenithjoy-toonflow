@@ -15,6 +15,7 @@ type NodeFileUploadOptions = Pick<WorkspaceWriteOptions, "onUploadProgress"> & {
 export interface WorkspaceFiles {
   list(path?: string): Promise<{ directory: string; entries: { name: string; path: string; type: "file" | "directory" }[] }>;
   read(path: string, signal?: AbortSignal): Promise<ArrayBuffer>;
+  readRevision?(path: string, signal?: AbortSignal): Promise<string>;
   normalizeVideo?(path: string, signal?: AbortSignal, mode?: "preview"): Promise<Blob>;
   analyzeProductVideo?(path: string, signal?: AbortSignal): Promise<unknown>;
   readProductVideoFrame?(path: string, sampleMs: number, signal?: AbortSignal): Promise<Blob>;
