@@ -33,6 +33,10 @@ async function verifyRenderRoute() {
     const owner = await auth.createUser("fixture-mashup-owner", password);
     const other = await auth.createUser("fixture-mashup-other", password);
     const ownerSession = await auth.loginWeb(owner.userName, password);
+    const { openDatabase } = await import("@toonflow/multi-tenant-db");
+    const fixtureDatabase = await openDatabase(root, false);
+    assert(fixtureDatabase, "选材回归需要初始化多租户数据库");
+    await fixtureDatabase.initializeMashupMaterials();
     const workspace = join(root, "multiTenant", "workspaces", owner.id, "studio");
     const foreign = join(root, "multiTenant", "workspaces", other.id, "studio");
     for (const directory of [workspace, foreign]) await mkdir(join(directory, "assets"), { recursive: true });
@@ -118,6 +122,74 @@ async function verifyRenderRoute() {
       }
       assert.equal((await submit({ directory: workspace, segments: [{ ...ranged,
         videoRange: { startMs: 2100, endMs: 3100 } }] }, ownerSession.token)).status, 422);
+
+      const bodyRequest = (path: string, method: string, body: unknown) => fetch(origin + path, {
+        method,
+        headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1",
+          Cookie: `toonflowWebSession=${ownerSession.token}` },
+        body: JSON.stringify(body),
+      });
+      const workspaceScope = createHash("sha256").update(workspace).digest("hex");
+      const sourceRevision = createHash("sha256").update(await readFile(join(workspace, selective))).digest("hex");
+      assert.equal((await submit({ directory: workspace, segments: [{ ...ranged, videoRevision: "0".repeat(64) }] },
+        ownerSession.token)).status, 409);
+      const indexed = await Promise.all([100, 1100, 2100].map(async (startMs, index) => {
+        const id = randomUUID();
+        const endMs = startMs + 400;
+        assert(await fixtureDatabase.writeMaterial({
+          id, ownerId: owner.id, recognized: true, searchText: "test-product", score: index,
+          payload: { kind: "productVideoClip", workspaceScope, productId: "test-product", sourcePath: selective, sourceRevision,
+            startMs, endMs, tags: ["展示"], description: "测试片段", embedding: [1, 0] },
+        }));
+        return { id, startMs, endMs };
+      }));
+      await fixtureDatabase.close();
+      const listQueries = new URLSearchParams({ directory: workspace, productId: "test-product" });
+      const listResponse = await fetch(origin + "/api/mashup/materials/productClips?" + listQueries, {
+        headers: { Cookie: `toonflowWebSession=${ownerSession.token}`, "x-toonflow-workspace": "1", Referer: origin + "/" },
+      });
+      const listingPayload: unknown = await listResponse.json();
+      assert.equal(listResponse.status, 200, JSON.stringify(listingPayload));
+      const listing = z.object({ data: z.object({ clips: z.array(z.object({ id: z.string(), startMs: z.number(), endMs: z.number() })) }) }).parse(listingPayload).data;
+      assert.deepEqual(listing.clips, [...indexed].reverse());
+
+      const runId = randomUUID();
+      const selectedClips = indexed.slice(1);
+      assert.equal((await bodyRequest("/api/mashup/runs/create", "POST", {
+        id: runId, selectedMaterialIds: selectedClips.map(clip => clip.id), payload: {},
+      })).status, 201);
+      const askPlan = (payload: Record<string, unknown>) => bodyRequest("/api/mashup/runs/plan", "POST", {
+        runId, directory: workspace, productId: "test-product", ...payload,
+      });
+      const plannedShot = z.object({ clipId: z.string(), videoPath: z.string(), videoRevision: z.string(), text: z.string(),
+        videoRange: z.object({ startMs: z.number(), endMs: z.number() }) });
+      const planSchema = z.object({ data: z.object({ variants: z.array(z.object({ shots: z.array(plannedShot) })) }) });
+      const { mashupPlanSchema, planMashup } = await import("./mashupPlan");
+      const scriptPlan = mashupPlanSchema.parse({ directory: workspace, runId, productId: "test-product", mode: "fixedScript",
+        count: 2, segments: [{ id: "test-segment", text: "保持原稿", tags: ["展示"] }] });
+      const planned = await planMashup(scriptPlan, workspace, selectedClips.map(clip => ({
+        id: clip.id, payload: { kind: "productVideoClip", workspaceScope, productId: "test-product", sourcePath: selective, sourceRevision,
+          startMs: clip.startMs, endMs: clip.endMs, tags: ["展示"], description: "测试片段", embedding: [1, 0] },
+      })), async text => {
+        assert.match(text, /保持原稿/);
+        return [1, 0];
+      });
+      const alternatives = planned.variants.flatMap(variant => variant.shots);
+      assert.deepEqual(new Set(alternatives.map(clip => clip.clipId)), new Set(selectedClips.map(clip => clip.id)));
+      assert(alternatives.every(clip => clip.text === "保持原稿"));
+
+      const sameMaterial = await askPlan({ mode: "fixedMaterial", clipIds: [selectedClips[0]!.id],
+        scripts: [[{ id: "first", text: "第一版稿" }], [{ id: "second", text: "第二版稿" }]] });
+      const sameMaterialPayload: unknown = await sameMaterial.json();
+      assert.equal(sameMaterial.status, 200, JSON.stringify(sameMaterialPayload));
+      const fixedAlternatives = planSchema.parse(sameMaterialPayload).data.variants.flatMap(variant => variant.shots);
+      assert.deepEqual(fixedAlternatives.map(clip => clip.text), ["第一版稿", "第二版稿"]);
+      assert(fixedAlternatives.every(clip => clip.clipId === selectedClips[0]!.id
+        && clip.videoRevision === sourceRevision && clip.videoRange.startMs === selectedClips[0]!.startMs && clip.videoRange.endMs === selectedClips[0]!.endMs));
+      assert.equal((await askPlan({ mode: "fixedMaterial", clipIds: [indexed[0]!.id],
+        scripts: [[{ id: "first", text: "范围外画面" }]] })).status, 422);
+      assert.equal((await askPlan({ productId: "different-product", mode: "fixedMaterial",
+        clipIds: [selectedClips[0]!.id], scripts: [[{ id: "first", text: "其他产品" }]] })).status, 409);
 
       const single = await submit({ directory: workspace, segments: [first] }, ownerSession.token);
       const singleResult = z.object({ data: z.object({ duration: z.number() }) }).parse(await single.json());

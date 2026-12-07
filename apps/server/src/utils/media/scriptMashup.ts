@@ -1,4 +1,5 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileAccess, writeAtomic, writeFile } from "@toonflow/file";
+import { createHash } from "node:crypto";
+import { createReadStream, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileAccess, writeAtomic, writeFile } from "@toonflow/file";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -25,6 +26,7 @@ export const scriptMashupSchema = z.strictObject({
   segments: z.array(z.strictObject({
     videoPath: mashupAssetPath,
     videoRange: mashupVideoRangeSchema.optional(),
+    videoRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     audioPath: mashupAssetPath,
     text: z.string().trim().min(1).max(2000),
   })).min(1).max(24),
@@ -125,7 +127,7 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
     temporary = await mkdtemp(join(tempRoot, "toonflowScriptMashup"));
     const scratch = temporary;
     const sources = await Promise.all(segments.map(async segment => {
-      if (!/\.(mp4|mov)$/i.test(segment.videoPath)) invalid("混剪画面须为 MP4 或 MOV", 400);
+      if (!/\.(mp4|mov|m4v)$/i.test(segment.videoPath)) invalid("混剪画面须为 MP4、MOV 或 M4V", 400);
       const audioFormat = audioFormats.get(extname(segment.audioPath).toLowerCase());
       if (!audioFormat) invalid("混剪配音格式不受支持", 400);
       return { video: (await resolveWorkspacePath(cwd, segment.videoPath)).path,
@@ -136,12 +138,23 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
     const durations = await withFileAccess(sources.flatMap(source => [source.video, source.audio]), "read", async () => {
       await authorize();
       const measured: number[] = [];
+      const sourceDigests = new Map<string, string>();
       let width = 720;
       let height = 1280;
       for (const [index, source] of sources.entries()) {
         const segment = segments[index]!;
         await verifyInput(cwd, segment.videoPath, source.video, segment.videoRange ? maxRangedVideoBytes : maxInputBytes);
         await verifyInput(cwd, segment.audioPath, source.audio);
+        if (segment.videoRevision) {
+          let revision = sourceDigests.get(source.video);
+          if (!revision) {
+            const hash = createHash("sha256");
+            for await (const bytes of createReadStream(source.video, { signal: active })) hash.update(bytes);
+            revision = hash.digest("hex");
+            sourceDigests.set(source.video, revision);
+          }
+          if (revision !== segment.videoRevision) invalid("索引中的原素材已变化，请重新标注后混剪", 409);
+        }
         const video = await readMediaInfo(tools.ffprobe, source.video, "mov", "V:0", scratch, active);
         if (!video.width || !video.height || video.width > 4096 || video.height > 4096 || video.width * video.height > 4096 * 2160) {
           invalid("混剪画面分辨率超过支持范围", 422);

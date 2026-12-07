@@ -331,6 +331,7 @@ export type AdminDatabase = {
   createMashupRun(record: MashupRunRecord): Promise<"created" | "duplicate" | "invalidMaterialScope">;
   getMashupRun(ownerId: string, id: string): Promise<MashupRunRecord | undefined>;
   listMashupCandidates(ownerId: string, runId: string, query: string, limit: number): Promise<MaterialRecord[]>;
+  listProductClips(scope: { ownerId: string; workspaceScope: string; productId: string }, limit: number): Promise<MaterialRecord[]>;
   getWallets(userId: string): Promise<WalletRecord[]>;
   getBillingRecord(requestId: string): Promise<BillingRecord | undefined>;
   listBillingRecords(userId: string, limit: number): Promise<BillingRecord[]>;

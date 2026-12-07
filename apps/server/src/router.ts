@@ -1,4 +1,6 @@
 import type { Express } from "express";
+import productClips from "./routes/mashup/materials/productClips";
+import mashupPlan from "./routes/mashup/runs/plan";
 
 import route1 from "./routes/agent";
 import route2 from "./routes/agent/answer";
@@ -394,6 +396,8 @@ export default (app: Express) => {
   app.use("/api/mashup/runs/candidates", route130);
   app.use("/api/mashup/runs/create", route131);
   app.use("/api/mashup/runs/render", route132);
+  app.use("/api/mashup/materials/productClips", productClips);
+  app.use("/api/mashup/runs/plan", mashupPlan);
   app.use("/api/mcp/control/events", route133);
   app.use("/api/mcp/control/result", route134);
   app.use("/api/mcp/control/state", route135);

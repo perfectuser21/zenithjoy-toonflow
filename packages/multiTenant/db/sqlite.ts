@@ -93,6 +93,14 @@ export function connectSqlite(file: string): AdminDatabase {
         run.selectedMaterialIds === null ? undefined : inArray(sqliteMaterial.id, run.selectedMaterialIds)))
         .orderBy(desc(sqliteMaterial.score), asc(sqliteMaterial.id)).limit(limit).all();
     },
+    async listProductClips(scope, limit) {
+      return db.select().from(sqliteMaterial).where(and(
+        eq(sqliteMaterial.ownerId, scope.ownerId), eq(sqliteMaterial.recognized, true),
+        sql`json_extract(${sqliteMaterial.payload}, '$.kind') = 'productVideoClip'`,
+        sql`json_extract(${sqliteMaterial.payload}, '$.workspaceScope') = ${scope.workspaceScope}`,
+        sql`json_extract(${sqliteMaterial.payload}, '$.productId') = ${scope.productId}`,
+      )).orderBy(desc(sqliteMaterial.score), asc(sqliteMaterial.id)).limit(limit).all();
+    },
     async initializeVoiceCloneProfiles() {
       db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantVoiceCloneProfile" (
         "id" TEXT PRIMARY KEY NOT NULL, "ownerId" TEXT NOT NULL, "workspaceHash" TEXT NOT NULL,
