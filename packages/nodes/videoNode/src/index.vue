@@ -35,7 +35,7 @@
         </template>
       </el-dropdown>
     </template>
-    <div class="videoContent nopan">
+    <div class="videoContent nopan" :class="{ withScriptAction: previewUrl && !exporting }">
       <div v-if="actions?.backgroundProgress" class="nodrag" role="status">
         {{ actions.backgroundProgress }} <el-button text @click.stop="actions.cancel()">取消截取</el-button>
       </div>
@@ -48,6 +48,15 @@
         ref="player"
         :src="previewUrl"
         @loadedmetadata="resizeVideo" />
+      <el-button
+        v-if="previewUrl && !exporting"
+        class="scriptAction nodrag nopan"
+        :icon="IconFileText"
+        :loading="actions?.extractingScript"
+        :disabled="uploading || actions?.processing"
+        text
+        @pointerdown.stop
+        @click.stop="actions?.openScriptEditor()">提取文案</el-button>
       <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting || hasPendingTrim" @change="uploadVideo" />
       <el-button
         v-if="!exporting && !outputs.video"
@@ -67,7 +76,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
+import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconFileText } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import videoPlayer from "./components/videoPlayer.vue";
@@ -180,6 +189,7 @@ function showError(error: unknown, fallback: string) {
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     --nodeMediaHeight: 100%;
 
+    &.withScriptAction { grid-template-rows: minmax(0, 1fr) auto; }
     .exportLoading { max-height: 100%; box-sizing: border-box; overflow: auto; }
   }
 
@@ -189,6 +199,8 @@ function showError(error: unknown, fallback: string) {
   min-height: 144px;
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
+
+  .scriptAction { margin: 4px 0; }
 
   .exportLoading {
     display: flex;
