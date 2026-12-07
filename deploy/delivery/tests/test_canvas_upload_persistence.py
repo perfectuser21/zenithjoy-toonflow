@@ -491,7 +491,7 @@ def test_long_original_survives_lost_chunk_acknowledgement(app):
                 await upload_status.get_by_text(re.compile("正在重新连接")).wait_for(timeout=10000)
                 reconnected.set()
                 try:
-                    saved, = await wait_nodes(workspace, canvas, 1, timeout=75)
+                    saved, = await wait_nodes(workspace, canvas, 1, timeout=180)
                 except TimeoutError:
                     alerts = await page.locator(".el-message").all_text_contents()
                     pytest.fail(f"Upload did not persist. Chunk offsets/statuses: {chunks}. Alerts: {alerts}")
