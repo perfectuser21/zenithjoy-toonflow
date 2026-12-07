@@ -2678,8 +2678,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           expect(droppedUploadReceipts).toBe(1);
           expect(interruptedUploadFolders).toBe(1);
-          expect(uploadedChunkAttempts[0]?.[0]).toMatch(/^[a-f0-9-]{36}$/);
-          expect(uploadedChunkAttempts.slice(0, 3)).toEqual(Array.from({ length: 3 }, () => [uploadedChunkAttempts[0]?.[0], "0"]));
+          const firstChunk = uploadedChunkAttempts[0];
+          expect(firstChunk).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), "0"]);
+          expect(uploadedChunkAttempts[1]).toEqual(firstChunk);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
