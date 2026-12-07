@@ -52,8 +52,8 @@ async function loadModels() {
   try {
     const available = await ai.getModels();
     models.value = available;
-    const preferred = available.find(model => model.modelId === "qwen3.7-plus")
-      ?? preferredCreativeTextModel(available) ?? available[0];
+    const preferred = preferredCreativeTextModel(available)
+      ?? available.find(model => model.modelId === "qwen3.7-plus") ?? available[0];
     if (!modelKey.value && preferred) modelKey.value = getNodeModelKey(preferred);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "无法加载画面识别模型";
