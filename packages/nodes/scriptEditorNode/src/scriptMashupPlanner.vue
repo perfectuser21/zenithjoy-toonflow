@@ -97,6 +97,9 @@ watch(() => [props.directory, productId.value], () => {
 watch(() => [mode.value, selectedIds.value, count.value], () => {
   variants.value = [];
 }, { deep: true, flush: "sync" });
+watch(mode, current => {
+  selectedIds.value = current === "fixedScript" ? clips.value.map(clip => clip.id) : [];
+}, { flush: "sync" });
 watch(() => props.segments.map(segment => mode.value === "fixedScript" ? [segment.id, segment.text] : segment.id), (current, previous) => {
   if (JSON.stringify(current) !== JSON.stringify(previous)) variants.value = [];
 }, { flush: "sync" });
@@ -135,7 +138,9 @@ async function loadClips() {
       z.object({ clips: z.array(indexedMashupClipSchema), truncated: z.boolean() }));
     signal.throwIfAborted();
     clips.value = listing.clips;
-    selectedIds.value = selectedIds.value.filter(id => listing.clips.some(clip => clip.id === id));
+    selectedIds.value = mode.value === "fixedScript" && !loaded.value
+      ? listing.clips.map(clip => clip.id)
+      : selectedIds.value.filter(id => listing.clips.some(clip => clip.id === id));
     variants.value = [];
     truncated.value = listing.truncated;
     loaded.value = true;

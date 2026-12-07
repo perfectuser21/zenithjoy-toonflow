@@ -1665,7 +1665,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
     await generating.page.locator(scriptButton("读取已标注片段")).click();
     await generating.page.locator(planner + ' input[aria-label="候选数量"]').fill("2");
-    for (let index = 1; index <= 3; index++) await generating.page.locator(planner + ` .clipChoice:nth-of-type(${index}) input`).click();
+    await generating.page.waitForFunction(selector =>
+      Reflect.get(globalThis, "document").querySelectorAll(selector + " .clipChoice input:checked").length === 3,
+    { timeout: 5000 }, planner);
     const planBatch = async () => {
       await generating.page.locator(scriptButton("生成混剪候选")).click();
       await generating.page.locator(scriptButton("生成全部 2 条成片")).click();
@@ -1682,7 +1684,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(fixedScriptBatch.variants[0].shots[0].videoRange).not.toEqual(fixedScriptBatch.variants[1].shots[0].videoRange);
     const fixedMaterialMode = planner + ' select[aria-label="自动混剪方式"]';
     await generating.page.select(fixedMaterialMode, "fixedMaterial");
-    await generating.page.locator(planner + " .clipChoice:nth-of-type(3) input").click();
+    await generating.page.locator(planner + " .clipChoice:nth-of-type(1) input").click();
+    await generating.page.locator(planner + " .clipChoice:nth-of-type(2) input").click();
     await planBatch();
     const failedBatch = await waitBatch("fixedMaterial", 1, "片段渲染暂时失败");
     expect(batchRenderRequests).toBe(4);
