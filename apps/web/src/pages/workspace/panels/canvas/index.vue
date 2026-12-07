@@ -70,6 +70,12 @@
         v-if="active && !settingsVisible && project?.directory && canvasInteractive && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
         @create="createEmptyNode" />
+      <div v-if="canvasUploads.size" class="canvasUploads nodrag nopan" role="status" aria-label="画布上传进度">
+        <div v-for="[id, upload] in canvasUploads" :key="id" class="canvasUpload">
+          <span>{{ upload.name }}</span>
+          <span>{{ upload.state === 'reconnecting' ? '网络已中断，正在重新连接…' : '正在上传' }} {{ Math.floor(upload.uploaded * 100 / upload.total) }}%</span>
+        </div>
+      </div>
       <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasInteractive" :key="canvasId" />
       <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave">
         <assetLibrary v-if="sharedAssetLibraryEnabled" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
@@ -132,7 +138,7 @@
 
 <script setup lang="ts">
 import { t, translate } from "@toonflow/i18n/vue";
-import { computed, inject, markRaw, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, inject, markRaw, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, onScopeDispose, provide, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import axios from "axios";
 import { debounce } from "lodash-es";
 import { ElMessage } from "element-plus";
@@ -186,6 +192,7 @@ import { finishGroupDrag, fitGroupBounds, getSelectionTree } from "./selectionNo
 import type { NodeOutput } from "@toonflow/nodes-scaffold/values";
 import { validateConnection, type NodeConnectionFeedback, type NodeHandle } from "@toonflow/nodes-scaffold/connection";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
+import type { WorkspaceUploadProgress } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeDocumentContext, NodeDocumentState, NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -195,7 +202,7 @@ import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } 
 import { waitForControlValue } from "@/lib/mcpControl";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
-import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
+import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag, type CanvasFileContext } from "./canvasDrop";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
@@ -686,11 +693,22 @@ async function importAndSaveCanvas(action: () => Promise<void>) {
   }
 }
 
+const canvasUploads = reactive(new Map<string, WorkspaceUploadProgress & { name: string }>());
+function canvasFileContext(directory: string): CanvasFileContext {
+  return {
+    directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow,
+    onUploadProgress(id, name, progress) {
+      if (progress?.total) canvasUploads.set(id, { ...progress, name });
+      else canvasUploads.delete(id);
+    },
+  };
+}
+
 async function dropFiles(event: DragEvent) {
   const directory = project.value?.directory;
   if (!directory || !dragFilesOver(event)) return;
   try {
-    await importAndSaveCanvas(() => dropCanvasFiles(event, { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow }));
+    await importAndSaveCanvas(() => dropCanvasFiles(event, canvasFileContext(directory)));
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "文件导入失败");
   }
@@ -699,7 +717,7 @@ async function dropFiles(event: DragEvent) {
 function selectFiles(position: { x: number; y: number }) {
   const directory = project.value?.directory;
   if (!props.active || props.settingsVisible || !canvasId.value || !directory) return;
-  const context = { directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow };
+  const context = canvasFileContext(directory);
   const input = document.createElement("input");
   input.type = "file";
   input.multiple = true;
@@ -1101,12 +1119,12 @@ async function pasteNodeAtCenter(command?: string) {
 async function importCanvasContent(files: File[], position: { x: number; y: number }) {
   const directory = project.value?.directory;
   if (!directory) return false;
-  const canvasSignal = canvasController.signal;
+  const context = canvasFileContext(directory);
   try {
-    await importAndSaveCanvas(async () => { await importCanvasFiles(files, position, { directory, availableNodes: availableNodes.value, signal: canvasSignal, flow }); });
+    await importAndSaveCanvas(async () => { await importCanvasFiles(files, position, context); });
     return true;
   } catch (error) {
-    if (!canvasSignal.aborted) ElMessage.error(error instanceof Error ? error.message : "剪贴板内容导入失败");
+    if (!context.signal.aborted) ElMessage.error(error instanceof Error ? error.message : "剪贴板内容导入失败");
     return false;
   }
 }
@@ -1513,6 +1531,29 @@ const defaultEdgeOptions = markRaw({
     line-height: 1.6;
     text-align: center;
     cursor: default;
+  }
+
+  .canvasUploads {
+    position: absolute;
+    left: 16px;
+    bottom: 16px;
+    z-index: 4;
+    display: grid;
+    gap: 6px;
+    max-width: min(400px, calc(100% - 32px));
+    pointer-events: none;
+
+    .canvasUpload {
+      display: grid;
+      gap: 4px;
+      padding: 8px 12px;
+      border: 1px solid var(--el-border-color);
+      border-radius: var(--el-border-radius-base);
+      background: var(--el-bg-color);
+      color: var(--el-text-color-primary);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
   }
 
   &.compositingEnabled :deep(.vue-flow__transformationpane) {

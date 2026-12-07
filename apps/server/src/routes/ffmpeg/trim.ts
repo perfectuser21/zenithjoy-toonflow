@@ -10,11 +10,11 @@ import { assertAppRequest } from "@/utils/mcp/control";
 import { trimMode } from "@/utils/media/trimMode";
 import { createTrimJobQueue } from "@/utils/media/trimJobQueue";
 
-const requestSchema = z.strictObject({ directory: z.string().min(1).max(4096), operationId: z.uuidv4(), source: z.string().min(1).max(4096), start: z.number().finite().nonnegative(), end: z.number().finite().positive().max(120) });
+const requestSchema = z.strictObject({ directory: z.string().min(1).max(4096), operationId: z.uuidv4(), source: z.string().min(1).max(4096), start: z.number().finite().nonnegative(), end: z.number().finite().positive() });
 const jobs = createTrimJobQueue();
 function input(body: unknown) {
   const parsed = requestSchema.safeParse(body);
-  if (!parsed.success || parsed.data.end <= parsed.data.start) throw Object.assign(new Error("裁剪参数无效"), { status: 400 });
+  if (!parsed.success || parsed.data.end <= parsed.data.start || parsed.data.end - parsed.data.start > 120) throw Object.assign(new Error("裁剪参数无效"), { status: 400 });
   return parsed.data;
 }
 

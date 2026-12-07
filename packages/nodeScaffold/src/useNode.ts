@@ -61,7 +61,7 @@ export function useNode<T extends NodeOutputs = NodeOutputs>(options: NodeOption
     files: {
       getWorkspaceFiles,
       useFileUrl,
-      uploadFile: (file: File) => uploadFile(id, file),
+      uploadFile: (file: File, options?: Parameters<typeof uploadFile>[2]) => uploadFile(id, file, options),
       removeNodeFiles: () => removeNodeFiles(id),
     },
     updateNodeInternals: () => {

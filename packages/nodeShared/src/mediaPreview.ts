@@ -1,6 +1,7 @@
 import { onScopeDispose, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 
 export type MediaPreviewKind = "video" | "audio" | "image";
+export type MediaPreviewLoader = (signal: AbortSignal) => Promise<Blob>;
 const previews = new Map<string, { users: number; controller: AbortController; url: Promise<string> }>();
 
 export async function createMediaPreview(source: string, kind: MediaPreviewKind, signal: AbortSignal) {
@@ -46,12 +47,13 @@ export async function createMediaPreview(source: string, kind: MediaPreviewKind,
   return preview;
 }
 
-function acquirePreview(source: string, kind: MediaPreviewKind) {
-  const key = JSON.stringify([source, kind]);
+function acquirePreview(source: string, kind: MediaPreviewKind, load?: MediaPreviewLoader) {
+  const key = JSON.stringify([source, kind, Boolean(load)]);
   let entry = previews.get(key);
   if (!entry) {
     const controller = new AbortController();
-    entry = { users: 0, controller, url: createMediaPreview(source, kind, controller.signal).then(blob => URL.createObjectURL(blob)) };
+    const media = load ? load(controller.signal) : createMediaPreview(source, kind, controller.signal);
+    entry = { users: 0, controller, url: media.then(blob => URL.createObjectURL(blob)) };
     previews.set(key, entry);
   }
   const current = entry;
@@ -71,7 +73,11 @@ function acquirePreview(source: string, kind: MediaPreviewKind) {
 }
 
 /** 原文件始终用于输出和下载；这里只替换展示 URL，不读写工作区。 */
-export function useMediaPreview(source: MaybeRefOrGetter<string | undefined>, kind: MaybeRefOrGetter<MediaPreviewKind>) {
+export function useMediaPreview(
+  source: MaybeRefOrGetter<string | undefined>,
+  kind: MaybeRefOrGetter<MediaPreviewKind>,
+  getLoader?: () => MediaPreviewLoader | undefined,
+) {
   const src = ref("");
   const preparing = ref(false);
   const error = ref("");
@@ -99,8 +105,10 @@ export function useMediaPreview(source: MaybeRefOrGetter<string | undefined>, ki
     if (preparing.value && src.value === toValue(source)) return;
     if (attempted) { error.value = "当前环境无法显示兼容预览，文件可能已损坏"; return; }
     attempted = true;
+    const original = toValue(source);
+    if (!original) return;
     preparing.value = true;
-    const current = preview = acquirePreview(toValue(source)!, toValue(kind));
+    const current = preview = acquirePreview(original, toValue(kind), getLoader?.());
     void current.url.then(url => {
       if (preview === current) src.value = url;
     }).catch(cause => {

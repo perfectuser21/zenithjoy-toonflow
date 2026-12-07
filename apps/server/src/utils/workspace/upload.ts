@@ -1,4 +1,5 @@
-import { constants, link, lstat, mkdir, open, readFile, realpath, unlink, writeAtomic } from "@toonflow/file";
+import { constants, createReadStream, link, lstat, mkdir, open, realpath, unlink, writeAtomic } from "@toonflow/file";
+import { createHash } from "node:crypto";
 import { dirname, relative, resolve, sep } from "node:path";
 import { getRuntimePlatform } from "@/lib/platform";
 import conf from "@/utils/conf";
@@ -7,7 +8,8 @@ import { projectQuotaRoot } from "@/utils/workspace/projectQuota";
 import { withSharedAssetVolumeQuota, withWorkspaceQuota } from "@/utils/workspace/quota";
 
 const chunkBytes = 16 * 1024 * 1024;
-const maxFileBytes = 200 * 1024 * 1024;
+const mib = 1024 * 1024;
+const maxActiveReceipts = 1024;
 const maxActiveUploads = 8;
 const slotsPerDirectory = 2;
 const uploadIdleMs = 10 * 60 * 1000;
@@ -18,15 +20,18 @@ type UploadScope =
   | { kind: "legacy"; directory: string }
   | { kind: "shared"; directory: string };
 
-type Upload = {
-  actor: string;
-  target: string;
+type Transfer = { actor: string; target: string; total: number };
+type ChunkReceipt = { offset: number; digest: string };
+
+type Upload = Transfer & {
   temporary: string;
-  total: number;
   written: number;
+  lastChunk?: ChunkReceipt;
   cleaning?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
+
+type UploadReceipt = Transfer & { lastChunk: ChunkReceipt; expires: number; identity: string };
 
 type Chunk = {
   id: string;
@@ -36,6 +41,32 @@ type Chunk = {
 };
 
 const uploads = new Map<string, Upload>();
+const receipts = new Map<string, UploadReceipt>();
+
+function targetIdentity(info: Awaited<ReturnType<typeof lstat>> | undefined) {
+  return info?.isFile() ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` : undefined;
+}
+
+function targetInfo(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+}
+
+function getReceipt(id: string) {
+  const receipt = receipts.get(id);
+  if (receipt && receipt.expires > Date.now()) return receipt;
+  receipts.delete(id);
+}
+
+function rememberReceipt(id: string, receipt: UploadReceipt) {
+  receipts.set(id, receipt);
+  if (receipts.size > maxActiveReceipts) {
+    const oldest = receipts.keys().next().value;
+    if (oldest) receipts.delete(oldest);
+  }
+}
 
 async function getUploadScope(target: string): Promise<UploadScope> {
   const data = await realpath(dirname(conf.path));
@@ -107,8 +138,9 @@ function allocateUpload(id: string, actor: string, target: string, total: number
 }
 
 export async function writeWorkspaceChunk(target: string, actor: string, chunk: Chunk, bytes: Buffer) {
-  if (chunk.total > maxFileBytes) {
-    throw Object.assign(new Error("文件超过工作区单文件 200 MB 限制"), { status: 413 });
+  const maxSize = /\.(mp4|mov|m4v)$/i.test(target) ? 512 : 200;
+  if (chunk.total > maxSize * mib) {
+    throw Object.assign(new Error(`文件超过工作区单文件 ${maxSize} MB 限制`), { status: 413 });
   }
   if (bytes.length > chunkBytes) throw Object.assign(new Error("单次上传数据不能超过 16 MB"), { status: 413 });
   if (chunk.total === 0 || (chunk.cancel ? bytes.length !== 0 : bytes.length === 0 || chunk.offset + bytes.length > chunk.total)) {
@@ -116,21 +148,29 @@ export async function writeWorkspaceChunk(target: string, actor: string, chunk: 
   }
 
   let upload = uploads.get(chunk.id);
-  if (upload && (upload.cleaning || upload.actor !== actor || upload.target !== target || upload.total !== chunk.total)) {
+  const receipt = getReceipt(chunk.id);
+  const transfer = upload ?? receipt;
+  if (upload?.cleaning || (transfer && (transfer.actor !== actor || transfer.target !== target || transfer.total !== chunk.total))) {
     throw rejectUploadConflict();
   }
   if (chunk.cancel) {
     if (upload) await discardUpload(chunk.id, upload);
     return;
   }
-  if (chunk.offset !== (upload?.written ?? 0)) throw rejectUploadConflict();
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (receipt) {
+    if (receipt.lastChunk.offset !== chunk.offset || receipt.lastChunk.digest !== digest
+      || receipt.identity !== targetIdentity(await targetInfo(target))) throw rejectUploadConflict();
+    return;
+  }
+  if (chunk.offset !== (upload?.written ?? 0)) {
+    if (upload?.lastChunk?.offset === chunk.offset && upload.lastChunk.digest === digest) return;
+    throw rejectUploadConflict();
+  }
   clearTimeout(upload?.timer);
   const first = !upload;
   try {
-    if (await lstat(target).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    })) throw Object.assign(new Error("已存在同名文件或目录"), { code: "EEXIST" });
+    if (await targetInfo(target)) throw Object.assign(new Error("已存在同名文件或目录"), { code: "EEXIST" });
 
     const scope = await getUploadScope(target);
     if (first) {
@@ -154,8 +194,11 @@ export async function writeWorkspaceChunk(target: string, actor: string, chunk: 
         await link(temporary, target).catch(async (error: NodeJS.ErrnoException) => {
           if (scope.kind !== "shared" || !["EXDEV", "ENOTSUP", "EOPNOTSUPP", "EPERM"].includes(error.code ?? "")) throw error;
           // 独立模式允许项目放在另一个磁盘，沿用普通保存的独占原子提交。
-          await writeAtomic(target, await readFile(temporary), { exclusive: true });
+          await writeAtomic(target, createReadStream(temporary), { exclusive: true });
         });
+        const identity = targetIdentity(await targetInfo(target));
+        if (!identity) throw rejectUploadConflict();
+        rememberReceipt(chunk.id, { actor, target, total: chunk.total, lastChunk: { offset: chunk.offset, digest }, identity, expires: Date.now() + uploadIdleMs });
         await discardUpload(chunk.id, active);
       }
     };
@@ -174,6 +217,7 @@ export async function writeWorkspaceChunk(target: string, actor: string, chunk: 
   }
 
   upload.written += bytes.length;
+  upload.lastChunk = { offset: chunk.offset, digest };
   if (upload.written < upload.total) {
     const incomplete = upload;
     upload.timer = setTimeout(() => { void discardUpload(chunk.id, incomplete); }, uploadIdleMs);

@@ -149,7 +149,7 @@ export function createWriteStream(path: native.PathLike, options?: BufferEncodin
   return createPathStream(path, options, "w", native.createWriteStream);
 }
 
-export async function writeAtomic(path: string, content: string | Uint8Array, options: { exclusive?: boolean; mode?: number } = {}) {
+export async function writeAtomic(path: string, content: string | Uint8Array | AsyncIterable<Uint8Array>, options: { exclusive?: boolean; mode?: number } = {}) {
   return withFileAccess([path], "write", async () => {
     const temporary = join(dirname(path), `.write-${crypto.randomUUID()}.tmp`);
     let failed = false;
@@ -157,8 +157,10 @@ export async function writeAtomic(path: string, content: string | Uint8Array, op
     try {
       const handle = await promises.open(temporary, "wx", options.mode ?? 0o600);
       created = true;
-      try { await handle.writeFile(content); }
-      catch (error) { failed = true; throw error; }
+      try {
+        if (typeof content === "string" || content instanceof Uint8Array) await handle.writeFile(content);
+        else for await (const chunk of content) await handle.writeFile(chunk);
+      } catch (error) { failed = true; throw error; }
       finally {
         await handle.close().catch(error => {
           if (!failed) throw error;
