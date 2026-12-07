@@ -2779,6 +2779,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const overwritePrompts: string[] = [];
           let replaceScript = false;
           tenantPage.on("dialog", dialog => {
+            if (dialog.type() === "beforeunload") return void dialog.accept();
             overwritePrompts.push(dialog.message());
             void (replaceScript ? dialog.accept() : dialog.dismiss());
           });
