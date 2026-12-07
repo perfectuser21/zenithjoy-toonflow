@@ -601,6 +601,7 @@ test("reference voice enrollment renders the edited script and revokes only in t
       import { Database } from "bun:sqlite";
       import { once } from "node:events";
       import { join } from "node:path";
+      import { setTimeout as delay } from "node:timers/promises";
       import { mkdir, readFile } from "@toonflow/file";
       import { createMultiTenant } from "@toonflow/multi-tenant-auth";
       import { openDatabase } from "@toonflow/multi-tenant-db";
@@ -700,12 +701,13 @@ test("reference voice enrollment renders the edited script and revokes only in t
           }
           return Response.json(snapshot);
         }
-        uploadCount++;
         assert.equal(body.audio.format, "wav");
         const audio = Buffer.from(body.audio.data, "base64");
         assert.equal(audio.toString("ascii", 0, 4), "RIFF");
         assert.equal(audio.readUInt16LE(22), 1);
         assert.equal(audio.readUInt32LE(24), 24000);
+        await delay(16_000, undefined, { signal: options.signal });
+        uploadCount++;
         status = 1;
         throw new Error("accepted upload, lost reply");
       };
@@ -806,12 +808,12 @@ test("reference voice enrollment renders the edited script and revokes only in t
       }
       process.exit(0);
     `], { cwd: server, env: { ...process.env, NODE_ENV: "production", TOONFLOW_DATA_DIR: root, TOONFLOW_PROJECT_QUOTA_ROOT: "" },
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15000 });
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 40000 });
     expect(output).toContain("Reference voice enrollment verified");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 20000);
+}, 45000);
 
 test("OpenAI image editing forwards sixteen references and rejects seventeen", () => {
   const workspace = fileURLToPath(new URL("../../../../../", import.meta.url));
