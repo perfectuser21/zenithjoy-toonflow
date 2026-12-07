@@ -1,11 +1,23 @@
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { actualPlatform } from "./platform";
+import useWorkspaceFiles, { workspaceClipTarget } from "./workspaceFiles";
 
 declare global {
   interface WindowEventMap {
     "toonflow:mobile-save": CustomEvent<{ requestId: string; saved: boolean; error?: string }>;
   }
+}
+
+const nativeDownloads = new WeakSet<HTMLAnchorElement>();
+function downloadFromUrl(url: string, fileName: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  nativeDownloads.add(link);
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 
 export default async function saveFile(content: Blob | (() => Promise<Blob>), fileName: string): Promise<boolean> {
@@ -52,35 +64,43 @@ export default async function saveFile(content: Blob | (() => Promise<Blob>), fi
   }
   const blob = typeof content === "function" ? await content() : content;
   const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  document.body.append(link);
-  link.click();
-  link.remove();
+  downloadFromUrl(url, fileName);
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   return true;
 }
 
 export function registerDownloads() {
   const pending = new WeakSet<HTMLAnchorElement>();
+  const installed = actualPlatform.isDesktop || actualPlatform.isMobile;
   function handleDownload(event: MouseEvent) {
     const link = event.composedPath().find(element => element instanceof HTMLAnchorElement && element.hasAttribute("download")) as HTMLAnchorElement | undefined;
-    if (!link?.href || event.button !== 0) return;
+    if (!link?.href || event.button !== 0 || nativeDownloads.has(link)) return;
     const url = new URL(link.href);
     if (url.origin !== window.location.origin || !["blob:", "http:", "https:"].includes(url.protocol)) return;
+    const clip = installed ? undefined : workspaceClipTarget(url);
+    if (!installed && !clip) return;
     event.preventDefault();
     if (pending.has(link) || link.getAttribute("aria-disabled") === "true") return;
     pending.add(link);
     link.dispatchEvent(new CustomEvent("downloadstate", { detail: true }));
-    // ACT: 捕获同源下载以兼容已安装节点；Android 先暂存内容，再交给系统文件选择器。
-    void saveFile(() => axios.get<Blob>(url.href, { responseType: "blob" }).then(({ data }) => data), link.download || "download").catch(error => {
+    const fileName = link.download || "download";
+    const download = async () => {
+      if (clip) {
+        const content = await useWorkspaceFiles(clip.directory).downloadClip(clip.path);
+        if (content) await saveFile(content, fileName);
+        else downloadFromUrl(url.href, fileName);
+      } else {
+        // ACT: 已安装客户端将文件交给本机系统的保存窗口。
+        await saveFile(() => axios.get<Blob>(url.href, { responseType: "blob" }).then(({ data }) => data), fileName);
+      }
+    };
+    void download().catch(error => {
       ElMessage.error(axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "保存文件失败");
     }).finally(() => {
       pending.delete(link);
       link.dispatchEvent(new CustomEvent("downloadstate", { detail: false }));
     });
   }
-  if (actualPlatform.isDesktop || actualPlatform.isMobile) document.addEventListener("click", handleDownload, true);
+  document.addEventListener("click", handleDownload, true);
   return () => document.removeEventListener("click", handleDownload, true);
 }

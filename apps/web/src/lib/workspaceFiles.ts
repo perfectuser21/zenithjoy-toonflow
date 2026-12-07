@@ -7,10 +7,16 @@ import type { WorkspaceWriteOptions } from "@toonflow/nodes-scaffold/workspaceFi
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
-const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-toonflow-workspace": "1" } });
+const workspaceFilesPath = "/api/workspaces/files";
+const workspaceReadPath = `${workspaceFilesPath}/read`;
+const workspaceHeaders = { "x-toonflow-workspace": "1" };
+const client = axios.create({ baseURL: workspaceFilesPath, headers: workspaceHeaders });
 const chunkBytes = 16 * 1024 * 1024;
 const directWriteBytes = 64 * 1024 * 1024;
 const mib = 1024 * 1024;
+const clipPartBytes = 4 * mib;
+const clipDownloadLimit = 128 * mib;
+const clipPath = /^assets\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/video\.mp4$/;
 const retryWindowMs = 3 * 60 * 1000;
 const binaryHeaders = { "Content-Type": "application/octet-stream" };
 registerApiLanguage(client);
@@ -30,7 +36,7 @@ function retryableChunkError(error: unknown) {
     : status === 502 || status === 503 || status === 504 || (status === 409 && error.response?.data?.data?.code === "EBUSY");
 }
 
-function waitForUploadRetry(delay: number, signal?: AbortSignal) {
+function waitForTransferRetry(delay: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -43,6 +49,64 @@ function waitForUploadRetry(delay: number, signal?: AbortSignal) {
     }
     signal?.addEventListener("abort", abort, { once: true });
   });
+}
+
+export function workspaceClipTarget(url: URL) {
+  if (url.origin !== window.location.origin || url.pathname !== workspaceReadPath) return;
+  const [directory] = url.searchParams.getAll("directory");
+  const [path] = url.searchParams.getAll("path");
+  if (directory && path && [...url.searchParams].length === 2 && clipPath.test(path)) return { directory, path };
+}
+
+class InterruptedClipDownload extends Error {}
+
+async function readClipPart(url: string, start: number, end: number) {
+  const response = await fetch(url, {
+    headers: { ...workspaceHeaders, Range: `bytes=${start}-${end}` },
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(45000),
+  });
+  try {
+    // ACT: 同路径形状的普通文件仍可走原生下载。
+    if (start === 0 && (response.status === 200
+      || (response.status === 416 && response.headers.get("Content-Range") === "bytes */0"))) return;
+    if ([502, 503, 504].includes(response.status)) throw new InterruptedClipDownload("网络中断，视频片段下载失败");
+    if (response.status !== 206) throw new Error(`视频片段下载失败（HTTP ${response.status}）`);
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+    if (!range) throw new Error("视频片段下载范围无效");
+    const [, actualStart, actualEnd, actualTotal] = range;
+    const total = Number(actualTotal);
+    const lastByte = Number(actualEnd);
+    if (!Number.isSafeInteger(total) || total <= start || Number(actualStart) !== start || lastByte !== Math.min(end, total - 1)) {
+      throw new Error("视频片段下载范围无效");
+    }
+    if (start === 0 && total > clipDownloadLimit) return;
+    if (total > clipDownloadLimit) throw new Error("视频片段在下载期间已变化");
+    const length = lastByte - start + 1;
+    const contentLength = response.headers.get("Content-Length");
+    if (contentLength !== null && Number(contentLength) !== length) throw new Error("视频片段下载长度无效");
+    const contents = await response.blob();
+    if (contents.size !== length) throw new InterruptedClipDownload("视频片段未完整接收");
+    return {
+      contents, lastByte, total,
+      etag: response.headers.get("ETag"),
+      modified: response.headers.get("Last-Modified"),
+    };
+  } finally {
+    if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
+  }
+}
+
+async function readClipPartWithRetry(url: string, start: number, end: number) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await readClipPart(url, start, end);
+    } catch (error) {
+      const interrupted = error instanceof InterruptedClipDownload || error instanceof TypeError
+        || (error instanceof DOMException && error.name === "TimeoutError");
+      if (!interrupted || retry === 2) throw error;
+      await waitForTransferRetry(500 * (retry + 1));
+    }
+  }
 }
 
 const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number }>();
@@ -77,6 +141,21 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   async function read(path: string, signal?: AbortSignal) {
     const { data } = await client.get<ArrayBuffer>("/read", { params: { directory: getDirectory(), path }, responseType: "arraybuffer", signal });
     return data;
+  }
+
+  async function downloadClip(path: string) {
+    const url = `${workspaceReadPath}?${new URLSearchParams({ directory: getDirectory(), path })}`;
+    const first = await readClipPartWithRetry(url, 0, clipPartBytes - 1);
+    if (!first) return;
+    const parts = [first.contents];
+    for (let start = first.lastByte + 1; start < first.total; start += clipPartBytes) {
+      const part = await readClipPartWithRetry(url, start, Math.min(start + clipPartBytes, first.total) - 1);
+      if (!part || part.total !== first.total || part.etag !== first.etag || part.modified !== first.modified) {
+        throw new Error("视频片段在下载期间已变化");
+      }
+      parts.push(part.contents);
+    }
+    return new Blob(parts, { type: first.contents.type || "video/mp4" });
   }
 
   async function normalizeVideo(path: string, signal?: AbortSignal, mode?: "preview") {
@@ -140,7 +219,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
         .then(({ data }) => URL.createObjectURL(mimeType ? new Blob([data], { type: mimeType }) : data));
       const url = /^(video|audio)\//i.test(mimeType ?? "")
         ? canUseDirectMediaUrls().then(allowed => allowed
-          ? `/api/workspaces/files/read?${new URLSearchParams({ directory, path })}` : readBlob())
+          ? `${workspaceReadPath}?${new URLSearchParams({ directory, path })}` : readBlob())
         : readBlob();
       entry = { directory, path, url, users: 0 };
       fileUrls.set(key, entry);
@@ -235,7 +314,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
                 do {
                   const remaining = retryUntil - Date.now();
                   if (remaining <= 0) throw new Error("网络连接中断时间过长，请重新上传", { cause: error });
-                  await waitForUploadRetry(Math.min(delay, remaining), signal);
+                  await waitForTransferRetry(Math.min(delay, remaining), signal);
                   delay = Math.min(2 * delay, 5000);
                 } while (!navigator.onLine);
               }
@@ -300,5 +379,5 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, normalizeVideo, downloadMashupZip, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
+  return { list, read, downloadClip, normalizeVideo, downloadMashupZip, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
 }
