@@ -91,6 +91,7 @@ import {
 } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
+import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
 import type { ScriptVoicePreview } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import scriptVoicePanel from "./scriptVoicePanel.vue";
 import {
@@ -111,7 +112,7 @@ defineOptions({
   inheritAttrs: false,
   icon: IconFileText,
   handles: [
-    { id: "video", type: "target", dataType: "VIDEO", label: "参考视频" },
+    { id: scriptVideoInput, type: "target", dataType: "VIDEO", label: "参考视频" },
     { id: "text", type: "target", dataType: "STRING", label: "已有稿件" },
     { id: "materials", type: "target", dataType: "VIDEO", label: "混剪素材" },
     { id: "result", type: "source", dataType: "VIDEO", label: "混剪成片" },
@@ -189,7 +190,7 @@ watch(materialAssignments, value => { nodeData.scriptMaterialAssignments = value
 const busy = computed(() => !!controller.value || loadingModels.value);
 const connectedText = computed(() => inputs.getTargetValues(id, "text").flatMap(input => input.dataType === "STRING" && typeof input.value === "string" ? [input.value] : []).join("\n\n"));
 const videoSource = computed<NodeMediaValue | undefined>(() => {
-  const input = inputs.getTargetValues(id, "video")[0];
+  const input = inputs.getTargetValues(id, scriptVideoInput)[0];
   return input?.dataType === "VIDEO" && input.value && typeof input.value === "object" ? input.value as NodeMediaValue : undefined;
 });
 const sourceMismatch = computed(() => document.value?.source.kind === "video"
@@ -206,7 +207,27 @@ watch([() => videoSource.value?.url, () => videoSource.value?.revision], () => {
 }, { flush: "sync", immediate: true });
 const validateOnFocus = () => { void validateVideoSource(); };
 onMounted(() => window.addEventListener("focus", validateOnFocus));
+const scriptExtractors = useScriptExtractors();
+const extractScript = async (sourceId: string) => {
+  if (savedDocumentError || controller.value) return;
+  const input = inputs.getTargetValues(id, scriptVideoInput)[0];
+  const source = videoSource.value;
+  if (input?.source !== sourceId || input.sourceHandle !== "video" || !source) {
+    showError(new Error("参考视频连接已变化，请重新提取文案"));
+    return;
+  }
+  const draft = document.value;
+  if (draft?.source.kind === "video" && draft.source.path === source.url) {
+    const revision = await validateVideoSource();
+    if (!revision || draft.source.revision === revision || document.value !== draft) return;
+    const latestInput = inputs.getTargetValues(id, scriptVideoInput)[0];
+    if (latestInput?.source !== sourceId || latestInput.sourceHandle !== "video") return;
+  }
+  await transcribeVideo();
+};
+scriptExtractors.set(node, extractScript);
 onScopeDispose(() => {
+  if (scriptExtractors.get(node) === extractScript) scriptExtractors.delete(node);
   controller.value?.abort();
   sourceValidation++;
   window.removeEventListener("focus", validateOnFocus);
@@ -220,6 +241,7 @@ async function validateVideoSource() {
     const revision = await getContentRevision(await files.getWorkspaceFiles().read(source.url));
     if (request === sourceValidation && videoSource.value?.url === source.url && videoSource.value?.revision === source.revision) {
       validatedVideoRevision.value = revision;
+      return revision;
     }
   } catch (error) {
     if (request === sourceValidation) {

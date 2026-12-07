@@ -93,6 +93,7 @@ import { ElButton, ElDialog, ElMessage, ElMessageBox, ElProgress } from "element
 import { useNodeFiles, useNodeFfmpeg, useNodeEvent, type WorkspaceFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { processVideo } from "@toonflow/node-shared/videoProcessing";
+import { scriptEditorNodeType, scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
 import { canClearUnsubmittedTrim } from "./trimNotSubmitted";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
@@ -107,6 +108,7 @@ const loadFfmpeg = useNodeFfmpeg();
 const nodeEvent = useNodeEvent();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
+const scriptExtractors = useScriptExtractors();
 const actionLabels = { extractAudio: "提取音轨", separate: "分离音视频", trim: "截取片段" };
 const action = ref<keyof typeof actionLabels>("trim");
 const visible = ref(false);
@@ -127,6 +129,7 @@ const { src: playbackSrc, preparing: preparingPreview, error: previewError, hand
 const processing = ref(false);
 const trimQueued = ref(false);
 const creatingAnalysis = ref(false);
+const extractingScript = ref(false);
 const cancelling = ref(false);
 const cancelLabel = computed(() => action.value === "trim" && accountMode.value === "customer" ? "停止等待" : "取消处理");
 const progressLabel = computed(() => cancelling.value ? `正在${cancelLabel.value}…` : trimQueued.value ? "已排队，等待截取…" : "正在处理视频…");
@@ -305,7 +308,68 @@ async function createFrameAnalysis(guided = false) {
   }
 }
 
-defineExpose({ open, processing, backgroundProgress, cancel, createFrameAnalysis, creatingAnalysis });
+async function openScriptEditor() {
+  const source = props.file;
+  if (!source || props.disabled || processing.value || extractingScript.value) return;
+  const canvasId = getCanvas?.()?.id;
+  const sourceIsCurrent = () => getCanvas?.()?.id === canvasId && findNode(node.id) === node
+    && props.file?.url === source.url && props.file?.revision === source.revision;
+  extractingScript.value = true;
+  try {
+    if (!canvasId || !sourceIsCurrent()) throw new Error("画布或视频已变化，请重新操作");
+    if (!nodeTypes?.value?.[scriptEditorNodeType]) throw new Error("请先启用文案编辑节点插件");
+
+    const inputs = getEdges.value.filter(edge => edge.targetHandle === scriptVideoInput);
+    let editor = inputs
+      .filter(edge => edge.source === node.id && edge.sourceHandle === "video"
+        && !inputs.some(input => input.target === edge.target && (input.source !== node.id || input.sourceHandle !== "video")))
+      .map(edge => findNode(edge.target))
+      .find(target => target?.type === scriptEditorNodeType);
+
+    if (!editor) {
+      const id = crypto.randomUUID();
+      const x = node.computedPosition.x + (node.dimensions.width || 320) + 80;
+      const width = 440;
+      let y = node.computedPosition.y;
+      for (const other of [...getNodes.value].sort((left, right) => left.computedPosition.y - right.computedPosition.y)) {
+        const position = other.computedPosition;
+        if (position.x < x + width && position.x + (other.dimensions.width || 320) > x
+          && position.y < y + 360 && position.y + (other.dimensions.height || 300) > y) {
+          y = position.y + (other.dimensions.height || 300) + 40;
+        }
+      }
+      await batchHistory(async () => {
+        addNodes({ id, type: scriptEditorNodeType, position: { x, y }, data: { label: "文案编辑" } });
+        await nextTick();
+        if (!sourceIsCurrent() || !findNode(id)) {
+          removeNodes(id, true, false);
+          throw new Error("画布或视频已变化，请重新操作");
+        }
+        addEdges({ id: crypto.randomUUID(), source: node.id, sourceHandle: "video", target: id, targetHandle: scriptVideoInput });
+      });
+      editor = findNode(id);
+    }
+
+    if (!editor || !sourceIsCurrent()) return;
+    removeSelectedElements();
+    addSelectedNodes([editor]);
+    nodesSelectionActive.value = false;
+    await nextTick();
+    if (!sourceIsCurrent() || findNode(editor.id) !== editor) return;
+    const extract = scriptExtractors.get(editor);
+    if (!extract) throw new Error("文案编辑尚未就绪，请重新提取");
+    await Promise.all([
+      extract(node.id),
+      fitView({ nodes: [editor.id], padding: 0.3, maxZoom: 1 }),
+    ]);
+  } catch (error) {
+    showNodeError(error, "提取文案失败");
+  } finally {
+    extractingScript.value = false;
+  }
+}
+
+defineExpose({ open, processing, backgroundProgress, cancel, createFrameAnalysis, creatingAnalysis, openScriptEditor, extractingScript });
 
 function readDuration(event: Event) {
   if (!handleLoaded(event)) return;
