@@ -1074,6 +1074,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     let trimReview: { request: { directory: string; operationId: string; source: string; start: number; end: number }; state: "notFound" | "queued" | "ready" } | undefined;
     let trimChecks = 0;
     let trimSubmissions = 0;
+    let dropUploadReceipt = false;
+    let droppedUploadReceipts = 0;
     gateway.use((req, res, next) => {
       if (ordinaryWeb) res.locals.multiTenantWeb = true;
       for (const { cookie, assertion } of staff.values()) {
@@ -1083,6 +1085,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         res.once("finish", () => prepareResponses.push(res.statusCode));
       }
       if (ordinaryWeb && req.method === "POST" && req.path === "/api/ffmpeg/trim") trimSubmissions++;
+      if (dropUploadReceipt && req.method === "PUT" && req.path === "/api/workspaces/files/write"
+        && typeof req.query.path === "string" && req.query.path.startsWith("assets/uploadForScript/")) {
+        const end = res.end;
+        res.end = function (...args: unknown[]) {
+          if (res.statusCode !== 200) return Reflect.apply(end, this, args);
+          dropUploadReceipt = false;
+          droppedUploadReceipts++;
+          return res.destroy();
+        };
+      }
       if (req.method === "GET" && req.path === "/api/workspaces/files/mashupZip") {
         nativeDownloadPaths.push(req.originalUrl);
         const index = nativeDownloads.push(0) - 1;
@@ -2342,10 +2354,38 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             } });
           });
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+          let droppedCanvasWrites = 0;
+          let competingWrite: Promise<void> | undefined;
+          await tenantPage.setRequestInterception(true);
+          tenantPage.on("request", request => {
+            const url = new URL(request.url());
+            const canvasWrite = request.method() === "PUT" && url.pathname === "/api/workspaces/files/write" && url.searchParams.get("path") === "旧画布.json";
+            const payload = canvasWrite ? request.postData() : undefined;
+            if (!droppedCanvasWrites && payload?.includes("assets/uploadForScript/")) {
+              droppedCanvasWrites++;
+              return void request.abort("connectionreset");
+            }
+            if (!competingWrite && payload?.includes("另一页保存时的本地改稿")) {
+              const saved = JSON.parse(payload);
+              saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.label = "另一页保存的视频名称";
+              competingWrite = writeFile(customerCanvas, JSON.stringify(saved)).then(() => request.abort("connectionreset"));
+              return;
+            }
+            void request.continue();
+          });
           const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
           if (!extractionInput) throw new Error("视频上传入口未就绪");
+          dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
+          await extractScript.wait();
+          await waitForSaved(async () => {
+            const { nodes } = JSON.parse(await readFile(customerCanvas, "utf8"));
+            return nodes.find((node: { id: string }) => node.id === "uploadForScript")?.data.outputs?.video?.value?.url;
+          });
+          expect(droppedUploadReceipts).toBe(1);
+          expect(droppedCanvasWrites).toBe(1);
+          await tenantPage.reload({ waitUntil: "domcontentloaded" });
           await extractScript.click();
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
@@ -2390,6 +2430,15 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           expect(overwritePrompts).toEqual(Array(2).fill("新来源会替换当前原稿和改稿。确认继续？"));
           expect(replacementDraft.originalText).toBe("这是视频里的原文案。");
+          await tenantPage.locator(editedScript).setTimeout(8000).fill("另一页保存时的本地改稿");
+          await tenantPage.waitForSelector('xpath=//*[@role="alert" and contains(.,"画布已被其他页面更新")]', { visible: true, timeout: 8000 });
+          await competingWrite;
+          await tenantPage.locator(editedScript).fill("冲突后保留的本地修改");
+          await tenantPage.locator('xpath=//button[normalize-space(.)="保存画布"]').click();
+          await tenantPage.waitForSelector('xpath=//button[normalize-space(.)="保存画布" and not(@disabled)]', { visible: true, timeout: 8000 });
+          const concurrentCanvas = JSON.parse(await readFile(customerCanvas, "utf8"));
+          expect(concurrentCanvas.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.label).toBe("另一页保存的视频名称");
+          expect(await tenantPage.$eval(editedScript, element => Reflect.get(element, "value"))).toBe("冲突后保留的本地修改");
         }
         const result = await tenantPage.evaluate(async () => {
           const headers = { "x-toonflow-workspace": "1" };

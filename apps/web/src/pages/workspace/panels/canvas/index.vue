@@ -749,19 +749,51 @@ let savePaused = false;
 let saveCancelled = false;
 let changedWhilePaused = false;
 let saveRevision = 0;
+let saveConflict: { directory: string; fileName: string; error: Error } | undefined;
+function isCanvasSaveNetworkError(error: unknown) {
+  return axios.isAxiosError(error) && error.code === axios.AxiosError.ERR_NETWORK && !error.response;
+}
+
 const saveCanvas = debounce((directory: string, fileName: string) => {
-  const flow = toObject();
+  const { nodes, edges, viewport } = toObject();
+  const text = `${JSON.stringify({ toonflowCanvas: true, nodes, edges, viewport }, null, 2)}\n`;
   const revision = saveRevision;
-  // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；不处理多个客户端的并发编辑。
+  // ACT: 保存按顺序完成，重试仍绑定该次保存开始前的磁盘版本。
   saving = saving.then(async () => {
+    if (saveConflict?.directory === directory && saveConflict.fileName === fileName) {
+      saveError = saveConflict.error;
+      return;
+    }
     try {
-      await useWorkspaceFiles(directory).writeJson(fileName, { toonflowCanvas: true, nodes: flow.nodes, edges: flow.edges, viewport: flow.viewport });
+      const files = useWorkspaceFiles(directory);
+      const before = await files.readTextSnapshot(fileName);
+      if (saveCancelled) return;
+      const commit = () => files.writeTextSnapshot(fileName, text, { revision: before.revision, encoding: "utf-8" });
+      await commit().catch(async (error: unknown) => {
+        if (!isCanvasSaveNetworkError(error) || saveCancelled) throw error;
+        await new Promise<void>(resolve => setTimeout(resolve, 250));
+        if (saveCancelled) throw error;
+        const current = await files.readTextSnapshot(fileName);
+        if (current.text === text) return;
+        if (current.revision !== before.revision) {
+          const error = new Error("画布已被其他页面更新，本次修改仍在当前页面。");
+          saveConflict = { directory, fileName, error };
+          throw error;
+        }
+        if (saveCancelled) throw error;
+        await commit();
+      });
       saveError = undefined;
       canvasSaveError.value = "";
       if (revision === saveRevision) canvasDirty.value = false;
     } catch (err) {
-      saveError = err;
-      canvasSaveError.value = await describeCanvasFailure("save", err, "画布保存失败");
+      if (axios.isAxiosError(err) && err.response?.status === 409 && err.response.data?.data?.code === "ESTALE") {
+        const error = new Error("画布已被其他页面更新，本次修改仍在当前页面。", { cause: err });
+        saveConflict = { directory, fileName, error };
+        err = error;
+      }
+      saveError = isCanvasSaveNetworkError(err) ? new Error("画布保存未确认，请点击「保存画布」重试。", { cause: err }) : err;
+      canvasSaveError.value = await describeCanvasFailure("save", saveError, "画布保存失败");
       ElMessage.error(canvasSaveError.value);
     }
   });

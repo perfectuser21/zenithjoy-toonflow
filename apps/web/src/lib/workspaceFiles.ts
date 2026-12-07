@@ -3,6 +3,7 @@ import { actualPlatform } from "./platform";
 import { toValue, type MaybeRefOrGetter } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
+import type { WorkspaceWriteOptions } from "@toonflow/nodes-scaffold/workspaceFiles";
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
@@ -168,26 +169,39 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data.data.revision;
   }
 
-  async function write(path: string, content: string | Blob | ArrayBuffer, exclusive = false, signal?: AbortSignal) {
+  async function write(path: string, content: string | Blob | ArrayBuffer, exclusive = false, signal?: AbortSignal, options?: WorkspaceWriteOptions) {
     const directory = getDirectory();
     const params = { directory, path, exclusive };
     const total = typeof content === "string" ? 0 : "size" in content ? content.size : content.byteLength;
-    if (exclusive && typeof content !== "string" && total > directWriteBytes) {
-      if (total > maxFileBytes) throw new Error("文件超过工作区单文件 200 MB 限制");
-      const uploadId = crypto.randomUUID();
-      try {
-        for (let offset = 0; offset < total; offset += chunkBytes) {
-          signal?.throwIfAborted();
-          const chunk = content.slice(offset, offset + chunkBytes);
-          await client.put("/write", chunk, { params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders });
+    let finalWrite = true;
+    try {
+      if (exclusive && typeof content !== "string" && total > directWriteBytes) {
+        if (total > maxFileBytes) throw new Error("文件超过工作区单文件 200 MB 限制");
+        const uploadId = crypto.randomUUID();
+        try {
+          for (let offset = 0; offset < total; offset += chunkBytes) {
+            signal?.throwIfAborted();
+            const chunk = content.slice(offset, offset + chunkBytes);
+            finalWrite = offset + chunkBytes >= total;
+            await client.put("/write", chunk, { params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders });
+          }
+        } catch (error) {
+          // 服务端也会回收中断上传，撤销请求失败时仍交回原始上传错误。
+          void client.put("/write", null, { params: { ...params, uploadId, offset: 0, total, uploadCancel: true }, headers: binaryHeaders, timeout: 5000 }).catch(() => {});
+          throw error;
         }
-      } catch (error) {
-        // 服务端也会回收中断上传，撤销请求失败时仍交回原始上传错误。
-        void client.put("/write", null, { params: { ...params, uploadId, offset: 0, total, uploadCancel: true }, headers: binaryHeaders, timeout: 5000 }).catch(() => {});
-        throw error;
+      } else {
+        await client.put("/write", content, { params, signal, headers: binaryHeaders });
       }
-    } else {
-      await client.put("/write", content, { params, signal, headers: binaryHeaders });
+    } catch (error) {
+      if (!options?.confirmNewFileOnDisconnect || !exclusive || !total || !finalWrite || signal?.aborted
+        || !axios.isAxiosError(error) || error.code !== "ERR_NETWORK" || error.response) throw error;
+      // 独占上传收齐后才原子发布目标文件。确认响应丢失时，只核对已提交文件。
+      const receipt = await client.get<ArrayBuffer>("/read", {
+        params: { directory, path }, signal, timeout: 2500, responseType: "arraybuffer", headers: { Range: "bytes=0-0" },
+      }).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (receipt?.status !== 206 || receipt.headers["content-range"] !== `bytes 0-0/${total}`) throw error;
     }
     invalidateUrls(directory, path);
   }
