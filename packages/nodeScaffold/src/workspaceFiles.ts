@@ -2,6 +2,8 @@ import { inject, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { NodeMediaValue } from "./values";
 import { useNodePreviewReady } from "./useNodePreviewReady";
 
+export type WorkspaceWriteOptions = { confirmNewFileOnDisconnect?: boolean };
+
 export interface WorkspaceFiles {
   list(path?: string): Promise<{ directory: string; entries: { name: string; path: string; type: "file" | "directory" }[] }>;
   read(path: string, signal?: AbortSignal): Promise<ArrayBuffer>;
@@ -12,7 +14,7 @@ export interface WorkspaceFiles {
   readTextSnapshot(path: string): Promise<{ text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" }>;
   writeTextSnapshot(path: string, text: string, snapshot: { revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" }): Promise<string>;
   readJson<T = unknown>(path: string): Promise<T>;
-  write(path: string, content: string | Blob | ArrayBuffer, exclusive?: boolean): Promise<void>;
+  write(path: string, content: string | Blob | ArrayBuffer, exclusive?: boolean, signal?: AbortSignal, options?: WorkspaceWriteOptions): Promise<void>;
   writeJson(path: string, data: unknown, exclusive?: boolean): Promise<void>;
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
@@ -33,7 +35,7 @@ export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file
   }
   const extension = file.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
   const path = `${directory}/${crypto.randomUUID()}${extension}`;
-  await files.write(path, file, true);
+  await files.write(path, file, true, undefined, { confirmNewFileOnDisconnect: true });
   return path;
 }
 
