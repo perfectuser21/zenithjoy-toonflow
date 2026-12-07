@@ -1574,6 +1574,17 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const waitPreviewRemoved = async () => generating.page.waitForSelector(voicePlayback, { hidden: true, timeout: 5000 });
     expect(await generating.page.$eval(voiceModelSelector, element => Reflect.get(element, "value")))
       .toBe(JSON.stringify(["volcengineTts", "volcanoTts"]));
+    let interruptedAudioReads = 0;
+    const interruptPreviewRead = (request: import("puppeteer-core").HTTPRequest) => {
+      const url = new URL(request.url());
+      if (!interruptedAudioReads && url.pathname === "/api/workspaces/files/read" && /\.mp3$/.test(url.searchParams.get("path") ?? "")) {
+        interruptedAudioReads++;
+        return void request.abort("connectionreset");
+      }
+      void request.continue();
+    };
+    await generating.page.setRequestInterception(true);
+    generating.page.on("request", interruptPreviewRead);
     await createVoicePreview();
     expect(voiceRequests).toEqual([
       { text: "别再把时间浪费在反复返工上", voice: "BV001_streaming" },
@@ -1581,6 +1592,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     ]);
     await listen(0, 0.55);
     await listen(1, 0.85);
+    expect(interruptedAudioReads).toBe(1);
+    generating.page.off("request", interruptPreviewRead);
+    await generating.page.setRequestInterception(false);
     await generating.page.locator(scriptEditorNode + " .segments li:first-child textarea").fill("修改后再配音");
     await waitPreviewRemoved();
     await createVoicePreview();
@@ -2602,6 +2616,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             } });
           });
           let droppedCanvasWrites = 0;
+          let interruptedUploadFolders = 0;
+          const uploadedChunkAttempts: [string | null, string | null][] = [];
           let competingWrite: Promise<void> | undefined;
           const delayedNodeRequests: (() => void)[] = [];
           let delayOptionalNode = true;
@@ -2609,6 +2625,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.setRequestInterception(true);
           tenantPage.on("request", request => {
             const url = new URL(request.url());
+            if (!interruptedUploadFolders && url.pathname === "/api/workspaces/files/mkdir"
+              && request.postData()?.includes('"path":"assets/uploadForScript"')) {
+              interruptedUploadFolders++;
+              return void request.abort("connectionreset");
+            }
+            if (request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
+              && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
+              uploadedChunkAttempts.push([url.searchParams.get("uploadId"), url.searchParams.get("offset")]);
+              if (uploadedChunkAttempts.length === 1) return void request.abort("connectionreset");
+            }
             if (url.pathname === "/api/nodes/files") {
               const name = url.searchParams.get("name");
               if (name === "videoNode") videoNodeRequests++;
@@ -2651,6 +2677,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             return nodes.find((node: { id: string }) => node.id === "uploadForScript")?.data.outputs?.video?.value?.url;
           });
           expect(droppedUploadReceipts).toBe(1);
+          expect(interruptedUploadFolders).toBe(1);
+          expect(uploadedChunkAttempts[0]?.[0]).toMatch(/^[a-f0-9-]{36}$/);
+          expect(uploadedChunkAttempts.slice(0, 3)).toEqual(Array.from({ length: 3 }, () => [uploadedChunkAttempts[0]?.[0], "0"]));
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
