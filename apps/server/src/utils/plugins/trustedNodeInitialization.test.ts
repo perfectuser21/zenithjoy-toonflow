@@ -2317,6 +2317,53 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const savedOutput = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find((node: { id: string }) => node.id === completedSwap.job.outputId);
           expect(savedOutput?.data).toMatchObject({ label: "换品成片", outputs: { video: { value: { url: swapOutput } } } });
           swapFixture = undefined;
+
+          await tenantPage.close();
+          const extractionCanvas = {
+            toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
+            nodes: [{ id: "uploadForScript", type: "remote-videoNode", position: { x: 130, y: 200 }, data: {} }],
+          };
+          await writeFile(customerCanvas, JSON.stringify(extractionCanvas));
+          tenantPage = await newTenantPage();
+          await tenantPage.evaluateOnNewDocument(() => {
+            Object.defineProperty(globalThis, "SpeechRecognition", { configurable: true, value: class {
+              onstart?: () => void;
+              onend?: () => void;
+              onresult?: (event: { results: { isFinal: boolean; 0: { transcript: string } }[] }) => void;
+              start(track: { kind: string; readyState: string }) {
+                if (track?.kind !== "audio" || track.readyState !== "live") throw new Error("应识别视频的音频轨道");
+                queueMicrotask(() => this.onstart?.());
+              }
+              stop() {
+                this.onresult?.({ results: [{ isFinal: true, 0: { transcript: "这是视频里的原文案。" } }] });
+                this.onend?.();
+              }
+              abort() {}
+            } });
+          });
+          await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+          const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
+          if (!extractionInput) throw new Error("视频上传入口未就绪");
+          await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
+          const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
+          await extractScript.click();
+          const editedScript = ".scriptEditor .segments textarea";
+          await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
+          await tenantPage.locator('button[aria-label="适应视图"]').click();
+          const overwritePrompts: string[] = [];
+          tenantPage.on("dialog", dialog => { overwritePrompts.push(dialog.message()); void dialog.dismiss(); });
+          await extractScript.click();
+          const extraction = await waitForSaved(async () => {
+            const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
+            const editors = saved.nodes.filter((node: { type: string }) => node.type === "remote-scriptEditorNode");
+            return editors[0]?.data.scriptEditor?.segments?.[0]?.text === "这是用户改过的文案。" ? { saved, editors } : undefined;
+          });
+          expect(extraction.editors).toHaveLength(1);
+          expect(extraction.saved.edges).toEqual([expect.objectContaining({
+            source: "uploadForScript", sourceHandle: "video", target: extraction.editors[0].id, targetHandle: "video",
+          })]);
+          expect(extraction.editors[0].data.scriptEditor.originalText).toBe("这是视频里的原文案。");
+          expect(overwritePrompts).toEqual([]);
         }
         const result = await tenantPage.evaluate(async () => {
           const headers = { "x-toonflow-workspace": "1" };
