@@ -2577,7 +2577,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.close();
           const transcriptionExecutable = join(root, "speechRecognizer");
           const transcriptionModel = join(root, "speechModel");
-          await writeFile(transcriptionExecutable, "#!/bin/sh\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
+          await writeFile(transcriptionExecutable, "#!/bin/sh\nsleep 11\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
           await writeFile(transcriptionModel, "offline model fixture");
           const extractionCanvas = {
             toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
@@ -2655,13 +2655,70 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
+          await tenantPage.evaluate(() => {
+            const fetchOriginal = globalThis.fetch;
+            Reflect.set(globalThis, "transcriptionFixtureResult", new Promise<string>((resolve, reject) => {
+              Reflect.set(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+                const response = await fetchOriginal(...args);
+                if (new URL(response.url).pathname === "/api/workspaces/transcribe") {
+                  Reflect.set(globalThis, "fetch", fetchOriginal);
+                  void response.clone().text().then(resolve, reject);
+                }
+                return response;
+              });
+            }));
+          });
           const transcription = tenantPage.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/transcribe");
           await extractScript.click();
           const transcriptionResponse = await transcription;
           expect(transcriptionResponse.status()).toBe(200);
-          expect(await transcriptionResponse.json()).toMatchObject({
-            data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") },
+          expect(transcriptionResponse.headers()["content-type"]).toContain("text/event-stream");
+          expect(transcriptionResponse.headers()["x-accel-buffering"]).toBe("no");
+          const transcriptStream = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureResult") as Promise<string>);
+          expect(transcriptStream).toStartWith(": ready\n\n: waiting\n\n");
+          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith("data: "));
+          expect(JSON.parse(transcriptEvent?.slice(6) ?? "null")).toMatchObject({
+            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") } },
           });
+          const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
+            (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
+          const canceledExecutable = join(root, "cancelSpeechRecognizer");
+          await writeFile(canceledExecutable, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
+          process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = canceledExecutable;
+          const streamOutcomes = await tenantPage.evaluate(async (directory, path) => {
+            const headers = { "content-type": "application/json", "x-toonflow-workspace": "1", accept: "text/event-stream" };
+            const request = (revision?: string) => JSON.stringify({ directory, path, revision });
+            const controller = new AbortController();
+            const response = await fetch("/api/workspaces/transcribe", { method: "POST", headers, body: request(), signal: controller.signal });
+            const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+            let pending = "";
+            while (!pending.includes(": waiting\n\n")) {
+              const next = await reader.read();
+              if (next.done) throw new Error("转写提前结束");
+              pending += next.value;
+            }
+            controller.abort();
+            await reader.cancel().catch(() => {});
+            const wrongRevision = "0".repeat(64);
+            const deadline = Date.now() + 6000;
+            while (Date.now() < deadline) {
+              const checked = await fetch("/api/workspaces/transcribe", { method: "POST", headers, body: request(wrongRevision) });
+              const result = await checked.text();
+              const frame = result.split("\n").find(line => line.startsWith("data: "));
+              const streamedStatus = JSON.parse(frame?.slice(6) ?? "null")?.result.code;
+              if (streamedStatus === 429) {
+                await new Promise(resolve => setTimeout(resolve, 150));
+                continue;
+              }
+              const json = await fetch("/api/workspaces/transcribe", {
+                method: "POST", headers: { ...headers, accept: "application/json" }, body: request(wrongRevision),
+              });
+              const body = await json.json() as { code: number };
+              return { pending, streamedStatus, jsonStatus: json.status, jsonCode: body.code };
+            }
+            throw new Error("取消转写后没有释放处理名额");
+          }, customerProject.directory, uploaded.url);
+          expect(streamOutcomes).toEqual({ pending: ": ready\n\n: waiting\n\n", streamedStatus: 409, jsonStatus: 409, jsonCode: 409 });
           delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
           delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
           const editedScript = ".scriptEditor .segments textarea";

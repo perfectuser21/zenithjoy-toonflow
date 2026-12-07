@@ -111,6 +111,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { IconFileText } from "@tabler/icons-vue";
+import { EventSourceParserStream } from "eventsource-parser/stream";
 import {
   getNodeModelIdentity,
   getNodeModelKey,
@@ -359,19 +360,37 @@ async function transcribeVideo() {
 }
 
 const transcriptionResponse = z.object({
-  data: z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  code: z.number().optional(),
+  data: z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) }).nullish(),
   message: z.string().optional(),
 });
+
+async function readTranscription(response: Response) {
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    return transcriptionResponse.safeParse(await response.json().catch(() => undefined));
+  }
+  if (!response.body) throw new Error("服务器未返回视频转写数据流");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
+  try {
+    const { done, value } = await reader.read();
+    if (done) throw new Error("视频转写连接中断，请重试");
+    return transcriptionResponse.safeParse(JSON.parse(value.data).result);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 async function getVideoTranscript(source: NodeMediaValue, directory: string, signal: AbortSignal) {
   if (/^assets\/.+\.(?:mp4|mov|m4v)$/i.test(source.url)) {
     const response = await fetch("/api/workspaces/transcribe", {
-      method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+      method: "POST", headers: { "Accept": "text/event-stream", "Content-Type": "application/json", "x-toonflow-workspace": "1" },
       body: JSON.stringify({ directory, path: source.url, revision: source.revision }), signal,
     });
-    const result = transcriptionResponse.safeParse(await response.json().catch(() => undefined));
-    if (response.ok && result.success && result.data.data) return result.data.data;
-    if (response.status !== 503 || !isBrowserAudioAsrSupported()) {
+    const result = await readTranscription(response);
+    const status = result.success && result.data.code !== undefined ? result.data.code : response.status;
+    if (status === 200 && result.success && result.data.data) return result.data.data;
+    if (status !== 503 || !isBrowserAudioAsrSupported()) {
       throw new Error(result.success && result.data.message || "服务器转写失败，请重试");
     }
   }
