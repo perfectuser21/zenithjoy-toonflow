@@ -1574,6 +1574,17 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const waitPreviewRemoved = async () => generating.page.waitForSelector(voicePlayback, { hidden: true, timeout: 5000 });
     expect(await generating.page.$eval(voiceModelSelector, element => Reflect.get(element, "value")))
       .toBe(JSON.stringify(["volcengineTts", "volcanoTts"]));
+    let interruptedAudioReads = 0;
+    const interruptPreviewRead = (request: import("puppeteer-core").HTTPRequest) => {
+      const url = new URL(request.url());
+      if (!interruptedAudioReads && url.pathname === "/api/workspaces/files/read" && /\.mp3$/.test(url.searchParams.get("path") ?? "")) {
+        interruptedAudioReads++;
+        return void request.abort("connectionreset");
+      }
+      void request.continue();
+    };
+    await generating.page.setRequestInterception(true);
+    generating.page.on("request", interruptPreviewRead);
     await createVoicePreview();
     expect(voiceRequests).toEqual([
       { text: "别再把时间浪费在反复返工上", voice: "BV001_streaming" },
@@ -1581,6 +1592,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     ]);
     await listen(0, 0.55);
     await listen(1, 0.85);
+    expect(interruptedAudioReads).toBe(1);
+    generating.page.off("request", interruptPreviewRead);
+    await generating.page.setRequestInterception(false);
     await generating.page.locator(scriptEditorNode + " .segments li:first-child textarea").fill("修改后再配音");
     await waitPreviewRemoved();
     await createVoicePreview();
@@ -2602,6 +2616,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             } });
           });
           let droppedCanvasWrites = 0;
+          let interruptedUploadFolders = 0;
+          const uploadedChunkAttempts: [string | null, string | null][] = [];
           let competingWrite: Promise<void> | undefined;
           const delayedNodeRequests: (() => void)[] = [];
           let delayOptionalNode = true;
@@ -2609,6 +2625,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.setRequestInterception(true);
           tenantPage.on("request", request => {
             const url = new URL(request.url());
+            if (!interruptedUploadFolders && url.pathname === "/api/workspaces/files/mkdir"
+              && request.postData()?.includes('"path":"assets/uploadForScript"')) {
+              interruptedUploadFolders++;
+              return void request.abort("connectionreset");
+            }
+            if (request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
+              && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
+              uploadedChunkAttempts.push([url.searchParams.get("uploadId"), url.searchParams.get("offset")]);
+              if (uploadedChunkAttempts.length === 1) return void request.abort("connectionreset");
+            }
             if (url.pathname === "/api/nodes/files") {
               const name = url.searchParams.get("name");
               if (name === "videoNode") videoNodeRequests++;
@@ -2639,8 +2665,29 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.keyboard.press("Escape");
           const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
           if (!extractionInput) throw new Error("视频上传入口未就绪");
+          const occupyUploadSlots = (directory: string, uploadIds: string[], cancel: boolean) => Promise.all(uploadIds.map(async (uploadId, index) => {
+            const query = new URLSearchParams({
+              directory, path: `assets/occupied-slot-${index}.mp4`, exclusive: "true", uploadId, offset: "0", total: "2",
+            });
+            if (cancel) query.set("uploadCancel", "true");
+            const response = await fetch("/api/workspaces/files/write?" + query, {
+              method: "PUT", headers: { "x-toonflow-workspace": "1", "content-type": "application/octet-stream" },
+              body: new Uint8Array(cancel ? 0 : 1),
+            });
+            return response.status;
+          }));
+          const uploadIds = [randomUUID(), randomUUID()];
+          expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, false)).toEqual([200, 200]);
+          const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
+            && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
+          try {
+            expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
+            await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
+          } finally {
+            expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, true)).toEqual([200, 200]);
+          }
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
           await extractScript.wait();
           expect(delayedNodeRequests.length).toBeGreaterThan(0);
@@ -2651,6 +2698,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             return nodes.find((node: { id: string }) => node.id === "uploadForScript")?.data.outputs?.video?.value?.url;
           });
           expect(droppedUploadReceipts).toBe(1);
+          expect(interruptedUploadFolders).toBe(1);
+          const firstChunk = uploadedChunkAttempts[0];
+          expect(firstChunk).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), "0"]);
+          expect(uploadedChunkAttempts[1]).toEqual(firstChunk);
+          expect(uploadedChunkAttempts[2]).toEqual(firstChunk);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;

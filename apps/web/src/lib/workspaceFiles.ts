@@ -14,6 +14,7 @@ const client = axios.create({ baseURL: workspaceFilesPath, headers: workspaceHea
 const chunkBytes = 16 * 1024 * 1024;
 const directWriteBytes = 64 * 1024 * 1024;
 const mib = 1024 * 1024;
+const interactiveChunkBytes = 4 * mib;
 const clipPartBytes = 4 * mib;
 const clipDownloadLimit = 128 * mib;
 const clipPath = /^assets\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/video\.mp4$/;
@@ -23,17 +24,47 @@ registerApiLanguage(client);
 let directMediaUrls: Promise<boolean> | undefined;
 function canUseDirectMediaUrls() {
   // 仅显式配置的服务器部署开放直接媒体URL；本机任意目录仍使用带工作区头的读取。
-  return directMediaUrls ??= axios.get("/api/delivery/identity", { timeout: 5000 })
+  if (directMediaUrls) return directMediaUrls;
+  const request = retryWorkspaceRequest(() => axios.get("/api/delivery/identity", { timeout: 5000 }), undefined, 3000)
     .then(({ data }) => data.code === 200 && data.data?.capabilities?.directWorkspaceMediaUrls === true)
-    .catch(() => false);
+    .catch(() => {
+      if (directMediaUrls === request) directMediaUrls = undefined;
+      return false;
+    });
+  return directMediaUrls = request;
 }
 
-function retryableChunkError(error: unknown) {
-  if (!axios.isAxiosError<{ data?: { code?: string } }>(error)) return false;
+function workspaceRetryState(error: unknown) {
+  if (!axios.isAxiosError<{ data?: { code?: string } }>(error)) return;
   const status = error.response?.status;
-  return status === undefined
-    ? error.code === "ERR_NETWORK" || error.code === "ECONNABORTED"
-    : status === 502 || status === 503 || status === 504 || (status === 409 && error.response?.data?.data?.code === "EBUSY");
+  const code = error.response?.data?.data?.code;
+  if (status === 429 && code === "EUPLOADCAPACITY") return "waiting";
+  if (status === undefined && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code ?? "")) return "reconnecting";
+  if (status !== undefined && ([502, 503, 504, 520, 522, 524].includes(status) || (status === 409 && code === "EBUSY"))) return "reconnecting";
+}
+
+async function retryWorkspaceRequest<T>(request: () => Promise<T>, signal?: AbortSignal, retryMs = 8000, onRetry?: (state: "waiting" | "reconnecting") => void) {
+  let deadline = 0;
+  let delay = 500;
+  while (true) {
+    signal?.throwIfAborted();
+    try { return await request(); }
+    catch (error) {
+      const state = workspaceRetryState(error);
+      if (signal?.aborted || !state) throw error;
+      deadline ||= Date.now() + retryMs;
+      onRetry?.(state);
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          if (state === "waiting") throw error;
+          throw new Error("网络连接中断，请重试", { cause: error });
+        }
+        await waitForTransferRetry(Math.min(delay, remaining), signal);
+        delay = Math.min(delay * 2, 5000);
+      } while (!navigator.onLine);
+    }
+  }
 }
 
 function waitForTransferRetry(delay: number, signal?: AbortSignal) {
@@ -109,7 +140,7 @@ async function readClipPartWithRetry(url: string, start: number, end: number) {
   }
 }
 
-const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number }>();
+const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number; request: AbortController }>();
 
 function cachePath(path: string) {
   return path.replaceAll("\\", "/").split("/").filter(part => part && part !== ".").join("/").toLowerCase();
@@ -139,7 +170,9 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   async function read(path: string, signal?: AbortSignal) {
-    const { data } = await client.get<ArrayBuffer>("/read", { params: { directory: getDirectory(), path }, responseType: "arraybuffer", signal });
+    const directory = getDirectory();
+    const { data } = await retryWorkspaceRequest(() =>
+      client.get<ArrayBuffer>("/read", { params: { directory, path }, responseType: "arraybuffer", signal }), signal);
     return data;
   }
 
@@ -248,13 +281,17 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const key = JSON.stringify([directory, path, mimeType]);
     let entry = fileUrls.get(key);
     if (!entry) {
-      const readBlob = () => client.get<Blob>("/read", { params: { directory, path }, responseType: "blob" })
+      const request = new AbortController();
+      const { signal } = request;
+      const readBlob = () => retryWorkspaceRequest(() => client.get<Blob>("/read", {
+        params: { directory, path }, responseType: "blob", signal,
+      }), signal)
         .then(({ data }) => URL.createObjectURL(mimeType ? new Blob([data], { type: mimeType }) : data));
       const url = /^(video|audio)\//i.test(mimeType ?? "")
         ? canUseDirectMediaUrls().then(allowed => allowed
           ? `${workspaceReadPath}?${new URLSearchParams({ directory, path })}` : readBlob())
         : readBlob();
-      entry = { directory, path, url, users: 0 };
+      entry = { directory, path, url, users: 0, request };
       fileUrls.set(key, entry);
       const current = entry;
       void url.catch(() => { if (fileUrls.get(key) === current) fileUrls.delete(key); });
@@ -269,6 +306,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
         released = true;
         if (--current.users) return;
         if (fileUrls.get(key) === current) fileUrls.delete(key);
+        current.request.abort();
         // 等待中的读取也要在最后一个使用者离开后释放，不撤销其他节点仍使用的 URL。
         void current.url.then(url => { if (url.startsWith("blob:")) URL.revokeObjectURL(url); }, () => {});
       },
@@ -319,40 +357,31 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const total = typeof content === "string" ? 0 : "size" in content ? content.size : content.byteLength;
     let finalWrite = true;
     const reportProgress = options?.onUploadProgress;
+    const retryOnDisconnect = !!(options?.retryOnDisconnect || reportProgress);
     signal?.throwIfAborted();
     reportProgress?.({ state: "uploading", uploaded: 0, total });
     try {
-      if (exclusive && typeof content !== "string" && total > directWriteBytes) {
+      if (exclusive && typeof content !== "string" && total > 0 && (retryOnDisconnect || total > directWriteBytes)) {
         const maxSize = /\.(mp4|mov|m4v)$/i.test(path) ? 512 : 200;
         if (total > maxSize * mib) throw new Error(`文件超过工作区单文件 ${maxSize} MB 限制`);
         const uploadId = crypto.randomUUID();
+        const partBytes = retryOnDisconnect ? interactiveChunkBytes : chunkBytes;
         try {
-          for (let offset = 0; offset < total; offset += chunkBytes) {
+          for (let offset = 0; offset < total; offset += partBytes) {
             signal?.throwIfAborted();
-            const chunk = content.slice(offset, offset + chunkBytes);
-            finalWrite = offset + chunkBytes >= total;
-            let retryUntil = 0;
-            let delay = 500;
-            while (true) {
-              try {
-                await client.put("/write", chunk, {
-                  params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders,
-                  timeout: reportProgress ? retryWindowMs : undefined,
-                });
-                break;
-              } catch (error) {
-                if (!reportProgress || signal?.aborted || !retryableChunkError(error)) throw error;
-                retryUntil ||= Date.now() + retryWindowMs;
-                reportProgress({ state: "reconnecting", uploaded: offset, total });
-                do {
-                  const remaining = retryUntil - Date.now();
-                  if (remaining <= 0) throw new Error("网络连接中断时间过长，请重新上传", { cause: error });
-                  await waitForTransferRetry(Math.min(delay, remaining), signal);
-                  delay = Math.min(2 * delay, 5000);
-                } while (!navigator.onLine);
-              }
-            }
-            reportProgress?.({ state: "uploading", uploaded: Math.min(offset + chunkBytes, total), total });
+            const chunk = content.slice(offset, offset + partBytes);
+            finalWrite = offset + partBytes >= total;
+            const send = () => client.put("/write", chunk, {
+              params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders,
+              timeout: retryOnDisconnect ? retryWindowMs : undefined,
+              onUploadProgress: reportProgress ? ({ loaded }) => reportProgress({
+                state: "uploading", uploaded: Math.min(offset + loaded, total), total,
+              }) : undefined,
+            });
+            if (retryOnDisconnect) {
+              await retryWorkspaceRequest(send, signal, retryWindowMs, state => reportProgress?.({ state, uploaded: offset, total }));
+            } else await send();
+            reportProgress?.({ state: "uploading", uploaded: Math.min(offset + partBytes, total), total });
           }
         } catch (error) {
           // 服务端也会回收中断上传，撤销请求失败时仍交回原始上传错误。
@@ -407,8 +436,11 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     invalidateUrls(directory, path);
   }
 
-  async function mkdir(path: string) {
-    await client.post("/mkdir", { directory: getDirectory(), path });
+  async function mkdir(path: string, signal?: AbortSignal, onReconnect?: () => void) {
+    const directory = getDirectory();
+    const create = () => client.post("/mkdir", { directory, path }, { signal });
+    if (onReconnect) await retryWorkspaceRequest(create, signal, retryWindowMs, onReconnect);
+    else await create();
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。

@@ -2,9 +2,10 @@ import { inject, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { NodeMediaValue } from "./values";
 import { useNodePreviewReady } from "./useNodePreviewReady";
 
-export type WorkspaceUploadProgress = { state: "uploading" | "reconnecting"; uploaded: number; total: number };
+export type WorkspaceUploadProgress = { state: "uploading" | "reconnecting" | "waiting"; uploaded: number; total: number };
 export type WorkspaceWriteOptions = {
   confirmNewFileOnDisconnect?: boolean;
+  retryOnDisconnect?: boolean;
   onUploadProgress?: (progress: WorkspaceUploadProgress) => void;
 };
 export type WorkspaceProductClip = { startMs: number; endMs: number; description: string; tags: string[] };
@@ -28,7 +29,7 @@ export interface WorkspaceFiles {
   writeJson(path: string, data: unknown, exclusive?: boolean): Promise<void>;
   rename(path: string, target: string): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
-  mkdir(path: string): Promise<void>;
+  mkdir(path: string, signal?: AbortSignal, onReconnect?: () => void): Promise<void>;
 }
 
 function getNodeDirectory(nodeId: string) {
@@ -38,9 +39,12 @@ function getNodeDirectory(nodeId: string) {
 
 export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File, options?: NodeFileUploadOptions) {
   const directory = getNodeDirectory(nodeId);
+  const retryOnDisconnect = !!options?.onUploadProgress || /^(audio|video)\//i.test(file.type)
+    || /\.(mp4|mov|m4v|mp3|wav|aac|flac|m4a|ogg|webm)$/i.test(file.name);
+  const reconnect = () => options?.onUploadProgress?.({ state: "reconnecting", uploaded: 0, total: file.size });
   for (const path of ["assets", directory]) {
     options?.signal?.throwIfAborted();
-    await files.mkdir(path).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
+    await files.mkdir(path, options?.signal, retryOnDisconnect ? reconnect : undefined).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
       if (error.response?.data?.data?.code !== "EEXIST") throw error;
     });
   }
@@ -48,6 +52,7 @@ export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file
   const path = `${directory}/${crypto.randomUUID()}${extension}`;
   await files.write(path, file, true, options?.signal, {
     confirmNewFileOnDisconnect: true,
+    retryOnDisconnect,
     onUploadProgress: options?.onUploadProgress,
   });
   return path;
