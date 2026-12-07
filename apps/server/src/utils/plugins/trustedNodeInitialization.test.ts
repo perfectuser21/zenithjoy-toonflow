@@ -2377,6 +2377,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await writeFile(customerCanvas, JSON.stringify(extraction.saved));
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
           await tenantPage.locator('button[aria-label="适应视图"]').click();
+          await extractScript.click();
+          await waitForSaved(async () => overwritePrompts.length === 1 ? true : undefined);
+          await tenantPage.locator('button[aria-label="适应视图"]').click();
           replaceScript = true;
           await extractScript.click();
           const newRevision = createHash("sha256").update(newBytes).digest("hex");
@@ -2385,7 +2388,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             const draft = nodes.find((node: { id: string }) => node.id === extraction.editors[0].id)?.data.scriptEditor;
             return draft?.source.revision === newRevision ? draft : undefined;
           });
-          expect(overwritePrompts).toEqual(["新来源会替换当前原稿和改稿。确认继续？"]);
+          expect(overwritePrompts).toEqual(Array(2).fill("新来源会替换当前原稿和改稿。确认继续？"));
           expect(replacementDraft.originalText).toBe("这是视频里的原文案。");
         }
         const result = await tenantPage.evaluate(async () => {

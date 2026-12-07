@@ -360,7 +360,7 @@ async function openScriptEditor() {
     if (!extract) throw new Error("文案编辑尚未就绪，请重新提取");
     await Promise.all([
       extract(node.id),
-      fitView({ nodes: [editor.id], padding: 0.3, maxZoom: 1, duration: 200 }),
+      fitView({ nodes: [editor.id], padding: 0.3, maxZoom: 1 }),
     ]);
   } catch (error) {
     showNodeError(error, "提取文案失败");
