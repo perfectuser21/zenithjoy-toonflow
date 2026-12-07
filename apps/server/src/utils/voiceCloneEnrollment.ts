@@ -8,7 +8,7 @@ import { z } from "zod";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { modelGateway } from "@/utils/multiTenant/gateway";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
-import { configuredEnrollmentSlots, requireVoiceCloneDatabase, voiceCloneWorkspaceHash } from "@/utils/voiceClone";
+import { configuredEnrollmentSlots, isAuthorizedVoiceCloneRoute, requireVoiceCloneDatabase, voiceCloneWorkspaceHash } from "@/utils/voiceClone";
 import { resolveWorkspace } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
@@ -54,8 +54,8 @@ async function providerKey(req: Request, routeId: string, apiKeyHash: string) {
   if (!actor) fail(401, "请先登录创作账号");
   const { route, upstream } = await modelGateway.resolve("audio", "multiTenant", routeId, undefined, undefined, { actor });
   const key = upstream.config.apiKey;
-  if (route.id !== routeId || route.target !== "backend" || route.providerId !== "volcengine"
-    || route.upstreamModelId !== "seed-tts-2.0-standard" || typeof key !== "string" || hash(key) !== apiKeyHash) {
+  if (route.id !== routeId || route.target !== "backend" || !isAuthorizedVoiceCloneRoute(route)
+    || typeof key !== "string" || hash(key) !== apiKeyHash) {
     fail(409, "参考音色配额与当前配音路由不匹配，请联系工作区管理员");
   }
   return key;

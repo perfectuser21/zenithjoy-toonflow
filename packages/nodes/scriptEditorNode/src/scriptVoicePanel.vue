@@ -37,8 +37,9 @@
       <button v-if="generating" type="button" @click="controller?.abort()">停止生成试听</button>
     </div>
 
-    <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">没有配置可用的预设音色，请先添加配音模型。</p>
+    <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">当前没有可用的预设音色。请在模型设置中配置，或联系管理员开通。</p>
     <p v-if="mode === 'clone' && !loadingProfiles && !profiles.length && !error" role="status">这个工作区暂无可用的授权克隆音色。</p>
+    <p v-if="mode === 'clone' && !reference && !profiles.length && !error" role="status">要登记原声音色，请连接已上传的 100 MB 以内的 MP4 参考视频。</p>
     <div v-if="mode === 'clone' && reference" class="voicePlayback" aria-label="参考视频音色">
       <p v-if="enrollment" role="status">{{ enrollmentMessages[enrollment.state] }}</p>
       <label v-if="canStartEnrollment">
@@ -84,7 +85,7 @@ import {
 } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import type { ScriptDocument } from "./scriptDocument";
 
-const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceValidated?: boolean }>();
+const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceVideo?: { path: string; revision: string } }>();
 const preview = defineModel<ScriptVoicePreview>("preview");
 const id = useNodeId();
 const getPersistence = useNodePersistence();
@@ -110,7 +111,7 @@ const enrollmentMessages = {
   failed: "供应商未能完成音色登记，请联系管理员。",
   revoked: "Toonflow 已撤销对此参考音色的使用授权。",
 };
-const reference = computed(() => props.document.source.kind === "video" && props.referenceValidated ? props.document.source : undefined);
+const reference = computed(() => props.referenceVideo);
 const enrollment = shallowRef<z.infer<typeof enrollmentSchema>>();
 const enrollmentRequest = shallowRef<AbortController>();
 const loadingEnrollment = computed(() => !!enrollmentRequest.value);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { Request } from "express";
 import { normalizeVoiceCloneSpeaker, openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
+import type { ModelRoute } from "@toonflow/multi-tenant-models/config";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { authorize } from "@/utils/multiTenant";
@@ -12,6 +13,10 @@ import { resolveUserWorkspace, resolveWorkspace } from "@/utils/workspace";
 const profileIdSchema = z.uuid();
 const timestampSchema = z.number().int().nonnegative().safe();
 const nullableTimestampSchema = timestampSchema.nullable();
+
+export function isAuthorizedVoiceCloneRoute(route: Pick<ModelRoute, "type" | "providerId" | "upstreamModelId">) {
+  return route.type === "audio" && route.providerId === "volcengine" && route.upstreamModelId === "seed-tts-2.0-standard";
+}
 
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const bindingSchema = z.strictObject({
@@ -144,7 +149,7 @@ export async function synthesisRequest(req: Request, input: z.infer<typeof voice
   const actor = requestIdentity(req)!;
   const execution = await modelGateway.resolve("audio", "multiTenant", profile.modelRouteId, undefined, {}, { actor });
   if (execution.route.target !== "backend" || execution.route.providerId !== profile.provider
-    || execution.route.upstreamModelId !== "seed-tts-2.0-standard") {
+    || !isAuthorizedVoiceCloneRoute(execution.route)) {
     throw Object.assign(new Error("克隆音色模型路由无效"), { status: 409 });
   }
   return {

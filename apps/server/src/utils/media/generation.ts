@@ -22,7 +22,7 @@ import { assertWanReferenceDuration, parseWanProbeDuration } from "@/utils/media
 import { assertActiveTrimOwner, listTrimRecoveries, withManagedTrim } from "@/utils/media/trimVideo";
 import { assertReferenceHash, assertSingleManagedReference, assertVideoHashes, assertWanReferenceMeta, guardedTrimUploadFetch, useUploadedTrim } from "@/utils/media/uploadedTrim";
 import { aliyunUploadSourceSha256 } from "@/utils/media/aliyunTrustedVersion";
-import { requireAuthorizedProfile } from "@/utils/voiceClone";
+import { isAuthorizedVoiceCloneRoute, requireAuthorizedProfile } from "@/utils/voiceClone";
 import { verifyEnrolledVoiceBeforeSynthesis } from "@/utils/voiceCloneEnrollment";
 
 const maxMediaSize = 100 * 1024 * 1024;
@@ -172,7 +172,7 @@ function imageOptions(value: unknown, pattern: RegExp) {
 }
 
 export async function listMediaModels(): Promise<MediaModel[]> {
-  if (modelGateway.enabled()) return modelGateway.catalog(["image", "video", "audio"], currentIdentity());
+  if (modelGateway.enabled()) return modelGateway.catalog(["image", "video", "audio"], currentIdentity(), route => !isAuthorizedVoiceCloneRoute(route));
   const installedProviders = await listMediaProviders();
   installedProviders.sort((left, right) => Number(right.id === "toonflow") - Number(left.id === "toonflow"));
   return installedProviders.filter(provider => provider.id !== "toonflow" || !!getAccountProvider()).flatMap(provider => provider.models.flatMap(model => {

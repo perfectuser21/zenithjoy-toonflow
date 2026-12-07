@@ -49,7 +49,7 @@
             </div>
           </li>
         </ol>
-        <scriptVoicePanel v-model:preview="voicePreview" :document="document" :disabled="busy" :reference-validated="!sourceMismatch" />
+        <scriptVoicePanel v-model:preview="voicePreview" :document="document" :disabled="busy" :referenceVideo="voiceReferenceVideo" />
         <section class="renderSection" aria-label="文案混剪">
           <button v-if="selectNodeAsset" type="button" :disabled="busy" @click="pickMaterial">从素材库选视频</button>
           <small v-if="!connectedMaterials.length">连接视频素材，给每段文案选一条画面。</small>
@@ -195,6 +195,11 @@ const videoSource = computed<NodeMediaValue | undefined>(() => {
 });
 const sourceMismatch = computed(() => document.value?.source.kind === "video"
   && (document.value.source.path !== videoSource.value?.url || document.value.source.revision !== validatedVideoRevision.value));
+const voiceReferenceVideo = computed(() => {
+  const source = videoSource.value;
+  const revision = validatedVideoRevision.value || source?.revision;
+  if (source && revision && /^[a-f0-9]{64}$/.test(revision)) return { path: source.url, revision };
+});
 
 watch([document, sourceMismatch], ([value, mismatch]) => {
   if (value || !savedDocumentError) nodeData.scriptEditor = value;
@@ -290,6 +295,8 @@ async function transcribeVideo() {
     if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("视频不能为空且不能超过 100 MB");
     const revision = await getContentRevision(bytes);
     if (source.revision && source.revision !== revision) throw new Error("视频内容已变化，请重试");
+    if (signal.aborted) throw signal.reason;
+    validatedVideoRevision.value = revision;
     const text = (await asr.transcribe(new Blob([bytes], { type: source.mimeType }), { lang: "zh-CN", signal })).trim();
     const latestRevision = await getContentRevision(await files.getWorkspaceFiles().read(source.url, signal));
     if (latestRevision !== revision) throw new Error("视频内容已变化，请重试");
