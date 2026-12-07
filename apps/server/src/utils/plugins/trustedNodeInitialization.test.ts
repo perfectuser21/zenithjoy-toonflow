@@ -2355,13 +2355,21 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
           let droppedCanvasWrites = 0;
+          let competingWrite: Promise<void> | undefined;
           await tenantPage.setRequestInterception(true);
           tenantPage.on("request", request => {
             const url = new URL(request.url());
-            if (!droppedCanvasWrites && request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
-              && url.searchParams.get("path") === "旧画布.json" && request.postData()?.includes("assets/uploadForScript/")) {
+            const canvasWrite = request.method() === "PUT" && url.pathname === "/api/workspaces/files/write" && url.searchParams.get("path") === "旧画布.json";
+            const payload = canvasWrite ? request.postData() : undefined;
+            if (!droppedCanvasWrites && payload?.includes("assets/uploadForScript/")) {
               droppedCanvasWrites++;
               return void request.abort("connectionreset");
+            }
+            if (!competingWrite && payload?.includes("另一页保存时的本地改稿")) {
+              const saved = JSON.parse(payload);
+              saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.label = "另一页保存的视频名称";
+              competingWrite = writeFile(customerCanvas, JSON.stringify(saved)).then(() => request.abort("connectionreset"));
+              return;
             }
             void request.continue();
           });
@@ -2422,6 +2430,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           expect(overwritePrompts).toEqual(Array(2).fill("新来源会替换当前原稿和改稿。确认继续？"));
           expect(replacementDraft.originalText).toBe("这是视频里的原文案。");
+          await tenantPage.locator(editedScript).setTimeout(8000).fill("另一页保存时的本地改稿");
+          await tenantPage.waitForSelector('xpath=//*[@role="alert" and contains(.,"画布已被其他页面更新")]', { visible: true, timeout: 8000 });
+          await competingWrite;
+          const concurrentCanvas = JSON.parse(await readFile(customerCanvas, "utf8"));
+          expect(concurrentCanvas.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.label).toBe("另一页保存的视频名称");
+          expect(await tenantPage.$eval(editedScript, element => Reflect.get(element, "value"))).toBe("另一页保存时的本地改稿");
         }
         const result = await tenantPage.evaluate(async () => {
           const headers = { "x-toonflow-workspace": "1" };

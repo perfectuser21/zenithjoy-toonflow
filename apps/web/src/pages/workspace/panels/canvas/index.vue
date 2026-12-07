@@ -755,17 +755,24 @@ function isCanvasSaveNetworkError(error: unknown) {
 
 const saveCanvas = debounce((directory: string, fileName: string) => {
   const { nodes, edges, viewport } = toObject();
-  const snapshot = { toonflowCanvas: true, nodes, edges, viewport };
+  const text = `${JSON.stringify({ toonflowCanvas: true, nodes, edges, viewport }, null, 2)}\n`;
   const revision = saveRevision;
-  // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；不处理多个客户端的并发编辑。
+  // ACT: 保存按顺序完成，重试仍绑定该次保存开始前的磁盘版本。
   saving = saving.then(async () => {
     try {
       const files = useWorkspaceFiles(directory);
-      await files.writeJson(fileName, snapshot).catch(async (error: unknown) => {
+      const before = await files.readTextSnapshot(fileName);
+      if (saveCancelled) return;
+      const commit = () => files.writeTextSnapshot(fileName, text, { revision: before.revision, encoding: "utf-8" });
+      await commit().catch(async (error: unknown) => {
         if (!isCanvasSaveNetworkError(error) || saveCancelled) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, 250));
         if (saveCancelled) throw error;
-        await files.writeJson(fileName, snapshot);
+        const current = await files.readTextSnapshot(fileName);
+        if (current.text === text) return;
+        if (current.revision !== before.revision) throw new Error("画布已被其他页面更新，本次修改仍在当前页面。");
+        if (saveCancelled) throw error;
+        await commit();
       });
       saveError = undefined;
       canvasSaveError.value = "";
