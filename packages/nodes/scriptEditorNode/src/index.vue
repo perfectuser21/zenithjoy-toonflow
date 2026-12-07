@@ -9,25 +9,36 @@
           <button type="button" :disabled="busy || !connectedText.trim()" @click="startConnectedText">使用连接文本</button>
           <button type="button" :disabled="busy || !videoSource" @click="transcribeVideo">转写连接视频</button>
         </div>
-        <small>稿件最多 20000 字、100 段，单段最多 2000 字。视频转写上限 100 MB。</small>
+        <small>稿件最多 20000 字、100 段，单段最多 2000 字。服务器转写最长 5 分钟，浏览器转写上限 100 MB。</small>
       </section>
 
       <p v-if="sourceMismatch" role="alert">连接的视频来源已变化，请重新转写后继续编辑。旧稿仍保存在画布数据中，但不会用于当前来源。</p>
       <template v-if="document && !sourceMismatch">
-        <section class="modelSection">
+        <section class="modelSection" aria-label="文案分析">
           <select v-model="model" :disabled="busy" aria-label="文案 AI 模型" @focus="loadModels">
             <option value="">选择 AI 模型</option>
             <option v-for="choice in models" :key="getNodeModelKey(choice)" :value="getNodeModelKey(choice)">{{ choice.label }}</option>
           </select>
-          <button type="button" :disabled="busy || !selectedModel" @click="suggestStructure">AI 建议分段角色</button>
+          <button type="button" :disabled="busy || !selectedModel || !draftText.trim()" @click="suggestStructure">分析文案</button>
           <button type="button" :disabled="busy" @click="addSegment">增加段落</button>
           <button type="button" :disabled="busy" @click="save">保存画布</button>
+          <small v-if="!loadingModels && !models.length">暂无可用的文案 AI 模型。可以先改稿，配置模型后再分析。</small>
         </section>
 
         <details open>
           <summary>原稿对照</summary>
           <pre>{{ document.originalText }}</pre>
         </details>
+
+        <section v-if="structure" class="structurePreview" aria-label="文案分析结果">
+          <ol>
+            <li v-for="(segment, index) in structure" :key="index">
+              <strong>{{ roleOptions.find(role => role.value === segment.role)?.label }}</strong>
+              {{ segment.text }}
+            </li>
+          </ol>
+          <button type="button" :disabled="busy" @click="applyStructure">应用分段</button>
+        </section>
 
         <ol class="segments">
           <li v-for="(segment, index) in document.segments" :key="segment.id" :data-segment-id="segment.id">
@@ -97,6 +108,7 @@ import {
   type NodeMediaValue,
 } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
+import { isBrowserAudioAsrSupported } from "@toonflow/nodes-scaffold/nodeAsr";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
 import type { ScriptVoicePreview } from "@toonflow/node-audio-generation/scriptVoicePreview";
@@ -162,6 +174,9 @@ const inputs = useNodeInputs();
 const getPersistence = useNodePersistence();
 const selectNodeAsset = inject<((targetId: string, targetHandleId: string) => Promise<unknown>) | undefined>("selectNodeAsset", undefined);
 const voicePreview = shallowRef<ScriptVoicePreview>();
+const draftText = computed(() => document.value?.segments.map(segment => segment.text).join("\n\n") ?? "");
+const structure = shallowRef<ReturnType<typeof parseSuggestedSegments>>();
+watch([document, draftText], () => { structure.value = undefined; });
 const materialAssignmentSchema = z.record(z.string(), z.string());
 const initialAssignments = materialAssignmentSchema.safeParse(nodeData.scriptMaterialAssignments);
 const materialAssignments = ref(initialAssignments.success ? initialAssignments.data : {});
@@ -307,16 +322,8 @@ function startConnectedText() { void startSource({ kind: "pasted" }, connectedTe
 async function transcribeVideo() {
   const source = videoSource.value;
   if (!source || !await confirmReplacement()) return;
-  await runBound("正在读取视频并转写", async signal => {
-    const bytes = await files.getWorkspaceFiles().read(source.url, signal);
-    if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("视频不能为空且不能超过 100 MB");
-    const revision = await getContentRevision(bytes);
-    if (source.revision && source.revision !== revision) throw new Error("视频内容已变化，请重试");
-    if (signal.aborted) throw signal.reason;
-    validatedVideoRevision.value = revision;
-    const text = (await asr.transcribe(new Blob([bytes], { type: source.mimeType }), { lang: "zh-CN", signal })).trim();
-    const latestRevision = await getContentRevision(await files.getWorkspaceFiles().read(source.url, signal));
-    if (latestRevision !== revision) throw new Error("视频内容已变化，请重试");
+  await runBound("正在读取视频并转写", async (signal, directory) => {
+    const { text, revision } = await getVideoTranscript(source, directory, signal);
     if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
     return () => {
       validatedVideoRevision.value = revision;
@@ -325,7 +332,35 @@ async function transcribeVideo() {
   });
 }
 
-async function runBound(label: string, action: (signal: AbortSignal) => Promise<() => void>) {
+const transcriptionResponse = z.object({
+  data: z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  message: z.string().optional(),
+});
+
+async function getVideoTranscript(source: NodeMediaValue, directory: string, signal: AbortSignal) {
+  if (/^assets\/.+\.(?:mp4|mov|m4v)$/i.test(source.url)) {
+    const response = await fetch("/api/workspaces/transcribe", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+      body: JSON.stringify({ directory, path: source.url, revision: source.revision }), signal,
+    });
+    const result = transcriptionResponse.safeParse(await response.json().catch(() => undefined));
+    if (response.ok && result.success && result.data.data) return result.data.data;
+    if (response.status !== 503 || !isBrowserAudioAsrSupported()) {
+      throw new Error(result.success && result.data.message || "服务器转写失败，请重试");
+    }
+  }
+  const bytes = await files.getWorkspaceFiles().read(source.url, signal);
+  if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("浏览器转写须使用不超过 100 MB 的视频");
+  const revision = await getContentRevision(bytes);
+  if (source.revision && source.revision !== revision) throw new Error("视频内容已变化，请重试");
+  signal.throwIfAborted();
+  validatedVideoRevision.value = revision;
+  const text = (await asr.transcribe(new Blob([bytes], { type: source.mimeType }), { lang: "zh-CN", signal })).trim();
+  if (await getContentRevision(await files.getWorkspaceFiles().read(source.url, signal)) !== revision) throw new Error("视频内容已变化，请重试");
+  return { text, revision };
+}
+
+async function runBound(label: string, action: (signal: AbortSignal, directory: string) => Promise<() => void>) {
   if (controller.value) return;
   const persistence = getPersistence?.();
   if (!persistence) return showError(new Error("请先打开一个已保存的工作区画布"));
@@ -335,7 +370,7 @@ async function runBound(label: string, action: (signal: AbortSignal) => Promise<
   status.value = label;
   errorMessage.value = "";
   try {
-    const apply = await action(current.signal);
+    const apply = await action(current.signal, binding.directory);
     current.signal.throwIfAborted();
     const latest = getPersistence?.();
     if (!latest || latest.directory !== binding.directory || latest.canvasPath !== binding.canvasPath
@@ -348,21 +383,28 @@ async function runBound(label: string, action: (signal: AbortSignal) => Promise<
 async function suggestStructure() {
   const choice = selectedModel.value;
   const current = document.value;
-  if (!choice || !current) return;
-  if (current.segments.length && !window.confirm("AI 分段会替换当前编辑段落并生成新的段落 ID，原稿保持不变。确认继续？")) return;
-  const source = JSON.stringify(current.source);
-  await runBound("正在建议分段角色", async signal => {
+  const text = draftText.value;
+  if (!choice || !current || !text.trim()) return;
+  await runBound("正在分析文案", async signal => {
     const response = await ai.generate({
       ...getNodeModelIdentity(choice), signal,
-      systemPrompt: "你是中文广告文案编辑。只输出 JSON 数组。每项严格且仅含 role 和 text；role 只能是 hook、pain、product、evidence、cta。角色允许重复或缺项，不增加原稿没有的事实。最多100段，单段最多2000字。",
-      prompt: `对以下原稿分段并建议角色：\n${current.originalText}`,
+      systemPrompt: "你是中文广告文案编辑。只输出 JSON 数组。每项严格且仅含 role 和 text；role 只能是 hook、pain、product、evidence、cta。角色允许重复或缺项，不增加稿件没有的事实。最多100段，单段最多2000字。",
+      prompt: `对以下当前文案分段并建议角色：\n${text}`,
     });
     const suggested = parseSuggestedSegments(response.text);
     return () => {
-      if (document.value !== current || JSON.stringify(current.source) !== source) throw new Error("当前稿已变化，请重新建议");
-      applySuggestedSegments(current, suggested);
+      if (document.value !== current || draftText.value !== text) throw new Error("当前稿已变化，请重新分析");
+      structure.value = suggested;
     };
   });
+}
+
+function applyStructure() {
+  const current = document.value;
+  const suggested = structure.value;
+  if (!current || !suggested || !window.confirm("应用分段会替换当前编辑段落，原稿保持不变。确认继续？")) return;
+  applySuggestedSegments(current, suggested);
+  structure.value = undefined;
 }
 
 async function suggestPain(id: string) {
@@ -504,7 +546,8 @@ onMounted(loadModels);
   padding: 14px;
   font-size: 13px;
   section, .modelSection, .segmentHeader, .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sourceSection, .renderSection { display: grid; }
+  .sourceSection, .structurePreview, .renderSection { display: grid; }
+  .structurePreview ol { margin-block: 0; padding-inline-start: 24px; }
   .renderSection label { display: flex; align-items: center; gap: 8px; }
   .renderSection select { max-width: 75%; }
   .renderedVideo { width: 100%; max-height: 320px; }

@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import transcribeWorkspaceVideo from "./routes/workspaces/transcribe";
 import productClips from "./routes/mashup/materials/productClips";
 import mashupPlan from "./routes/mashup/runs/plan";
 
@@ -519,4 +520,5 @@ export default (app: Express) => {
   app.use("/api/workspaces/files/analyzeProductVideo", analyzeProductVideo);
   app.use("/api/workspaces/files/indexProductClips", indexProductClips);
   app.use("/api/workspaces/files/productVideoFrame", productVideoFrame);
+  app.use("/api/workspaces/transcribe", transcribeWorkspaceVideo);
 }
