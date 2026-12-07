@@ -101,6 +101,24 @@ async function verifyRenderRoute() {
       const webCaptions = await readFile(join(workspace, result.data.captionsPath), "utf8");
       assert.match(webCaptions, /^WEBVTT\n/);
       assert.match(webCaptions, /00:00:00\.700 --> 00:00:01\.800\n第二段配音/);
+      const selective = "assets/selective.mp4";
+      await ffmpeg(["-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1",
+        "-f", "lavfi", "-i", "color=lime:s=64x64:r=30:d=1",
+        "-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=1",
+        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "libx264", join(workspace, selective)]);
+      const ranged = { ...first, videoPath: selective, videoRange: { startMs: 1100, endMs: 1500 } };
+      const rangedResponse = await submit({ directory: workspace, segments: [ranged] }, ownerSession.token);
+      const rangedPayload: unknown = await rangedResponse.json();
+      assert.equal(rangedResponse.status, 200, JSON.stringify(rangedPayload));
+      const rangedResult = z.object({ data: z.object({ path: z.string() }) }).parse(rangedPayload);
+      for (const seconds of ["0.1", "0.6"]) {
+        const frame = await ffmpeg(["-ss", seconds, "-i", join(workspace, rangedResult.data.path), "-frames:v", "1",
+          "-vf", "crop=2:2,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        assert(frame[1]! > 200 && frame[0]! < 40 && frame[2]! < 40, "只播放并延长已选中的绿色区间");
+      }
+      assert.equal((await submit({ directory: workspace, segments: [{ ...ranged,
+        videoRange: { startMs: 2100, endMs: 3100 } }] }, ownerSession.token)).status, 422);
+
       const single = await submit({ directory: workspace, segments: [first] }, ownerSession.token);
       const singleResult = z.object({ data: z.object({ duration: z.number() }) }).parse(await single.json());
       assert.equal(single.status, 200);
