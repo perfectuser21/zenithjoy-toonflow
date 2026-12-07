@@ -2811,7 +2811,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             Reflect.get(globalThis, "document").querySelector(selector)?.value === "这是用户改过的文案。"
           , { timeout: 12000 }, editedScript);
 
-          await tenantPage.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+          await tenantPage.goto("about:blank", { waitUntil: "domcontentloaded" });
           const uploadedSource = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
           delete uploadedSource.revision;
           const newBytes = await readFile(join(customerProject.directory, guidedSource));
