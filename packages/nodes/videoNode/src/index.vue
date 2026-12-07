@@ -11,7 +11,6 @@
       <el-button :icon="IconMusic" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
       <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
       <el-button :icon="IconScissors" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
-      <el-button v-if="outputFile" text :disabled="uploading || exporting" @click.stop="productClipIndexVisible = true">识别产品素材</el-button>
       <el-button text title="为整条视频选择同一个背景" :disabled="!outputFile || !previewUrl || uploading || exporting || actions?.processing" @click.stop="backgroundVisible = true">换背景</el-button>
       <el-button :icon="IconMovie" text :loading="actions?.creatingAnalysis" :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis()">逐帧拉片</el-button>
       <el-button text :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis(true)">视频翻拍</el-button>
@@ -55,15 +54,15 @@
         :src="previewUrl"
         :getPreviewLoader="getPreviewLoader"
         @loadedmetadata="resizeVideo" />
-      <el-button
-        v-if="previewUrl && !exporting"
-        class="scriptAction nodrag nopan"
-        :icon="IconFileText"
-        :loading="actions?.extractingScript"
-        :disabled="uploading || actions?.processing"
-        text
-        @pointerdown.stop
-        @click.stop="actions?.openScriptEditor()">提取文案</el-button>
+      <div v-if="previewUrl && !exporting" class="scriptAction nodrag nopan" @pointerdown.stop>
+        <el-button
+          :icon="IconFileText"
+          :loading="actions?.extractingScript"
+          :disabled="uploading || actions?.processing"
+          text
+          @click.stop="actions?.openScriptEditor()">提取文案</el-button>
+        <el-button text :disabled="uploading || actions?.processing" @click.stop="productClipIndexVisible = true">识别产品素材</el-button>
+      </div>
       <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting || hasPendingTrim" @change="uploadVideo" />
       <el-button
         v-if="!exporting && !outputs.video"
@@ -246,7 +245,12 @@ function showError(error: unknown, fallback: string) {
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
 
-  .scriptAction { margin: 4px 0; }
+  .scriptAction {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 4px 0;
+  }
 
   .uploadError {
     margin: 0;

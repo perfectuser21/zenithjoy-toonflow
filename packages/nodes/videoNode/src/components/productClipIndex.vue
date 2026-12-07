@@ -52,7 +52,8 @@ async function loadModels() {
   try {
     const available = await ai.getModels();
     models.value = available;
-    const preferred = preferredCreativeTextModel(available) ?? available[0];
+    const preferred = available.find(model => model.modelId === "qwen3.7-plus")
+      ?? preferredCreativeTextModel(available) ?? available[0];
     if (!modelKey.value && preferred) modelKey.value = getNodeModelKey(preferred);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "无法加载画面识别模型";
@@ -91,6 +92,7 @@ async function indexClips() {
   busy.value = true;
   error.value = "";
   status.value = "正在检测镜头边界";
+  let saved = 0;
   try {
     const identified = await fileRequest("analyzeProductVideo", source, signal);
     const analysis = z.object({ data: analysisSchema }).parse(await identified.json()).data;
@@ -107,13 +109,18 @@ async function indexClips() {
       const tags = tagSchema.parse(JSON.parse(answer.text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")));
       clips.push({ startMs: shot.startMs, endMs: shot.endMs, ...tags });
     }
-    const stored = await fileRequest("indexProductClips", { ...source, productId: product, sourceRevision: analysis.sourceRevision, clips }, signal);
-    const result = z.object({ data: indexedSchema }).parse(await stored.json()).data;
-    status.value = `已将 ${result.clips.length} 段素材存入「${product}」`;
+    for (let offset = 0; offset < clips.length; offset += 80) {
+      const stored = await fileRequest("indexProductClips", {
+        ...source, productId: product, sourceRevision: analysis.sourceRevision, clips: clips.slice(offset, offset + 80),
+      }, signal);
+      const result = z.object({ data: indexedSchema }).parse(await stored.json()).data;
+      saved += result.clips.length;
+      status.value = `已将 ${saved} / ${clips.length} 段素材存入「${product}」`;
+    }
   } catch (cause) {
-    if (signal.aborted) status.value = "已停止素材识别";
+    if (signal.aborted) status.value = saved ? `已停止，已入库 ${saved} 段素材` : "已停止素材识别";
     else {
-      status.value = "";
+      status.value = saved ? `已有 ${saved} 段素材入库，可重试剩余素材` : "";
       error.value = cause instanceof z.ZodError || cause instanceof SyntaxError ? "识别模型未返回有效标签，请换一个支持图片输入的模型再试"
         : cause instanceof Error ? cause.message : "素材识别未完成";
     }
