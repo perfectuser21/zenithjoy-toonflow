@@ -2353,12 +2353,22 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
               abort() {}
             } });
           });
-          await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
           let droppedCanvasWrites = 0;
           let competingWrite: Promise<void> | undefined;
+          const delayedNodeRequests: (() => void)[] = [];
+          let delayOptionalNode = true;
+          let videoNodeRequests = 0;
           await tenantPage.setRequestInterception(true);
           tenantPage.on("request", request => {
             const url = new URL(request.url());
+            if (url.pathname === "/api/nodes/files") {
+              const name = url.searchParams.get("name");
+              if (name === "videoNode") videoNodeRequests++;
+              if (delayOptionalNode && name === "mashupNode") {
+                delayedNodeRequests.push(() => { void request.continue(); });
+                return;
+              }
+            }
             const canvasWrite = request.method() === "PUT" && url.pathname === "/api/workspaces/files/write" && url.searchParams.get("path") === "旧画布.json";
             const payload = canvasWrite ? request.postData() : undefined;
             if (!droppedCanvasWrites && payload?.includes("assets/uploadForScript/")) {
@@ -2373,12 +2383,21 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             }
             void request.continue();
           });
+          await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+          await tenantPage.locator('button.addNodeButton:not([disabled])').setTimeout(11000).click();
+          const previewMenu = await tenantPage.waitForSelector('button[role="menuitem"][title="文案编辑"]', { visible: true, timeout: 6000 });
+          expect(previewMenu).not.toBeNull();
+          expect(videoNodeRequests).toBe(1);
+          await tenantPage.keyboard.press("Escape");
           const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
           if (!extractionInput) throw new Error("视频上传入口未就绪");
           dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
           await extractScript.wait();
+          expect(delayedNodeRequests.length).toBeGreaterThan(0);
+          delayOptionalNode = false;
+          delayedNodeRequests.forEach(release => release());
           await waitForSaved(async () => {
             const { nodes } = JSON.parse(await readFile(customerCanvas, "utf8"));
             return nodes.find((node: { id: string }) => node.id === "uploadForScript")?.data.outputs?.video?.value?.url;

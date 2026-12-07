@@ -67,10 +67,10 @@
         从左上角打开一个画布，就可以开始创作啦
       </div>
       <canvasEmpty
-        v-if="active && !settingsVisible && project?.directory && canvasReady && !flow.getNodes.value.length"
+        v-if="active && !settingsVisible && project?.directory && canvasInteractive && !flow.getNodes.value.length"
         :availableNodes="availableNodes"
         @create="createEmptyNode" />
-      <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasReady" :key="canvasId" />
+      <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasInteractive" :key="canvasId" />
       <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave">
         <assetLibrary v-if="sharedAssetLibraryEnabled" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
       </canvasMenu>
@@ -88,7 +88,7 @@
         :key="JSON.stringify(['nodeMenu', project?.directory, canvasId])"
         ref="nodeMenuRef"
         :remoteNodes="availableNodes"
-        :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
+        :disabled="!active || settingsVisible || !project?.directory || !canvasInteractive"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
         :canUndo="canUndo"
@@ -192,6 +192,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { sharedAssetLibraryEnabled } from "@/stores/multiTenant";
 import { generalSettings } from "@/stores/settings";
 import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } from "@/lib/canvasShortcuts";
+import { waitForControlValue } from "@/lib/mcpControl";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
 import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
@@ -227,9 +228,14 @@ const handledPluginEvents = new WeakSet<Event>();
 const nodeErrors = ref<Record<string, string>>({});
 const availableNodes = computed(() => nodeOptions.value.filter(node => nodeTypes.value[node.type] && !nodeErrors.value[node.type]));
 const nodeListLoading = ref(true);
+const nodeListDiscovered = ref(false);
 const remoteNodeTypes = computed(() => [
   ...new Set((flowData.value as { type?: string }[]).map((item) => item.type).filter((type): type is string => !!type?.startsWith("remote-"))),
 ]);
+const priorityNodeTypes = computed(() => new Set([
+  ...remoteNodeTypes.value,
+  "remote-textNode", "remote-imageNode", "remote-audioNode", "remote-videoNode", "remote-scriptEditorNode",
+]));
 let loadRequest = 0;
 const snapEnabled = ref(false);
 const zoomKeyPressed = ref(false);
@@ -417,6 +423,8 @@ function getCanvasContext() {
 }
 const workspaceAssetNodes = inject<(() => { id: string; data?: unknown }[])>("workspaceAssetNodes", () => canvasHistory.getRetainedNodes());
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
+const canvasInteractive = computed(() => !!canvasId.value && (nodeListDiscovered.value || !nodeListLoading.value)
+  && nodeOptions.value.every(({ type }) => !priorityNodeTypes.value.has(type) || !!nodeTypes.value[type] || !!nodeErrors.value[type]));
 provide("canvas", getCanvasContext);
 provide<() => NodePersistenceContext | undefined>("nodePersistence", () => {
   const directory = project.value?.directory;
@@ -470,7 +478,7 @@ provide<() => NodePersistenceContext | undefined>("nodePersistence", () => {
     },
   };
 });
-defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+defineExpose({ canvasId, canvasReady, canvasInteractive, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   getCanvases: (signal?: AbortSignal) => {
     if (!canvasMenuRef.value) throw new Error("画布菜单尚未就绪");
@@ -712,7 +720,7 @@ function openNodeMenu(event: MouseEvent) {
 }
 
 function createEmptyNode(type: string) {
-  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasReady.value || flow.getNodes.value.length) return;
+  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasInteractive.value || flow.getNodes.value.length) return;
   const rect = canvasElement.value?.getBoundingClientRect();
   if (!rect) return;
   const center = screenToFlowCoordinate({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
@@ -720,7 +728,7 @@ function createEmptyNode(type: string) {
 }
 
 function addNodeAtPointer() {
-  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasReady.value) return;
+  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasInteractive.value) return;
   const rect = canvasElement.value?.getBoundingClientRect();
   if (!rect) return;
   const position = pointerPosition ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -1343,7 +1351,7 @@ provide("reloadRemoteNode", (type: string) => {
   return loadNode(name, `/api/nodes/files?name=${name}`, true);
 });
 
-async function loadNode(name: string, url: string, force = false): Promise<void> {
+async function loadNode(name: string, url: string, force = false, requiresTiptapHost?: boolean): Promise<void> {
   const nodeType = `remote-${name}`;
   const signal = canvasController.signal;
   const pending = nodeLoads.get(nodeType);
@@ -1366,7 +1374,7 @@ async function loadNode(name: string, url: string, force = false): Promise<void>
     if (loading) return loading;
   }
   delete nodeErrors.value[nodeType];
-  const nodeLoad = loadNodeComponent(name, url, force)
+  const nodeLoad = loadNodeComponent(name, url, force, requiresTiptapHost)
     .then((remoteNode) => {
       // 同类型节点共享组件，运行错误由每个节点自己的边界显示。
       nodeTypes.value = { ...nodeTypes.value, [nodeType]: markRaw(remoteNode) };
@@ -1383,13 +1391,15 @@ async function loadNode(name: string, url: string, force = false): Promise<void>
 async function loadRemoteNodes(reloadName?: string, requireReload = false) {
   if (reloadName) nodeReloads.add(reloadName);
   const requestId = ++loadRequest;
-  const signal = canvasController.signal;
+  const signal = workspaceController.signal;
   nodeListLoading.value = true;
   try {
-    const { data } = await axios.get<{ code: number; data: { name: string; displayName: string; url: string; enabled?: boolean; config?: Record<string, unknown> }[] }>(
+    const { data } = await axios.get<{ code: number; data: { name: string; displayName: string; url: string; enabled?: boolean; config?: Record<string, unknown>; requiresTiptapHost?: boolean }[] }>(
       "/api/nodes/get",
-      { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" } }
+      { headers: { "Cache-Control": "no-cache", "x-toonflow-workspace": "1" }, signal }
     );
+    // ACT: 先读取当前画布，避免未使用的大型节点脚本与画布数据竞争连接。
+    await waitForControlValue(() => canvasId.value || canvasMenuRef.value?.initialized || undefined, signal);
     if (requestId !== loadRequest) {
       if (requireReload) throw new Error("画布正在加载或编辑，请稍后重试");
       return;
@@ -1407,29 +1417,41 @@ async function loadRemoteNodes(reloadName?: string, requireReload = false) {
     // 节点各自加载完成后即可出现在菜单中，不等待其他节点的脚本。
     nodeOptions.value = enabledNodes.map(node => ({ type: `remote-${node.name}`, label: node.displayName }))
       .sort((left, right) => left.type.localeCompare(right.type));
+    nodeListDiscovered.value = true;
     if (requireReload && !enabledNodes.some(node => node.name === reloadName)) throw new Error("节点类型未启用或尚未加载，请先查询 getCanvas");
     // ACT: 安装事件合并到最新列表请求，避免连续更新不同节点时丢失较早的刷新名称。
     const reloadNames = new Set(nodeReloads);
     nodeReloads.clear();
-    await Promise.all(
-      enabledNodes.map(async (node) => {
-        const nodeType = `remote-${node.name}`;
-        try {
-          if (nodeTypes.value[nodeType] && !nodeErrors.value[nodeType] && !reloadNames.has(node.name)) return;
-          await loadNode(node.name, node.url, reloadNames.has(node.name));
-        } catch (error) {
-          if (requireReload && node.name === reloadName) throw error;
-          console.error("加载远端节点失败", node, error);
-          // 保存拒绝时旧组件仍可用，不从节点菜单中移除；脚本加载错误仍排除。
-          if (nodeTypes.value[nodeType] && !nodeErrors.value[nodeType]) {
-            if (reloadNames.has(node.name) && !signal.aborted) ElMessage.warning({
-              message: `${node.displayName}已安装，但当前节点无法刷新。请等待任务结束后，点击节点右上角的刷新按钮。`,
-              grouping: true,
-            });
-          }
+    const load = async (node: typeof enabledNodes[number]) => {
+      const nodeType = `remote-${node.name}`;
+      try {
+        if (nodeTypes.value[nodeType] && !nodeErrors.value[nodeType] && !reloadNames.has(node.name)) return;
+        await loadNode(node.name, node.url, reloadNames.has(node.name),
+          typeof node.requiresTiptapHost === "boolean" ? node.requiresTiptapHost : undefined);
+      } catch (error) {
+        if (requireReload && node.name === reloadName) throw error;
+        console.error("加载远端节点失败", node, error);
+        // 保存拒绝时旧组件仍可用，不从节点菜单中移除；脚本加载错误仍排除。
+        if (nodeTypes.value[nodeType] && !nodeErrors.value[nodeType]) {
+          if (reloadNames.has(node.name) && !signal.aborted) ElMessage.warning({
+            message: `${node.displayName}已安装，但当前节点无法刷新。请等待任务结束后，点击节点右上角的刷新按钮。`,
+            grouping: true,
+          });
         }
-      })
-    );
+      }
+    };
+    const priority = priorityNodeTypes.value;
+    const isPriority = (node: typeof enabledNodes[number]) => priority.has(`remote-${node.name}`) || reloadNames.has(node.name);
+    await Promise.all(enabledNodes.filter(isPriority).map(load));
+    await nextTick();
+    const remainingNodes = enabledNodes.filter(node => !isPriority(node));
+    for (let offset = 0; offset < remainingNodes.length; offset += 2) {
+      if (requestId !== loadRequest || signal.aborted) {
+        if (requireReload) throw new Error("画布正在加载或编辑，请稍后重试");
+        return;
+      }
+      await Promise.all(remainingNodes.slice(offset, offset + 2).map(load));
+    }
     if (requireReload && !availableNodes.value.some(node => node.type === `remote-${reloadName}`)) throw new Error("远程节点未加载，请确认插件已安装并启用");
   } catch (error) {
     if (requireReload) throw error;
