@@ -2,7 +2,7 @@ import logger from "morgan";
 import express from "express";
 import cors from "cors";
 import { createHash } from "node:crypto";
-import { dirname, extname, resolve } from "node:path";
+import { dirname, extname, relative, resolve, sep } from "node:path";
 import { lstat, readFile, readdir, unlink } from "@toonflow/file";
 import type { Request, Response, NextFunction } from "express";
 import buildRoute from "@/core";
@@ -17,6 +17,9 @@ import { detectLocale, normalizeLocale } from "@toonflow/i18n";
 const autoInstallProviders = ["apiMart.ts", "metaso.ts", "compshare.ts", "minimaxH3.ts", "volcengineTts.ts"];
 declare const __toonflowWebHashes__: Record<string, string> | undefined;
 const trustedWebHashes = typeof __toonflowWebHashes__ === "undefined" ? {} : __toonflowWebHashes__;
+const hashedWebAssetCache = "public, max-age=31536000, immutable";
+const isHashedWebAsset = (path: string) => /^assets\/(?:[^/]+\/)*[^/]+-[a-z0-9_-]{8}\.[^/]+$/i.test(path);
+
 
 export async function createApp({
   webRoot,
@@ -164,9 +167,14 @@ export async function createApp({
     if (!info?.isFile() || info.size > 50 * 1024 * 1024) return res.sendStatus(404);
     const bytes = await readFile(file);
     if (bytes.byteLength > 50 * 1024 * 1024 || createHash("sha256").update(bytes).digest("hex") !== trustedWebHashes[name]) return res.sendStatus(404);
-    return res.set("Cache-Control", "no-store").type(extname(name)).send(bytes);
+    return res.set("Cache-Control", isHashedWebAsset(name) ? hashedWebAssetCache : "no-store").type(extname(name)).send(bytes);
   });
-  app.use(express.static(webRoot));
+  app.use(express.static(webRoot, {
+    setHeaders(res, path) {
+      const name = relative(webRoot, path).split(sep).join("/");
+      if (isHashedWebAsset(name)) res.setHeader("Cache-Control", hashedWebAssetCache);
+    },
+  }));
 
   // 错误处理
   app.use((err: Error & { status?: number }, request: Request, response: Response, next: NextFunction) => {

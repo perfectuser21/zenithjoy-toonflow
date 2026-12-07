@@ -1,6 +1,6 @@
 import { constants, lstat, mkdtemp, open, readFile, realpath, rm } from "@toonflow/file";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -59,7 +59,7 @@ export async function transcribeWorkspaceVideo(
   }
   if (transcriptionActive) throw reject("语音识别正在运行，请稍后重试", 429);
   transcriptionActive = true;
-  const deadline = AbortSignal.timeout(180000);
+  const deadline = AbortSignal.timeout(8 * 60 * 1000);
   const active = AbortSignal.any([signal, deadline]);
   let scratch: string | undefined;
   try {
@@ -110,7 +110,8 @@ export async function transcribeWorkspaceVideo(
         cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "ignore", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
       });
       if (await extraction.exited) throw reject("无法读取视频音轨，请确认视频含有口播", 422);
-      const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", "2", "-otxt", "-of", "transcript", "-np"], {
+      const threads = Math.max(1, Math.min(3, availableParallelism() - 1));
+      const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", String(threads), "-otxt", "-of", "transcript", "-np"], {
         cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "ignore", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
       });
       const code = await worker.exited;
