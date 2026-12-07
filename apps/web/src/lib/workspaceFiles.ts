@@ -63,7 +63,7 @@ class InterruptedClipDownload extends Error {}
 async function readClipPart(url: string, start: number, end: number) {
   const response = await fetch(url, {
     headers: { ...workspaceHeaders, Range: `bytes=${start}-${end}` },
-    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(45000),
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(120000),
   });
   try {
     // ACT: 同路径形状的普通文件仍可走原生下载。
