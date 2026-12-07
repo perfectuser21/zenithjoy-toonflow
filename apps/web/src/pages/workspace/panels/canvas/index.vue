@@ -1546,7 +1546,7 @@ const defaultEdgeOptions = markRaw({
 
   .canvasUploads {
     position: absolute;
-    top: 16px;
+    top: 56px;
     right: 16px;
     z-index: 4;
     display: grid;
@@ -1574,6 +1574,10 @@ const defaultEdgeOptions = markRaw({
         pointer-events: auto;
       }
     }
+  }
+
+  @container canvasWorkspace (max-width: 1040px) {
+    .canvasUploads { top: 96px; }
   }
 
   &.compositingEnabled :deep(.vue-flow__transformationpane) {
