@@ -948,6 +948,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
   const previousEnvironment = Object.fromEntries([
     "NODE_ENV", "TOONFLOW_DATA_DIR", "TOONFLOW_PROJECT_QUOTA_ROOT", "TOONFLOW_TRUSTED_CANVAS_BETA", "TOONFLOW_BACKGROUND_BETA",
     "TOONFLOW_STAFF_ACCESS_ORIGIN", "TOONFLOW_STAFF_ACCESS_ISSUER", "TOONFLOW_STAFF_ACCESS_AUDIENCE",
+    "TOONFLOW_LOCAL_ASR_EXECUTABLE", "TOONFLOW_LOCAL_ASR_MODEL",
   ].map(key => [key, process.env[key]]));
   let server: ReturnType<typeof createServer> | undefined;
   let browser: Awaited<ReturnType<typeof import("puppeteer-core").launch>> | undefined;
@@ -2433,6 +2434,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           swapFixture = undefined;
 
           await tenantPage.close();
+          const transcriptionExecutable = join(root, "speechRecognizer");
+          const transcriptionModel = join(root, "speechModel");
+          await writeFile(transcriptionExecutable, "#!/bin/sh\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
+          await writeFile(transcriptionModel, "offline model fixture");
           const extractionCanvas = {
             toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
             nodes: [{ id: "uploadForScript", type: "remote-videoNode", position: { x: 130, y: 200 }, data: {} }],
@@ -2507,7 +2512,17 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(droppedUploadReceipts).toBe(1);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
+          process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
+          process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
+          const transcription = tenantPage.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/transcribe");
           await extractScript.click();
+          const transcriptionResponse = await transcription;
+          expect(transcriptionResponse.status()).toBe(200);
+          expect(await transcriptionResponse.json()).toMatchObject({
+            data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") },
+          });
+          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
+          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
@@ -2528,6 +2543,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             source: "uploadForScript", sourceHandle: "video", target: extraction.editors[0].id, targetHandle: "video",
           })]);
           expect(extraction.editors[0].data.scriptEditor.originalText).toBe("这是视频里的原文案。");
+          const draftText = await tenantPage.$eval(".scriptEditor [aria-label='文案分析']",
+            element => element.textContent || "");
+          expect(draftText).toContain("分析文案");
           expect(overwritePrompts).toEqual([]);
 
           await tenantPage.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
