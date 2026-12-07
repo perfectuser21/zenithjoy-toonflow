@@ -13,7 +13,10 @@ function ownerId(req: Request) {
 }
 
 async function withDatabase<T>(operation: (database: NonNullable<Awaited<ReturnType<typeof openDatabase>>>) => Promise<T>) {
-  database ??= openDatabase(dirname(conf.path));
+  database ??= openDatabase(dirname(conf.path)).then(async current => {
+    await current?.initializeMashupMaterials();
+    return current;
+  });
   let current: Awaited<ReturnType<typeof openDatabase>>;
   try {
     current = await database;
@@ -54,4 +57,25 @@ export function listMashupCandidates(req: Request, runId: string, query: string,
     if (!run) throw Object.assign(new Error("混剪任务不存在"), { status: 404 });
     return database.listMashupCandidates(owner, runId, query, limit);
   });
+}
+
+export function getSelectedMashupClips(req: Request, runId: string) {
+  return withDatabase(async database => {
+    const owner = ownerId(req);
+    const run = await database.getMashupRun(owner, runId);
+    if (!run) throw Object.assign(new Error("混剪任务不存在"), { status: 404 });
+    const selected = run.selectedMaterialIds;
+    if (!selected?.length || selected.length > 96) {
+      throw Object.assign(new Error("请选择 1 到 96 个已识别的产品片段"), { status: 422 });
+    }
+    const rows = await database.listMashupCandidates(owner, runId, "", selected.length);
+    if (rows.length !== selected.length) {
+      throw Object.assign(new Error("部分选中的片段还未完成识别"), { status: 409 });
+    }
+    return rows;
+  });
+}
+
+export function listProductClips(req: Request, workspaceScope: string, productId: string, limit: number) {
+  return withDatabase(database => database.listProductClips({ ownerId: ownerId(req), workspaceScope, productId }, limit));
 }

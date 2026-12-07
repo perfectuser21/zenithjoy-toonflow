@@ -158,6 +158,14 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
         run.selectedMaterialIds === null ? undefined : inArray(mysqlMaterial.id, run.selectedMaterialIds)))
         .orderBy(desc(mysqlMaterial.score), asc(mysqlMaterial.id)).limit(limit);
     },
+    async listProductClips(scope, limit) {
+      return db.select().from(mysqlMaterial).where(and(
+        eq(mysqlMaterial.ownerId, scope.ownerId), eq(mysqlMaterial.recognized, true),
+        sql`BINARY JSON_UNQUOTE(JSON_EXTRACT(${mysqlMaterial.payload}, '$.kind')) = 'productVideoClip'`,
+        sql`BINARY JSON_UNQUOTE(JSON_EXTRACT(${mysqlMaterial.payload}, '$.workspaceScope')) = ${scope.workspaceScope}`,
+        sql`BINARY JSON_UNQUOTE(JSON_EXTRACT(${mysqlMaterial.payload}, '$.productId')) = ${scope.productId}`,
+      )).orderBy(desc(mysqlMaterial.score), asc(mysqlMaterial.id)).limit(limit);
+    },
     async initializeVoiceCloneProfiles() {
       await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantVoiceCloneProfile (
         id VARCHAR(36) PRIMARY KEY, ownerId VARCHAR(64) NOT NULL, workspaceHash VARCHAR(64) NOT NULL,

@@ -3,7 +3,7 @@ import { actualPlatform } from "./platform";
 import { toValue, type MaybeRefOrGetter } from "vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
-import type { WorkspaceWriteOptions } from "@toonflow/nodes-scaffold/workspaceFiles";
+import type { WorkspaceFiles, WorkspaceWriteOptions } from "@toonflow/nodes-scaffold/workspaceFiles";
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
@@ -175,6 +175,39 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const { data } = await client.post<{ data: { path: string; mimeType: string } }>("/importImage", { directory: getDirectory(), url });
     return data.data;
   }
+
+  async function postProductVideo(route: "/analyzeProductVideo" | "/indexProductClips", input: object, signal?: AbortSignal) {
+    try {
+      const { data } = await client.post<{ data: unknown }>(route, { ...input, directory: getDirectory() }, { signal });
+      return data.data;
+    } catch (error) {
+      if (axios.isAxiosError<{ message?: string }>(error) && typeof error.response?.data?.message === "string") {
+        throw new Error(error.response.data.message, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  function analyzeProductVideo(path: string, signal?: AbortSignal) {
+    return postProductVideo("/analyzeProductVideo", { path }, signal);
+  }
+
+  async function readProductVideoFrame(path: string, sampleMs: number, signal?: AbortSignal) {
+    try {
+      const { data } = await client.post<Blob>("/productVideoFrame", { directory: getDirectory(), path, sampleMs },
+        { responseType: "blob", signal });
+      return data;
+    } catch (error) {
+      if (axios.isAxiosError<Blob>(error) && error.response?.data instanceof Blob) {
+        const details = await new Response(error.response.data).json().catch(() => undefined);
+        if (typeof details?.message === "string") throw new Error(details.message, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  const indexProductClips: NonNullable<WorkspaceFiles["indexProductClips"]> = (input, signal) =>
+    postProductVideo("/indexProductClips", input, signal);
 
   async function cloneProject(project: { url: string; name: string }, signal?: AbortSignal) {
     const { data } = await client.post<{ data: { directory: string } }>("/clone", { directory: getDirectory(), ...project }, { baseURL: "/api/workspaces", signal });
@@ -379,5 +412,6 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, downloadClip, normalizeVideo, downloadMashupZip, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
+  return { list, read, downloadClip, normalizeVideo, analyzeProductVideo, readProductVideoFrame, indexProductClips, downloadMashupZip,
+    importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, rename, copy, reveal, remove, mkdir };
 }

@@ -6,6 +6,7 @@ import { validateFields } from "@/lib/middleware";
 import { success, error, errorFromCause } from "@/lib/responseFormat";
 import u from "@/utils";
 import { translateMessage, validationOptions } from "@/lib/i18n";
+import { isAuthorizedVoiceCloneRoute } from "@/utils/voiceClone";
 
 export default Router().post("/", validateFields({
   directory: z.string().min(1).max(4096), mediaType: z.enum(["image", "video", "audio"]), taskId: z.uuid().optional(),
@@ -26,7 +27,7 @@ export default Router().post("/", validateFields({
   if (mediaType === "audio" && owner && u.multiTenant.modelGateway.enabled()) {
     const execution = await u.multiTenant.modelGateway.resolve("audio", parsed.data.providerId, parsed.data.modelId, undefined, parsed.data,
       { actor: { id: owner.id, role: owner.role } });
-    if (execution.route.providerId === "volcengine" && execution.route.upstreamModelId === "seed-tts-2.0-standard") {
+    if (isAuthorizedVoiceCloneRoute(execution.route)) {
       res.status(403).json(error("克隆音色只能通过授权档案使用", null, 403));
       return;
     }

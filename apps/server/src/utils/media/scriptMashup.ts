@@ -1,4 +1,5 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileAccess, writeAtomic, writeFile } from "@toonflow/file";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileReadAccess, writeAtomic, writeFile } from "@toonflow/file";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -7,19 +8,26 @@ import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { withWorkspaceQuota } from "@/utils/workspace/quota";
 
 const maxInputBytes = 100 * 1024 * 1024;
+const maxRangedVideoBytes = 512 * 1024 * 1024;
 const maxOutputBytes = 100 * 1024 * 1024;
 const maxDuration = 90;
 const frameRate = 30;
 const sampleRate = 48000;
 const activeWorkspaces = new Set<string>();
 
-const assetPath = z.string().min(1).max(4096).refine(path => path.startsWith("assets/")
+export const mashupAssetPath = z.string().min(1).max(4096).refine(path => path.startsWith("assets/")
   && path.split("/").every(part => part && part !== "." && part !== ".." && !/[\\:\x00-\x1f]/.test(part)));
+export const mashupVideoRangeSchema = z.strictObject({
+  startMs: z.number().int().min(0).max(86_400_000),
+  endMs: z.number().int().positive().max(86_400_000),
+}).refine(range => range.endMs > range.startMs && range.endMs - range.startMs <= 120_000);
 export const scriptMashupSchema = z.strictObject({
   directory: z.string().min(1).max(4096),
   segments: z.array(z.strictObject({
-    videoPath: assetPath,
-    audioPath: assetPath,
+    videoPath: mashupAssetPath,
+    videoRange: mashupVideoRangeSchema.optional(),
+    videoRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    audioPath: mashupAssetPath,
     text: z.string().trim().min(1).max(2000),
   })).min(1).max(24),
 });
@@ -39,11 +47,11 @@ function inputFlags(format: string) {
     ...(format === "mov" ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : [])];
 }
 
-async function verifyInput(cwd: string, relativePath: string, originalPath: string) {
+async function verifyInput(cwd: string, relativePath: string, originalPath: string, maxBytes = maxInputBytes) {
   if ((await resolveWorkspacePath(cwd, relativePath)).path !== originalPath) invalid("素材位置已变化，请重新选择", 409);
   const info = await lstat(originalPath);
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !info.size || info.size > maxInputBytes) {
-    invalid("混剪素材须为不超过 100 MB 的普通媒体文件", 413);
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !info.size || info.size > maxBytes) {
+    invalid(`混剪素材须为不超过 ${maxBytes / 1024 ** 2} MB 的普通媒体文件`, 413);
   }
   return info;
 }
@@ -119,7 +127,7 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
     temporary = await mkdtemp(join(tempRoot, "toonflowScriptMashup"));
     const scratch = temporary;
     const sources = await Promise.all(segments.map(async segment => {
-      if (!/\.(mp4|mov)$/i.test(segment.videoPath)) invalid("混剪画面须为 MP4 或 MOV", 400);
+      if (!/\.(mp4|mov|m4v)$/i.test(segment.videoPath)) invalid("混剪画面须为 MP4、MOV 或 M4V", 400);
       const audioFormat = audioFormats.get(extname(segment.audioPath).toLowerCase());
       if (!audioFormat) invalid("混剪配音格式不受支持", 400);
       return { video: (await resolveWorkspacePath(cwd, segment.videoPath)).path,
@@ -127,18 +135,33 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
     }));
     const output = join(scratch, "output.mp4");
     const captions = join(scratch, "captions.srt");
-    const durations = await withFileAccess(sources.flatMap(source => [source.video, source.audio]), "read", async () => {
+    const durations = await withFileReadAccess(sources.flatMap(source => [source.video, source.audio]), async read => {
       await authorize();
       const measured: number[] = [];
+      const sourceDigests = new Map<string, string>();
       let width = 720;
       let height = 1280;
       for (const [index, source] of sources.entries()) {
         const segment = segments[index]!;
-        await verifyInput(cwd, segment.videoPath, source.video);
+        await verifyInput(cwd, segment.videoPath, source.video, segment.videoRange ? maxRangedVideoBytes : maxInputBytes);
         await verifyInput(cwd, segment.audioPath, source.audio);
+        if (segment.videoRevision) {
+          let revision = sourceDigests.get(source.video);
+          if (!revision) {
+            const hash = createHash("sha256");
+            for await (const bytes of read(source.video)) hash.update(bytes);
+            revision = hash.digest("hex");
+            sourceDigests.set(source.video, revision);
+          }
+          if (revision !== segment.videoRevision) invalid("索引中的原素材已变化，请重新标注后混剪", 409);
+        }
         const video = await readMediaInfo(tools.ffprobe, source.video, "mov", "V:0", scratch, active);
         if (!video.width || !video.height || video.width > 4096 || video.height > 4096 || video.width * video.height > 4096 * 2160) {
           invalid("混剪画面分辨率超过支持范围", 422);
+        }
+        if (segment.videoRange && (segment.videoRange.endMs > Math.round(video.duration * 1000)
+          || segment.videoRange.endMs - segment.videoRange.startMs < Math.ceil(1000 / frameRate))) {
+          invalid("混剪片段时间范围超出原片或不足一帧，请重新选择画面", 422);
         }
         if (index === 0 && video.width > video.height) [width, height] = [1280, 720];
         const narration = await readMediaInfo(tools.ffprobe, source.audio, source.audioFormat, "a:0", scratch, active);
@@ -148,7 +171,12 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
       if (measured.reduce((sum, duration) => sum + duration, 0) > maxDuration) invalid("混剪总时长最多 90 秒", 422);
 
       await writeFile(captions, timedCaptions(segments, measured, ","), { flag: "wx", mode: 0o600, signal: active });
-      const videoInputs = sources.flatMap((source, index) => [...inputFlags("mov"), "-threads", "1", "-t", String(measured[index]!), "-i", source.video]);
+      const videoInputs = sources.flatMap((source, index) => {
+        const range = segments[index]!.videoRange;
+        const length = range ? (range.endMs - range.startMs) / 1000 : measured[index]!;
+        return [...inputFlags("mov"), "-threads", "1", ...(range ? ["-ss", String(range.startMs / 1000)] : []),
+          "-t", String(Math.min(length, measured[index]!)), "-i", source.video];
+      });
       const audioInputs = sources.flatMap(source => [...inputFlags(source.audioFormat), "-threads", "1", "-i", source.audio]);
       const child = Bun.spawn([tools.ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-n", ...videoInputs, ...audioInputs,
         ...inputFlags("srt"), "-i", captions, "-filter_complex_threads", "2",

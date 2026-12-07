@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "@toonflow/file";
+import { mkdir, mkdtemp, readFile, realpath, rm, withFileAccess } from "@toonflow/file";
 import { createMultiTenant } from "@toonflow/multi-tenant-auth";
 import express from "express";
 import { z } from "zod";
@@ -33,6 +33,10 @@ async function verifyRenderRoute() {
     const owner = await auth.createUser("fixture-mashup-owner", password);
     const other = await auth.createUser("fixture-mashup-other", password);
     const ownerSession = await auth.loginWeb(owner.userName, password);
+    const { openDatabase } = await import("@toonflow/multi-tenant-db");
+    const fixtureDatabase = await openDatabase(root, false);
+    assert(fixtureDatabase, "选材回归需要初始化多租户数据库");
+    await fixtureDatabase.initializeMashupMaterials();
     const workspace = join(root, "multiTenant", "workspaces", owner.id, "studio");
     const foreign = join(root, "multiTenant", "workspaces", other.id, "studio");
     for (const directory of [workspace, foreign]) await mkdir(join(directory, "assets"), { recursive: true });
@@ -101,6 +105,135 @@ async function verifyRenderRoute() {
       const webCaptions = await readFile(join(workspace, result.data.captionsPath), "utf8");
       assert.match(webCaptions, /^WEBVTT\n/);
       assert.match(webCaptions, /00:00:00\.700 --> 00:00:01\.800\n第二段配音/);
+      const selective = "assets/selective.mp4";
+      await ffmpeg(["-f", "lavfi", "-i", "color=red:s=64x64:r=30:d=1",
+        "-f", "lavfi", "-i", "color=lime:s=64x64:r=30:d=1",
+        "-f", "lavfi", "-i", "color=blue:s=64x64:r=30:d=1",
+        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "libx264", join(workspace, selective)]);
+      const ranged = { ...first, videoPath: selective, videoRange: { startMs: 1100, endMs: 1500 } };
+      const rangedResponse = await submit({ directory: workspace, segments: [ranged] }, ownerSession.token);
+      const rangedPayload: unknown = await rangedResponse.json();
+      assert.equal(rangedResponse.status, 200, JSON.stringify(rangedPayload));
+      const rangedResult = z.object({ data: z.object({ path: z.string() }) }).parse(rangedPayload);
+      for (const seconds of ["0.1", "0.6"]) {
+        const frame = await ffmpeg(["-ss", seconds, "-i", join(workspace, rangedResult.data.path), "-frames:v", "1",
+          "-vf", "crop=2:2,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        assert(frame[1]! > 200 && frame[0]! < 40 && frame[2]! < 40, "只播放并延长已选中的绿色区间");
+      }
+      assert.equal((await submit({ directory: workspace, segments: [{ ...ranged,
+        videoRange: { startMs: 2100, endMs: 3100 } }] }, ownerSession.token)).status, 422);
+
+      const bodyRequest = (path: string, method: string, body: unknown) => fetch(origin + path, {
+        method,
+        headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1",
+          Cookie: `toonflowWebSession=${ownerSession.token}` },
+        body: JSON.stringify(body),
+      });
+      const workspaceScope = createHash("sha256").update(workspace).digest("hex");
+      const sourceRevision = createHash("sha256").update(await readFile(join(workspace, selective))).digest("hex");
+      assert.equal((await submit({ directory: workspace, segments: [{ ...ranged, videoRevision: "0".repeat(64) }] },
+        ownerSession.token)).status, 409);
+      const indexed = await Promise.all([100, 1100, 2100].map(async (startMs, index) => {
+        const id = randomUUID();
+        const endMs = startMs + 400;
+        assert(await fixtureDatabase.writeMaterial({
+          id, ownerId: owner.id, recognized: true, searchText: "test-product", score: index,
+          payload: { kind: "productVideoClip", workspaceScope, productId: "test-product", sourcePath: selective, sourceRevision,
+            startMs, endMs, tags: ["展示"], description: "测试片段", embedding: [1, 0] },
+        }));
+        return { id, startMs, endMs };
+      }));
+      await fixtureDatabase.close();
+      const listQueries = new URLSearchParams({ directory: workspace, productId: "test-product" });
+      const listResponse = await fetch(origin + "/api/mashup/materials/productClips?" + listQueries, {
+        headers: { Cookie: `toonflowWebSession=${ownerSession.token}`, "x-toonflow-workspace": "1", Referer: origin + "/" },
+      });
+      const listingPayload: unknown = await listResponse.json();
+      assert.equal(listResponse.status, 200, JSON.stringify(listingPayload));
+      const listing = z.object({ data: z.object({ clips: z.array(z.object({ id: z.string(), startMs: z.number(), endMs: z.number() })) }) }).parse(listingPayload).data;
+      assert.deepEqual(listing.clips, [...indexed].reverse());
+
+      const runId = randomUUID();
+      const selectedClips = indexed.slice(1);
+      assert.equal((await bodyRequest("/api/mashup/runs/create", "POST", {
+        id: runId, selectedMaterialIds: selectedClips.map(clip => clip.id), payload: {},
+      })).status, 201);
+      const askPlan = (payload: Record<string, unknown>) => bodyRequest("/api/mashup/runs/plan", "POST", {
+        runId, directory: workspace, productId: "test-product", ...payload,
+      });
+      const plannedShot = z.object({ clipId: z.string(), videoPath: z.string(), videoRevision: z.string(), text: z.string(),
+        videoRange: z.object({ startMs: z.number(), endMs: z.number() }) });
+      const planSchema = z.object({ data: z.object({ variants: z.array(z.object({ shots: z.array(plannedShot) })) }) });
+      const { mashupPlanSchema, planMashup } = await import("./mashupPlan");
+      const scriptPlan = mashupPlanSchema.parse({ directory: workspace, runId, productId: "test-product", mode: "fixedScript",
+        count: 2, segments: [{ id: "test-segment", text: "保持原稿", tags: ["展示"] }] });
+      const clipRecords = selectedClips.map(clip => ({
+        id: clip.id, payload: { kind: "productVideoClip", workspaceScope, productId: "test-product", sourcePath: selective, sourceRevision,
+          startMs: clip.startMs, endMs: clip.endMs, tags: ["展示"], description: "测试片段", embedding: [1, 0] },
+      }));
+      const planned = await planMashup(scriptPlan, workspace, clipRecords, async text => {
+        assert.match(text, /保持原稿/);
+        return [1, 0];
+      });
+      const alternatives = planned.variants.flatMap(variant => variant.shots);
+      assert.deepEqual(new Set(alternatives.map(clip => clip.clipId)), new Set(selectedClips.map(clip => clip.id)));
+      assert(alternatives.every(clip => clip.text === "保持原稿"));
+
+      const reorderedPlan = await planMashup({
+        ...scriptPlan, mode: "fixedScript", count: 2, segments: [
+          { id: "first-slot", text: "第一段原稿", tags: ["展示"] },
+          { id: "second-slot", text: "第二段原稿", tags: ["展示"] },
+        ],
+      }, workspace, clipRecords, async () => [1, 0]);
+      assert.deepEqual(
+        new Set(reorderedPlan.variants.map(variant => variant.shots.map(shot => shot.clipId).join("/"))),
+        new Set([selectedClips.map(clip => clip.id).join("/"), [...selectedClips].reverse().map(clip => clip.id).join("/")]),
+        "使用相同素材但镜头顺序不同属于两版成片",
+      );
+
+      const source = join(workspace, selective);
+      const { analyzeProductVideo } = await import("./productVideoShots");
+      const { renderScriptMashup } = await import("./scriptMashup");
+      let pendingWrite: Promise<void> | undefined;
+      let writesCompleted = 0;
+      const queueWrite = () => {
+        pendingWrite = withFileAccess([source], "write", () => { writesCompleted++; });
+      };
+      const spawn = Bun.spawn;
+      try {
+        Bun.spawn = new Proxy(spawn, {
+          apply(target, receiver, args) {
+            if (Array.isArray(args[0]) && args[0].includes("-filter_threads")) queueWrite();
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+        const analysis = await analyzeProductVideo(workspace, source, AbortSignal.timeout(5000));
+        assert.equal(analysis.sourceRevision, sourceRevision);
+        assert(pendingWrite, "识别持有读取许可时，有同一路径写请求排队");
+        await pendingWrite;
+        assert.equal(writesCompleted, 1);
+      } finally {
+        Bun.spawn = spawn;
+      }
+      const concurrentRender = await renderScriptMashup(workspace, [{ ...ranged, videoRevision: sourceRevision }],
+        AbortSignal.timeout(5000), async () => { if (writesCompleted === 1) queueWrite(); });
+      assert.equal(concurrentRender.mimeType, "video/mp4");
+      await pendingWrite;
+      assert.equal(writesCompleted, 2);
+
+      const sameMaterial = await askPlan({ mode: "fixedMaterial", clipIds: [selectedClips[0]!.id],
+        scripts: [[{ id: "first", text: "第一版稿" }], [{ id: "second", text: "第二版稿" }]] });
+      const sameMaterialPayload: unknown = await sameMaterial.json();
+      assert.equal(sameMaterial.status, 200, JSON.stringify(sameMaterialPayload));
+      const fixedAlternatives = planSchema.parse(sameMaterialPayload).data.variants.flatMap(variant => variant.shots);
+      assert.deepEqual(fixedAlternatives.map(clip => clip.text), ["第一版稿", "第二版稿"]);
+      assert(fixedAlternatives.every(clip => clip.clipId === selectedClips[0]!.id
+        && clip.videoRevision === sourceRevision && clip.videoRange.startMs === selectedClips[0]!.startMs && clip.videoRange.endMs === selectedClips[0]!.endMs));
+      assert.equal((await askPlan({ mode: "fixedMaterial", clipIds: [indexed[0]!.id],
+        scripts: [[{ id: "first", text: "范围外画面" }]] })).status, 422);
+      assert.equal((await askPlan({ productId: "different-product", mode: "fixedMaterial",
+        clipIds: [selectedClips[0]!.id], scripts: [[{ id: "first", text: "其他产品" }]] })).status, 409);
+
       const single = await submit({ directory: workspace, segments: [first] }, ownerSession.token);
       const singleResult = z.object({ data: z.object({ duration: z.number() }) }).parse(await single.json());
       assert.equal(single.status, 200);

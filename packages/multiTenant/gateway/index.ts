@@ -363,14 +363,15 @@ export function createModelGateway<Upstreams extends ModelMap, Catalogs extends 
       return routeAccess(() => routing.sealExecution(JSON.parse(JSON.stringify({ kind: "multiTenantOwnedModelExecution",
         ownerId: access.actor.id, ...execution, billingMode: execution.billingMode ?? "platform" }))));
     },
-    async catalog<K extends ModelType>(types: readonly K[], actor?: ModelAccess["actor"]): Promise<(Catalogs[K] & PublicModel)[]> {
+    async catalog<K extends ModelType>(types: readonly K[], actor?: ModelAccess["actor"],
+      includeRoute?: (route: ModelRoute) => boolean): Promise<(Catalogs[K] & PublicModel)[]> {
       if (!options.enabled()) fail("多租户模型路由尚未开启", 403);
       const current = await read();
       const resources = executionResources(current.revision);
       const catalog: (Catalogs[K] & PublicModel)[] = [];
       const customer = actor?.role === "user";
       for (const route of current.routes) {
-        if (!route.enabled || !types.includes(route.type as K) || !isRouteVisibleTo(route, actor)) continue;
+        if (!route.enabled || !types.includes(route.type as K) || !isRouteVisibleTo(route, actor) || includeRoute?.(route) === false) continue;
         const adapter = options.adapters[route.type as K];
         const execution = { route, revision: current.revision,
           upstream: await readUpstream(route.type as K, route, current.revision, resources) };

@@ -7,6 +7,7 @@ export type WorkspaceWriteOptions = {
   confirmNewFileOnDisconnect?: boolean;
   onUploadProgress?: (progress: WorkspaceUploadProgress) => void;
 };
+export type WorkspaceProductClip = { startMs: number; endMs: number; description: string; tags: string[] };
 
 type NodeFileUploadOptions = Pick<WorkspaceWriteOptions, "onUploadProgress"> & { signal?: AbortSignal };
 
@@ -14,6 +15,9 @@ export interface WorkspaceFiles {
   list(path?: string): Promise<{ directory: string; entries: { name: string; path: string; type: "file" | "directory" }[] }>;
   read(path: string, signal?: AbortSignal): Promise<ArrayBuffer>;
   normalizeVideo?(path: string, signal?: AbortSignal, mode?: "preview"): Promise<Blob>;
+  analyzeProductVideo?(path: string, signal?: AbortSignal): Promise<unknown>;
+  readProductVideoFrame?(path: string, sampleMs: number, signal?: AbortSignal): Promise<Blob>;
+  indexProductClips?(input: { path: string; productId: string; sourceRevision: string; clips: WorkspaceProductClip[] }, signal?: AbortSignal): Promise<unknown>;
   downloadMashupZip?(items: { name: string; path: string }[]): Promise<boolean>;
   acquireUrl?(path: string, mimeType: string): { url: Promise<string>; release(): void };
   readText(path: string): Promise<string>;

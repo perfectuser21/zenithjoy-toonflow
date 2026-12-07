@@ -1,4 +1,7 @@
 import type { Express } from "express";
+import transcribeWorkspaceVideo from "./routes/workspaces/transcribe";
+import productClips from "./routes/mashup/materials/productClips";
+import mashupPlan from "./routes/mashup/runs/plan";
 
 import route1 from "./routes/agent";
 import route2 from "./routes/agent/answer";
@@ -254,6 +257,9 @@ import route250 from "./routes/workspaces/selectDirectory";
 import route251 from "./routes/ai/media/voiceClone/enrollmentStatus";
 import route252 from "./routes/ai/media/voiceClone/revokeEnrollment";
 import route253 from "./routes/ai/media/voiceClone/startEnrollment";
+import analyzeProductVideo from "./routes/workspaces/files/analyzeProductVideo";
+import indexProductClips from "./routes/workspaces/files/indexProductClips";
+import productVideoFrame from "./routes/workspaces/files/productVideoFrame";
 
 export default (app: Express) => {
   app.use("/api/agent", route1);
@@ -391,6 +397,8 @@ export default (app: Express) => {
   app.use("/api/mashup/runs/candidates", route130);
   app.use("/api/mashup/runs/create", route131);
   app.use("/api/mashup/runs/render", route132);
+  app.use("/api/mashup/materials/productClips", productClips);
+  app.use("/api/mashup/runs/plan", mashupPlan);
   app.use("/api/mcp/control/events", route133);
   app.use("/api/mcp/control/result", route134);
   app.use("/api/mcp/control/state", route135);
@@ -509,4 +517,8 @@ export default (app: Express) => {
   app.use("/api/workspaces/list", route248);
   app.use("/api/workspaces/promoteMashupAsset", route249);
   app.use("/api/workspaces/selectDirectory", route250);
+  app.use("/api/workspaces/files/analyzeProductVideo", analyzeProductVideo);
+  app.use("/api/workspaces/files/indexProductClips", indexProductClips);
+  app.use("/api/workspaces/files/productVideoFrame", productVideoFrame);
+  app.use("/api/workspaces/transcribe", transcribeWorkspaceVideo);
 }

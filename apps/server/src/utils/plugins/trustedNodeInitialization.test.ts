@@ -393,6 +393,64 @@ test("mashup runs keep a tenant-scoped material snapshot", async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("product video analysis returns original shot timecodes only in its owner's workspace", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowProductShots"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { mkdir } from "@toonflow/file";
+      import { createMultiTenant } from "@toonflow/multi-tenant-auth";
+      import { createApp } from "@/app";
+      import conf from "@/utils/conf";
+      import express from "express";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      await mkdir(join(root, "web"));
+      conf.set("settings.multiTenantEnabled", true);
+      conf.set("settings.ffmpeg", { mode: "system" });
+      const auth = createMultiTenant(root);
+      const password = "fixture-product-shot-password";
+      await auth.setup("clip-admin", password);
+      const owner = await auth.createUser("clip-owner", password);
+      const other = await auth.createUser("clip-other", password);
+      const directory = join(root, "multiTenant", "workspaces", owner.id, "project");
+      const path = "assets/shots.mp4";
+      await mkdir(join(directory, "assets"), { recursive: true });
+      const video = Bun.spawnSync(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x96:d=1:r=25",
+        "-f", "lavfi", "-i", "color=white:s=160x96:d=1:r=25", "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+        "-map", "[v]", "-c:v", "libx264", join(directory, path)]);
+      assert.equal(video.exitCode, 0, video.stderr.toString());
+      const gateway = express();
+      gateway.use((_req, res, next) => { res.locals.multiTenantWeb = true; next(); });
+      gateway.use(await createApp({ webRoot: join(root, "web"), dataDirectory: root }));
+      const http = gateway.listen(0, "127.0.0.1");
+      try {
+        await once(http, "listening");
+        const origin = "http://127.0.0.1:" + http.address().port;
+        const analyze = async user => {
+          const { token } = await auth.loginWeb(user.userName, password);
+          return fetch(origin + "/api/workspaces/files/analyzeProductVideo", { method: "POST",
+            headers: { "Content-Type": "application/json", Origin: origin, "x-toonflow-workspace": "1", Cookie: "toonflowWebSession=" + token },
+            body: JSON.stringify({ directory, path }),
+          });
+        };
+        const response = await analyze(owner);
+        assert.equal(response.status, 200, await response.clone().text());
+        const result = (await response.json()).data;
+        assert.deepEqual(result.shots, [{ startMs: 0, endMs: 1000, sampleMs: 500 }, { startMs: 1000, endMs: 2000, sampleMs: 1500 }]);
+        assert.match(result.sourceRevision, /^[a-f0-9]{64}$/);
+        assert.equal((await analyze(other)).status, 403);
+        console.log("PRODUCT_VIDEO_SHOTS_AUTHORIZED");
+      } finally { http.closeAllConnections(); http.close(); }
+    `], { cwd: server, encoding: "utf8", env: { ...process.env, TOONFLOW_DATA_DIR: root, NODE_ENV: "dev" } });
+    expect(output).toContain("PRODUCT_VIDEO_SHOTS_AUTHORIZED");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("platform image routes charge customer points and exempt administrators", async () => {
   const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
   const { createModelGateway } = await import("@toonflow/multi-tenant-gateway");
@@ -657,11 +715,16 @@ test("reference voice enrollment renders the edited script and revokes only in t
       }
       const providers = await modelGateway.getProviders();
       const providerSource = await readFile("../../packages/providers/src/media/volcengine.ts", "utf8");
+      const presetSource = await readFile("../../packages/providers/src/media/volcengineTts.ts", "utf8");
       await modelGateway.saveProviders([{ kind: "media", id: "volcengine", label: "Volcengine",
-        config: { apiKey: key }, source: providerSource }], providers.revision);
+        config: { apiKey: key }, source: providerSource }, { kind: "media", id: "volcengineTts", label: "Volcengine presets",
+        config: { appId: "fixture-app", accessKey: "fixture-access" }, source: presetSource }], providers.revision);
       const routing = await modelGateway.read();
       await modelGateway.save([{ id: routeId, publicId: "reference-fixture-route", label: "Reference fixture", type: "audio",
         enabled: true, target: "backend", providerId: "volcengine", upstreamModelId: "seed-tts-2.0-standard",
+        allowedUserIds: [owner.id], costPrice: null, salePrice: { currency: "CNY", mode: "perRequest", amount: "0.01" } },
+      { id: randomUUID(), publicId: "preset-fixture-route", label: "Preset fixture", type: "audio",
+        enabled: true, target: "backend", providerId: "volcengineTts", upstreamModelId: "volcanoTts",
         allowedUserIds: [owner.id], costPrice: null, salePrice: { currency: "CNY", mode: "perRequest", amount: "0.01" } }], routing.revision);
       await modelGateway.credit({ userId: owner.id, currency: "CNY", amount: "1", requestId: randomUUID() });
 
@@ -728,6 +791,15 @@ test("reference voice enrollment renders the edited script and revokes only in t
           return { code: response.status, body: await response.json() };
         };
         const call = (action, data, token) => post("/api/ai/media/voiceClone/" + action, data, token);
+        const catalog = await localFetch(origin + "/api/ai/media/models", {
+          headers: { "x-toonflow-workspace": "1", Cookie: "toonflowWebSession=" + ownerToken },
+        });
+        assert.equal(catalog.status, 200);
+        const choices = (await catalog.json()).data;
+        assert.deepEqual(choices.map(({ modelId }) => modelId), ["preset-fixture-route"]);
+        assert.ok(choices[0].voices.some(({ voice }) => voice === "BV001_streaming"));
+        assert.equal((await post("/api/ai/media/generate", { directory, mediaType: "audio",
+          providerId: "multiTenant", modelId: "reference-fixture-route", prompt: edited })).code, 403);
         const scope = { directory, sourceSha256: digest(await readFile(source)) };
         const start = { ...scope, sourcePath, consent: "reference-voice-volcengine-v1" };
         assert.equal((await call("enrollmentStatus", scope)).body.data.state, "unavailable");
@@ -876,6 +948,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
   const previousEnvironment = Object.fromEntries([
     "NODE_ENV", "TOONFLOW_DATA_DIR", "TOONFLOW_PROJECT_QUOTA_ROOT", "TOONFLOW_TRUSTED_CANVAS_BETA", "TOONFLOW_BACKGROUND_BETA",
     "TOONFLOW_STAFF_ACCESS_ORIGIN", "TOONFLOW_STAFF_ACCESS_ISSUER", "TOONFLOW_STAFF_ACCESS_AUDIENCE",
+    "TOONFLOW_LOCAL_ASR_EXECUTABLE", "TOONFLOW_LOCAL_ASR_MODEL",
   ].map(key => [key, process.env[key]]));
   let server: ReturnType<typeof createServer> | undefined;
   let browser: Awaited<ReturnType<typeof import("puppeteer-core").launch>> | undefined;
@@ -989,7 +1062,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         })),
         { id: "concat", type: "remote-videoConcatNode", position: { x: 850, y: 550 }, data: { videoConcat: { segmentCount: 2 } } },
         { id: "backgroundSource", type: "remote-videoNode", position: { x: 1240, y: 570 },
-          data: { outputs: { video: { dataType: "VIDEO", value: { url: sceneSource, mimeType: "video/mp4" } } } } },
+          data: { outputs: { video: { dataType: "VIDEO", value: { url: sceneSource, mimeType: "video/mp4",
+            revision: createHash("sha256").update(sourceVideoBytes).digest("hex") } } } } },
         { id: "analysis", type: "remote-frameAnalysisNode", position: { x: 1240, y: 115 },
           data: { frameAnalysis: { source: { url: sceneSource, mimeType: "video/mp4" }, aiEnabled: false, aiModel: JSON.stringify(["backgroundFixture", "qwen3.7-plus"]) } } },
         { id: "imageGeneration", type: "remote-imageGenerationNode", position: { x: 850, y: 90 },
@@ -1002,6 +1076,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillInput", source: "skillSource", sourceHandle: "text", target: "skill", targetHandle: "in" },
         { id: "batch", source: "mashup", sourceHandle: "videos", target: "qianchuan", targetHandle: "videos" },
         { id: "analysisInput", source: "backgroundSource", sourceHandle: "video", target: "analysis", targetHandle: "in" },
+        { id: "scriptVoiceReference", source: "backgroundSource", sourceHandle: "video", target: "scriptEditor", targetHandle: "video" },
         { id: "wanImage", source: "imageGeneration", sourceHandle: "image", target: "wanGeneration", targetHandle: "in" },
         { id: "wanVideo", source: "backgroundSource", sourceHandle: "video", target: "wanGeneration", targetHandle: "in" },
         ...videoNodes.map(({ id }, index) => ({ id: "segment" + index, source: id, sourceHandle: "video", target: "concat", targetHandle: "segment" + index })),
@@ -1143,10 +1218,59 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         jobId: request.body.jobId, stage, parts, ...(stage === "completed" ? { resultPath: output } : {}),
       } });
     });
+    let allowBatchFixture = false;
+    let batchRenderRequests = 0;
+    const sourceRevision = createHash("sha256").update(sourceVideoBytes).digest("hex");
+    const batchClips = ["红色开场", "绿色卖点", "红色收尾"].map((description, index) => ({
+      id: randomUUID(), description, tags: [description], sourcePath: sceneSource,
+      startMs: index * 1000, endMs: (index + 1) * 1000,
+    }));
+    const batchScripts = [["红色抓眼开场", "绿色卖点一次看清"], ["从红色画面开始", "看绿色片段的细节"]];
+    gateway.get("/api/mashup/materials/productClips", (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      expect(request.query).toMatchObject({ productId: "批量验收", directory: project.directory });
+      return response.json({ code: 200, data: { clips: batchClips, truncated: false } });
+    });
+    gateway.post("/api/mashup/runs/create", express.json(), (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      expect(request.body.selectedMaterialIds.length).toBeGreaterThanOrEqual(2);
+      return response.json({ code: 200, data: { id: request.body.id } });
+    });
+    gateway.post("/api/mashup/runs/plan", express.json(), (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      const { mode, segments, scripts, clipIds } = request.body;
+      const fixedScript = mode === "fixedScript";
+      if (!fixedScript) expect(clipIds).toEqual(batchClips.slice(0, 2).map(clip => clip.id));
+      const variants = [0, 1].map(version => ({
+        shots: (fixedScript ? segments : scripts[version]).map((segment: { id: string; text: string }, index: number) => {
+          const clip = batchClips[fixedScript && version === 1 && index === 0 ? 2 : index];
+          return { ...segment, clipId: clip.id, videoPath: sceneSource, videoRevision: sourceRevision,
+            videoRange: { startMs: clip.startMs, endMs: clip.endMs }, matchedTags: clip.tags };
+        }),
+      }));
+      return response.json({ code: 200, data: { requestedCount: 2, variants } });
+    });
+    gateway.post("/api/mashup/runs/render", (_request, response, next) => {
+      if (!allowBatchFixture || ++batchRenderRequests !== 4) return next();
+      return response.status(503).json({ code: 503, message: "回归测试：片段渲染暂时失败" });
+    });
     const sentReasoningBudgets: unknown[] = [];
     const approvedVoiceId = randomUUID();
     let approvedVoiceAvailable = false;
+    const voiceReferenceRequests: string[] = [];
+    const voiceEnrollmentStarts: string[] = [];
     const cloneRequests: string[] = [];
+    gateway.post("/api/ai/media/voiceClone/enrollmentStatus", express.json(), (request, response) => {
+      expect(request.body).toEqual({ directory: project.directory, sourceSha256: createHash("sha256").update(sourceVideoBytes).digest("hex") });
+      voiceReferenceRequests.push(request.body.sourceSha256);
+      return response.json({ code: 200, data: { state: "available" } });
+    });
+    gateway.post("/api/ai/media/voiceClone/startEnrollment", express.json(), (request, response) => {
+      expect(request.body).toEqual({ directory: project.directory, sourcePath: sceneSource,
+        sourceSha256: createHash("sha256").update(sourceVideoBytes).digest("hex"), consent: "reference-voice-volcengine-v1" });
+      voiceEnrollmentStarts.push(request.body.sourcePath);
+      return response.json({ code: 200, data: { id: approvedVoiceId, state: "submitting" } });
+    });
     gateway.post("/api/ai/media/voiceClone/list", express.json(), (request, response) => {
       expect(request.body).toEqual({ directory: project.directory });
       return response.json({ code: 200, data: approvedVoiceAvailable ? [{ id: approvedVoiceId, revision: 2, name: "验收专用已授权音色" }] : [] });
@@ -1178,7 +1302,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         if (typeof init?.body !== "string") throw Error("模型请求缺少 JSON 请求体");
         const payload = JSON.parse(init.body);
         let reply: unknown = backgroundReplies.at(-1);
-        if (skillModelIds.includes(payload.model)) {
+        if (payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.startsWith("为同一套已锁定的产品画面"))) {
+          reply = batchScripts;
+        } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
             expect.objectContaining({ role: "user", content: "上游素材\n\n补充要求" }),
@@ -1313,8 +1440,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       const state = JSON.parse(await readFile(canvas, "utf8"));
       return state.nodes.find((node: { id: string }) => node.id === id)?.data;
     }
-    async function waitForSaved<T>(read: () => Promise<T | undefined>): Promise<T> {
-      const expires = Date.now() + 5000;
+    async function waitForSaved<T>(read: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+      const expires = Date.now() + timeout;
       do {
         const result = await read();
         if (result !== undefined) return result;
@@ -1357,7 +1484,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2200, height: 1650 });
+    await generating.page.setViewport({ width: 2200, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
     await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
@@ -1430,6 +1557,20 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const authorizedVoice = scriptEditorNode + ' select[aria-label="授权克隆音色"]';
     await generating.page.select(voiceMode, "clone");
     await waitPreviewRemoved();
+    const referenceConsent = scriptEditorNode + ' div[aria-label="参考视频音色"] input[type="checkbox"]';
+    await generating.page.waitForSelector(referenceConsent, { visible: true, timeout: 8000 });
+    expect(voiceReferenceRequests).toHaveLength(1);
+    expect(await generating.page.$eval(referenceConsent, field => Reflect.get(field, "checked"))).toBe(false);
+    const referenceStart = scriptEditorNode + ' div[aria-label="参考视频音色"] button';
+    expect(await generating.page.$eval(referenceStart, field => Reflect.get(field, "disabled"))).toBe(true);
+    expect(voiceEnrollmentStarts).toHaveLength(0);
+    await generating.page.locator(referenceConsent).click();
+    await generating.page.locator(referenceStart).click();
+    await generating.page.waitForFunction(selector =>
+      Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("参考音色登记中"),
+    { timeout: 8000 }, scriptEditorNode);
+    expect(voiceEnrollmentStarts).toEqual([sceneSource]);
+    console.info("PASTED_SCRIPT_REFERENCE_VOICE_CONSENT_VERIFIED");
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("这个工作区暂无可用的授权克隆音色"),
     { timeout: 8000 }, scriptEditorNode);
@@ -1468,9 +1609,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     });
     expect(await generating.page.select(firstMaterial, available[0])).toEqual([available[0]]);
     expect(await generating.page.select(secondMaterial, available[1])).toEqual([available[1]]);
-    const localRenderResponse = generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render");
-    await generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click();
-    const renderResponse = await localRenderResponse;
+    const [renderResponse] = await Promise.all([
+      generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render"),
+      generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click(),
+    ]);
     const renderReceipt = await renderResponse.json();
     expect(renderResponse.status()).toBe(200);
     expect(renderReceipt.data.mimeType).toBe("video/mp4");
@@ -1505,6 +1647,66 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     }, { timeout: 10000 }, renderedVideo);
     await reopenedMashup.context.close();
     console.log("SCRIPT_MASHUP_PRODUCT_CANVAS_E2E_VERIFIED", JSON.stringify(renderReceipt.data));
+
+    allowBatchFixture = true;
+    const scriptModel = scriptEditorNode + ' select[aria-label="文案 AI 模型"]';
+    await generating.page.locator(scriptModel).click();
+    const modelValue = JSON.stringify(["backgroundFixture", reviewModel]);
+    await generating.page.waitForFunction((selector, value) =>
+      Array.from(Reflect.get(globalThis, "document").querySelector(selector)?.options ?? [])
+        .some(option => Reflect.get(option as object, "value") === value), { timeout: 5000 }, scriptModel, modelValue);
+    await generating.page.select(scriptModel, modelValue);
+    await generating.page.select(voiceMode, "preset");
+    await createVoicePreview();
+    const beforeBatchVoice = voiceRequests.length;
+    const planner = scriptEditorNode + " .mashupPlanner";
+    await generating.page.locator(planner + " summary").click();
+    await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
+    const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
+    await generating.page.locator(scriptButton("读取已标注片段")).click();
+    await generating.page.locator(planner + ' input[aria-label="候选数量"]').fill("2");
+    await generating.page.waitForFunction(selector =>
+      Reflect.get(globalThis, "document").querySelectorAll(selector + " .clipChoice input:checked").length === 3,
+    { timeout: 5000 }, planner);
+    const planBatch = async () => {
+      await generating.page.locator(scriptButton("生成混剪候选")).click();
+      await generating.page.locator(scriptButton("生成全部 2 条成片")).click();
+    };
+    const waitBatch = async (mode: string, done: number, error?: string) => waitForSaved(async () => {
+      const data = await savedNodeData("scriptEditor");
+      const batch = data?.scriptMashupBatches?.find((item: { mode: string }) => item.mode === mode);
+      return batch?.variants.filter((variant: { output?: unknown }) => variant.output).length === done
+        && (!error || batch.error?.includes(error)) ? batch : undefined;
+    }, 20000);
+    await planBatch();
+    const fixedScriptBatch = await waitBatch("fixedScript", 2);
+    expect(voiceRequests).toHaveLength(beforeBatchVoice);
+    expect(fixedScriptBatch.variants[0].shots[0].videoRange).not.toEqual(fixedScriptBatch.variants[1].shots[0].videoRange);
+    const fixedMaterialMode = planner + ' select[aria-label="自动混剪方式"]';
+    await generating.page.select(fixedMaterialMode, "fixedMaterial");
+    await generating.page.locator(planner + " .clipChoice:nth-of-type(1) input").click();
+    await generating.page.locator(planner + " .clipChoice:nth-of-type(2) input").click();
+    await planBatch();
+    const failedBatch = await waitBatch("fixedMaterial", 1, "片段渲染暂时失败");
+    expect(batchRenderRequests).toBe(4);
+    expect(voiceRequests.slice(beforeBatchVoice).map(request => request.text)).toEqual(batchScripts.flat());
+    await generating.page.locator(scriptButton("继续此批次")).click();
+    const finalBatch = await waitBatch("fixedMaterial", 2);
+    expect(batchRenderRequests).toBe(5);
+    expect(voiceRequests.slice(beforeBatchVoice).map(request => request.text)).toEqual(batchScripts.flat());
+    expect(finalBatch.variants[0].output).toEqual(failedBatch.variants[0].output);
+    expect(finalBatch.variants.map((variant: { shots: { text: string }[] }) => variant.shots.map(shot => shot.text))).toEqual(batchScripts);
+    const getRanges = (variant: { shots: { videoRange: unknown }[] }) => variant.shots.map(shot => shot.videoRange);
+    expect(getRanges(finalBatch.variants[0])).toEqual(getRanges(finalBatch.variants[1]));
+    const batchPaths = [...fixedScriptBatch.variants, ...finalBatch.variants].map(variant => variant.output.path);
+    expect(new Set(batchPaths).size).toBe(4);
+    for (const path of batchPaths) expect((await stat(join(project.directory, path))).size).toBeGreaterThan(1000);
+    const reopenedBatch = await openCanvas();
+    await reopenedBatch.page.waitForSelector(scriptEditorNode + ' .batchResults button', { timeout: 10000 });
+    expect(await reopenedBatch.page.$$eval(scriptEditorNode + " .batchResults button", buttons => buttons.length)).toBe(4);
+    await reopenedBatch.context.close();
+    allowBatchFixture = false;
+    console.info("SCRIPT_PRODUCT_BATCH_BROWSER_VERIFIED", JSON.stringify({ batchPaths, batchRenderRequests }));
 
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
@@ -2332,6 +2534,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           swapFixture = undefined;
 
           await tenantPage.close();
+          const transcriptionExecutable = join(root, "speechRecognizer");
+          const transcriptionModel = join(root, "speechModel");
+          await writeFile(transcriptionExecutable, "#!/bin/sh\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
+          await writeFile(transcriptionModel, "offline model fixture");
           const extractionCanvas = {
             toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
             nodes: [{ id: "uploadForScript", type: "remote-videoNode", position: { x: 130, y: 200 }, data: {} }],
@@ -2406,7 +2612,17 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(droppedUploadReceipts).toBe(1);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
+          process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
+          process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
+          const transcription = tenantPage.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/transcribe");
           await extractScript.click();
+          const transcriptionResponse = await transcription;
+          expect(transcriptionResponse.status()).toBe(200);
+          expect(await transcriptionResponse.json()).toMatchObject({
+            data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") },
+          });
+          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
+          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
@@ -2427,6 +2643,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             source: "uploadForScript", sourceHandle: "video", target: extraction.editors[0].id, targetHandle: "video",
           })]);
           expect(extraction.editors[0].data.scriptEditor.originalText).toBe("这是视频里的原文案。");
+          const draftText = await tenantPage.$eval(".scriptEditor [aria-label='文案分析']",
+            element => element.textContent || "");
+          expect(draftText).toContain("分析文案");
           expect(overwritePrompts).toEqual([]);
 
           await tenantPage.goto(`${origin}/`, { waitUntil: "domcontentloaded" });

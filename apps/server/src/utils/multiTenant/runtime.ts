@@ -29,7 +29,7 @@ const sharedAssetRoutes = new Set([
 const modelWriteRoutes = new Set(["/api/ai/ipcard/render", "/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel",
   "/api/ai/media/voiceclone/list", "/api/ai/media/voiceclone/synthesize",
   "/api/ai/media/voiceclone/startenrollment", "/api/ai/media/voiceclone/enrollmentstatus", "/api/ai/media/voiceclone/revokeenrollment"]);
-const mashupMaterialRoutes = new Set(["PUT /api/mashup/materials/save", "POST /api/mashup/runs/create", "GET /api/mashup/runs/candidates", "POST /api/mashup/runs/render"]);
+const mashupMaterialRoutes = new Set(["PUT /api/mashup/materials/save", "GET /api/mashup/materials/productclips", "POST /api/mashup/runs/create", "GET /api/mashup/runs/candidates", "POST /api/mashup/runs/render", "POST /api/mashup/runs/plan"]);
 const qianchuanRoutes = new Set(["/api/ai/media/qianchuan/start", "/api/ai/media/qianchuan/status", "/api/ai/media/qianchuan/retry", "/api/ai/media/qianchuan/organizations"]);
 const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/ai/media/background/frame", "/api/ai/media/background/plan", "/api/ai/media/background/prepare",
   "/api/ai/media/background/confirm", "/api/ai/media/background/retry", "/api/ai/media/background/status", "/api/ai/media/background/cancel", "/api/ai/media/background/finish",

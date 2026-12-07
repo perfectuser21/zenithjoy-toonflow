@@ -37,8 +37,9 @@
       <button v-if="generating" type="button" @click="controller?.abort()">停止生成试听</button>
     </div>
 
-    <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">没有配置可用的预设音色，请先添加配音模型。</p>
+    <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">当前没有可用的预设音色。请在模型设置中配置，或联系管理员开通。</p>
     <p v-if="mode === 'clone' && !loadingProfiles && !profiles.length && !error" role="status">这个工作区暂无可用的授权克隆音色。</p>
+    <p v-if="mode === 'clone' && !reference && !profiles.length && !error" role="status">要登记原声音色，请连接已上传的 100 MB 以内的 MP4 参考视频。</p>
     <div v-if="mode === 'clone' && reference" class="voicePlayback" aria-label="参考视频音色">
       <p v-if="enrollment" role="status">{{ enrollmentMessages[enrollment.state] }}</p>
       <label v-if="canStartEnrollment">
@@ -84,7 +85,7 @@ import {
 } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import type { ScriptDocument } from "./scriptDocument";
 
-const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceValidated?: boolean }>();
+const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceVideo?: { path: string; revision: string } }>();
 const preview = defineModel<ScriptVoicePreview>("preview");
 const id = useNodeId();
 const getPersistence = useNodePersistence();
@@ -110,7 +111,7 @@ const enrollmentMessages = {
   failed: "供应商未能完成音色登记，请联系管理员。",
   revoked: "Toonflow 已撤销对此参考音色的使用授权。",
 };
-const reference = computed(() => props.document.source.kind === "video" && props.referenceValidated ? props.document.source : undefined);
+const reference = computed(() => props.referenceVideo);
 const enrollment = shallowRef<z.infer<typeof enrollmentSchema>>();
 const enrollmentRequest = shallowRef<AbortController>();
 const loadingEnrollment = computed(() => !!enrollmentRequest.value);
@@ -262,6 +263,61 @@ function ensureCurrent(binding: NodePersistenceContext, signal: AbortSignal) {
   }
 }
 
+function voiceSelectionKey() {
+  const current = source.value;
+  if (!current) return;
+  return JSON.stringify(current.voice.type === "clone"
+    ? [current.voice.type, current.voice.voice, activeProfile.value?.revision]
+    : [current.voice.type, current.voice.voice, modelKey.value]);
+}
+
+function getBatchVoice() {
+  const snapshot = source.value;
+  const choice = model.value;
+  const binding = getPersistence?.();
+  const key = voiceSelectionKey();
+  const existing = preview.value;
+  if (!snapshot || !binding || !id || !key || generating.value) return;
+  return {
+    key,
+    async synthesize(segments: ScriptVoicePreviewSource["segments"], signal: AbortSignal) {
+      if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
+      const draft = { ...snapshot, segments };
+      if (existing && isScriptVoicePreviewCurrent(existing, draft)) return existing;
+      return synthesize(draft, choice, binding, signal, () => {
+        if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
+      });
+    },
+  };
+}
+
+defineExpose({ voiceSelectionKey, getBatchVoice });
+
+function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel | undefined,
+  binding: NodePersistenceContext, signal: AbortSignal, onSegment: () => void) {
+  return generateScriptVoicePreview(snapshot, {
+    ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
+    prompt: snapshot.segments[0]?.text ?? "文案配音",
+    directory: binding.directory,
+    outputDirectory: `assets/${id}`,
+  }, async (request, segment) => {
+    ensureCurrent(binding, signal);
+    onSegment();
+    if (snapshot.voice.type === "clone") {
+      const audio = await cloneRequest("synthesize", {
+        directory: binding.directory, profileId: snapshot.voice.voice,
+        taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
+      }, audioAssetSchema, signal);
+      ensureCurrent(binding, signal);
+      return audio;
+    }
+    const [audio] = await ai.generateAudio({ ...request, prompt: segment.text }, signal, { nodeId: id, canvasPath: binding.canvasPath });
+    ensureCurrent(binding, signal);
+    if (!audio || audio.mediaType !== "audio" || !audio.mimeType.startsWith("audio/")) throw new Error("生成任务未返回对应的音频结果");
+    return { path: audio.path, mimeType: audio.mimeType, duration: audio.duration };
+  });
+}
+
 async function generatePreview() {
   const choice = model.value;
   const snapshot = source.value;
@@ -277,26 +333,8 @@ async function generatePreview() {
   progress.value = "正在准备分段配音…";
   let segmentNumber = 0;
   try {
-    const result = await generateScriptVoicePreview(snapshot, {
-      ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
-      prompt: snapshot.segments[0]?.text ?? "文案配音",
-      directory: binding.directory,
-      outputDirectory: `assets/${id}`,
-    }, async (request, segment) => {
-      ensureCurrent(binding, signal);
+    const result = await synthesize(snapshot, choice, binding, signal, () => {
       progress.value = `正在生成第 ${++segmentNumber} / ${snapshot.segments.length} 段…`;
-      if (snapshot.voice.type === "clone") {
-        const audio = await cloneRequest("synthesize", {
-          directory: binding.directory, profileId: snapshot.voice.voice,
-          taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
-        }, audioAssetSchema, signal);
-        ensureCurrent(binding, signal);
-        return audio;
-      }
-      const [audio] = await ai.generateAudio({ ...request, prompt: segment.text }, signal, { nodeId: id, canvasPath: binding.canvasPath });
-      ensureCurrent(binding, signal);
-      if (!audio || audio.mediaType !== "audio" || !audio.mimeType.startsWith("audio/")) throw new Error("生成任务未返回对应的音频结果");
-      return { path: audio.path, mimeType: audio.mimeType, duration: audio.duration };
     });
     const latest = source.value;
     if (!latest || !isScriptVoicePreviewCurrent(result, latest)) throw new Error("文案或音色已变化，请重新生成试听");
