@@ -30,6 +30,9 @@ COPY . .
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --production --filter '@toonflow/server'
 COPY --from=build --chown=bun:bun /app/build /app/build
 COPY --from=asr /opt/toonflow-asr /opt/toonflow-asr
+RUN ln -s /app/apps/server/node_modules/@xenova /app/build/server/node_modules/@xenova \
+    && cd /app/build/server \
+    && bun -e 'await import("@xenova/transformers")'
 RUN mkdir -p data/workspaces/myProject data/tmp && chown -R bun:bun data
 
 ENV NODE_ENV=production

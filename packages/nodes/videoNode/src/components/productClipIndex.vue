@@ -22,11 +22,11 @@ import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElOption, ElSelect } from "element-plus";
 import { z, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { getNodeModelIdentity, getNodeModelKey, preferredCreativeTextModel, useNodeAi, type NodeAiModel } from "@toonflow/nodes-scaffold/nodeAi";
-import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
+import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 
 const props = defineProps<{ file: NodeMediaValue }>();
 const visible = defineModel<boolean>({ required: true });
-const getPersistence = useNodePersistence();
+const { getWorkspaceFiles } = useNodeFiles();
 const ai = useNodeAi();
 const models = shallowRef<NodeAiModel[]>([]);
 const modelKey = ref("");
@@ -60,20 +60,8 @@ async function loadModels() {
   }
 }
 
-async function fileRequest(route: string, body: Record<string, unknown>, signal: AbortSignal) {
-  const response = await fetch(`/api/workspaces/files/${route}`, {
-    method: "POST", signal, headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const details = z.object({ message: z.string() }).safeParse(await response.json().catch(() => undefined));
-    throw new Error(details.success ? details.data.message : `素材处理失败（HTTP ${response.status}）`);
-  }
-  return response;
-}
-
-async function base64Frame(response: Response) {
-  const bytes = new Uint8Array(await response.arrayBuffer());
+async function base64Frame(frame: Blob) {
+  const bytes = new Uint8Array(await frame.arrayBuffer());
   const pieces: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {
     pieces.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
@@ -84,9 +72,8 @@ async function base64Frame(response: Response) {
 async function indexClips() {
   const product = productId.value.trim();
   const model = models.value.find(model => getNodeModelKey(model) === modelKey.value);
-  const persistence = getPersistence?.();
-  if (!product || !model || !persistence || request) return;
-  const source = { directory: persistence.directory, path: props.file.url };
+  if (!product || !model || request) return;
+  const path = props.file.url;
   const controller = request = new AbortController();
   const { signal } = controller;
   busy.value = true;
@@ -94,12 +81,13 @@ async function indexClips() {
   status.value = "正在检测镜头边界";
   let saved = 0;
   try {
-    const identified = await fileRequest("analyzeProductVideo", source, signal);
-    const analysis = z.object({ data: analysisSchema }).parse(await identified.json()).data;
+    const files = getWorkspaceFiles();
+    if (!files.analyzeProductVideo || !files.readProductVideoFrame || !files.indexProductClips) throw new Error("当前画布未提供产品素材识别");
+    const analysis = analysisSchema.parse(await files.analyzeProductVideo(path, signal));
     const clips = [];
     for (const [index, shot] of analysis.shots.entries()) {
       status.value = `正在识别第 ${index + 1} / ${analysis.shots.length} 段素材`;
-      const frame = await fileRequest("productVideoFrame", { ...source, sampleMs: shot.sampleMs }, signal);
+      const frame = await files.readProductVideoFrame(path, shot.sampleMs, signal);
       const answer = await ai.generate({
         ...getNodeModelIdentity(model), signal,
         images: [{ type: "image", mimeType: "image/png", data: await base64Frame(frame) }],
@@ -110,10 +98,10 @@ async function indexClips() {
       clips.push({ startMs: shot.startMs, endMs: shot.endMs, ...tags });
     }
     for (let offset = 0; offset < clips.length; offset += 80) {
-      const stored = await fileRequest("indexProductClips", {
-        ...source, productId: product, sourceRevision: analysis.sourceRevision, clips: clips.slice(offset, offset + 80),
+      const stored = await files.indexProductClips({
+        path, productId: product, sourceRevision: analysis.sourceRevision, clips: clips.slice(offset, offset + 80),
       }, signal);
-      const result = z.object({ data: indexedSchema }).parse(await stored.json()).data;
+      const result = indexedSchema.parse(stored);
       saved += result.clips.length;
       status.value = `已将 ${saved} / ${clips.length} 段素材存入「${product}」`;
     }
