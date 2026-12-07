@@ -525,6 +525,27 @@ def test_long_original_survives_lost_chunk_acknowledgement(app):
                 assert sorted(video_path(node) for node in nodes_at(workspace, canvas)) == sorted(video_path(node) for node in nodes)
                 with asset.open("rb") as uploaded, original.open("rb") as source:
                     assert hashlib.file_digest(uploaded, "sha256").digest() == hashlib.file_digest(source, "sha256").digest()
+
+                download_ranges = []
+
+                async def interrupt_first_download_range(route):
+                    byte_range = route.request.headers.get("range", "")
+                    if path_of(route) == clip.relative_to(workspace).as_posix() and byte_range == "bytes=0-4194303":
+                        download_ranges.append(byte_range)
+                        if len(download_ranges) == 1:
+                            return await route.abort("failed")
+                    await route.continue_()
+
+                await page.route("**/api/workspaces/files/read?*", interrupt_first_download_range)
+                await page.set_viewport_size({"width": 2440, "height": 1350})
+                output_node, = [node for node in nodes if node["id"] != saved["id"]]
+                output = page.locator(f'.vue-flow__node[data-id="{output_node["id"]}"]')
+                await output.click(position={"x": 10, "y": 10}, force=True)
+                async with page.expect_download() as result:
+                    await output.get_by_role("link", name="下载", exact=True).click()
+                downloaded = Path(await (await result.value).path())
+                assert len(download_ranges) >= 2, download_ranges
+                assert downloaded.read_bytes() == clip.read_bytes()
             finally:
                 await page.unroute_all(behavior="ignoreErrors")
                 await page.context.close()
