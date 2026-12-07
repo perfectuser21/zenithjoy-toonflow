@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileAccess, writeAtomic, writeFile } from "@toonflow/file";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, withFileReadAccess, writeAtomic, writeFile } from "@toonflow/file";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -135,7 +135,7 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
     }));
     const output = join(scratch, "output.mp4");
     const captions = join(scratch, "captions.srt");
-    const durations = await withFileAccess(sources.flatMap(source => [source.video, source.audio]), "read", async () => {
+    const durations = await withFileReadAccess(sources.flatMap(source => [source.video, source.audio]), async read => {
       await authorize();
       const measured: number[] = [];
       const sourceDigests = new Map<string, string>();
@@ -149,7 +149,7 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
           let revision = sourceDigests.get(source.video);
           if (!revision) {
             const hash = createHash("sha256");
-            for await (const bytes of createReadStream(source.video, { signal: active })) hash.update(bytes);
+            for await (const bytes of read(source.video)) hash.update(bytes);
             revision = hash.digest("hex");
             sourceDigests.set(source.video, revision);
           }

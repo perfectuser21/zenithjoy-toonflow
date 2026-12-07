@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "@toonflow/file";
+import { mkdir, mkdtemp, readFile, realpath, rm, withFileAccess } from "@toonflow/file";
 import { createMultiTenant } from "@toonflow/multi-tenant-auth";
 import express from "express";
 import { z } from "zod";
@@ -167,16 +167,59 @@ async function verifyRenderRoute() {
       const { mashupPlanSchema, planMashup } = await import("./mashupPlan");
       const scriptPlan = mashupPlanSchema.parse({ directory: workspace, runId, productId: "test-product", mode: "fixedScript",
         count: 2, segments: [{ id: "test-segment", text: "保持原稿", tags: ["展示"] }] });
-      const planned = await planMashup(scriptPlan, workspace, selectedClips.map(clip => ({
+      const clipRecords = selectedClips.map(clip => ({
         id: clip.id, payload: { kind: "productVideoClip", workspaceScope, productId: "test-product", sourcePath: selective, sourceRevision,
           startMs: clip.startMs, endMs: clip.endMs, tags: ["展示"], description: "测试片段", embedding: [1, 0] },
-      })), async text => {
+      }));
+      const planned = await planMashup(scriptPlan, workspace, clipRecords, async text => {
         assert.match(text, /保持原稿/);
         return [1, 0];
       });
       const alternatives = planned.variants.flatMap(variant => variant.shots);
       assert.deepEqual(new Set(alternatives.map(clip => clip.clipId)), new Set(selectedClips.map(clip => clip.id)));
       assert(alternatives.every(clip => clip.text === "保持原稿"));
+
+      const reorderedPlan = await planMashup({
+        ...scriptPlan, mode: "fixedScript", count: 2, segments: [
+          { id: "first-slot", text: "第一段原稿", tags: ["展示"] },
+          { id: "second-slot", text: "第二段原稿", tags: ["展示"] },
+        ],
+      }, workspace, clipRecords, async () => [1, 0]);
+      assert.deepEqual(
+        new Set(reorderedPlan.variants.map(variant => variant.shots.map(shot => shot.clipId).join("/"))),
+        new Set([selectedClips.map(clip => clip.id).join("/"), [...selectedClips].reverse().map(clip => clip.id).join("/")]),
+        "使用相同素材但镜头顺序不同属于两版成片",
+      );
+
+      const source = join(workspace, selective);
+      const { analyzeProductVideo } = await import("./productVideoShots");
+      const { renderScriptMashup } = await import("./scriptMashup");
+      let pendingWrite: Promise<void> | undefined;
+      let writesCompleted = 0;
+      const queueWrite = () => {
+        pendingWrite = withFileAccess([source], "write", () => { writesCompleted++; });
+      };
+      const spawn = Bun.spawn;
+      try {
+        Bun.spawn = new Proxy(spawn, {
+          apply(target, receiver, args) {
+            if (Array.isArray(args[0]) && args[0].includes("-filter_threads")) queueWrite();
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+        const analysis = await analyzeProductVideo(workspace, source, AbortSignal.timeout(5000));
+        assert.equal(analysis.sourceRevision, sourceRevision);
+        assert(pendingWrite, "识别持有读取许可时，有同一路径写请求排队");
+        await pendingWrite;
+        assert.equal(writesCompleted, 1);
+      } finally {
+        Bun.spawn = spawn;
+      }
+      const concurrentRender = await renderScriptMashup(workspace, [{ ...ranged, videoRevision: sourceRevision }],
+        AbortSignal.timeout(5000), async () => { if (writesCompleted === 1) queueWrite(); });
+      assert.equal(concurrentRender.mimeType, "video/mp4");
+      await pendingWrite;
+      assert.equal(writesCompleted, 2);
 
       const sameMaterial = await askPlan({ mode: "fixedMaterial", clipIds: [selectedClips[0]!.id],
         scripts: [[{ id: "first", text: "第一版稿" }], [{ id: "second", text: "第二版稿" }]] });

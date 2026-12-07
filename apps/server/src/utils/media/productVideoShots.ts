@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
-import { createReadStream, lstat, withFileAccess } from "@toonflow/file";
+import { lstat, withFileReadAccess } from "@toonflow/file";
 import { z } from "zod";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 
@@ -52,7 +52,7 @@ export async function analyzeProductVideo(workspace: string, source: string, sig
   const active = AbortSignal.any([signal, deadline]);
   try {
     const tools = await prepareWorkspaceFfmpeg(active);
-    return await withFileAccess([source], "read", async () => {
+    return await withFileReadAccess([source], async read => {
       const before = await lstat(source);
       if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || !before.size || before.size > maxVideoBytes) {
         invalid("素材须为不超过 512 MiB 的普通视频文件", 413);
@@ -77,7 +77,7 @@ export async function analyzeProductVideo(workspace: string, source: string, sig
       if (detectorExit !== 0) invalid("无法识别素材的镜头变化", 422);
       const cuts = Array.from(markers.matchAll(/\bpts_time:([\d.]+)/g), match => Math.round(Number(match[1]) * 1000));
       const digest = createHash("sha256");
-      for await (const chunk of createReadStream(source, { signal: active })) digest.update(chunk);
+      for await (const chunk of read(source)) digest.update(chunk);
       const after = await lstat(source);
       if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
         invalid("素材在分析期间已变化，请重试", 409);

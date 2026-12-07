@@ -145,6 +145,23 @@ function createPathStream<T extends native.ReadStream | native.WriteStream>(
 export function createReadStream(path: native.PathLike, options?: BufferEncoding | PathStreamOptions<native.ReadStreamOptions>) {
   return createPathStream(path, options, "r", native.createReadStream);
 }
+export function withFileReadAccess<T>(
+  paths: string[],
+  action: (read: (path: string) => AsyncIterable<Buffer>) => T | Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const lockedPaths = new Set(paths);
+  return withFileAccess([...lockedPaths], "read", async () => {
+    let active = true;
+    async function* read(path: string): AsyncIterable<Buffer> {
+      if (!active || !lockedPaths.has(path)) throw new TypeError("文件路径不在当前读取许可内");
+      yield* native.createReadStream(path, { signal });
+    }
+    try { return await action(read); }
+    finally { active = false; }
+  }, signal);
+}
+
 export function createWriteStream(path: native.PathLike, options?: BufferEncoding | PathStreamOptions<native.WriteStreamOptions>) {
   return createPathStream(path, options, "w", native.createWriteStream);
 }

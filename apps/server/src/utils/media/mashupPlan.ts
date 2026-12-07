@@ -92,7 +92,7 @@ async function planForScript(input: Extract<PlanRequest, { mode: "fixedScript" }
   const seen = new Set<string>();
   const variants: { shots: (Shot & { matchedTags: string[] })[]; score: number }[] = [];
   for (const plan of plans) {
-    const key = [...plan.used].sort().join("/");
+    const key = plan.shots.map(shot => shot.clipId).join("/");
     if (seen.has(key)) continue;
     variants.push({ shots: plan.shots, score: plan.score });
     seen.add(key);
