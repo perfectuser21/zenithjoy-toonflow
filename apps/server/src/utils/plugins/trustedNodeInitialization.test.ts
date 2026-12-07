@@ -1218,6 +1218,42 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         jobId: request.body.jobId, stage, parts, ...(stage === "completed" ? { resultPath: output } : {}),
       } });
     });
+    let allowBatchFixture = false;
+    let batchRenderRequests = 0;
+    const sourceRevision = createHash("sha256").update(sourceVideoBytes).digest("hex");
+    const batchClips = ["红色开场", "绿色卖点", "红色收尾"].map((description, index) => ({
+      id: randomUUID(), description, tags: [description], sourcePath: sceneSource,
+      startMs: index * 1000, endMs: (index + 1) * 1000,
+    }));
+    const batchScripts = [["红色抓眼开场", "绿色卖点一次看清"], ["从红色画面开始", "看绿色片段的细节"]];
+    gateway.get("/api/mashup/materials/productClips", (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      expect(request.query).toMatchObject({ productId: "批量验收", directory: project.directory });
+      return response.json({ code: 200, data: { clips: batchClips, truncated: false } });
+    });
+    gateway.post("/api/mashup/runs/create", express.json(), (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      expect(request.body.selectedMaterialIds.length).toBeGreaterThanOrEqual(2);
+      return response.json({ code: 200, data: { id: request.body.id } });
+    });
+    gateway.post("/api/mashup/runs/plan", express.json(), (request, response, next) => {
+      if (!allowBatchFixture) return next();
+      const { mode, segments, scripts, clipIds } = request.body;
+      const fixedScript = mode === "fixedScript";
+      if (!fixedScript) expect(clipIds).toEqual(batchClips.slice(0, 2).map(clip => clip.id));
+      const variants = [0, 1].map(version => ({
+        shots: (fixedScript ? segments : scripts[version]).map((segment: { id: string; text: string }, index: number) => {
+          const clip = batchClips[fixedScript && version === 1 && index === 0 ? 2 : index];
+          return { ...segment, clipId: clip.id, videoPath: sceneSource, videoRevision: sourceRevision,
+            videoRange: { startMs: clip.startMs, endMs: clip.endMs }, matchedTags: clip.tags };
+        }),
+      }));
+      return response.json({ code: 200, data: { requestedCount: 2, variants } });
+    });
+    gateway.post("/api/mashup/runs/render", (_request, response, next) => {
+      if (!allowBatchFixture || ++batchRenderRequests !== 4) return next();
+      return response.status(503).json({ code: 503, message: "回归测试：片段渲染暂时失败" });
+    });
     const sentReasoningBudgets: unknown[] = [];
     const approvedVoiceId = randomUUID();
     let approvedVoiceAvailable = false;
@@ -1266,7 +1302,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         if (typeof init?.body !== "string") throw Error("模型请求缺少 JSON 请求体");
         const payload = JSON.parse(init.body);
         let reply: unknown = backgroundReplies.at(-1);
-        if (skillModelIds.includes(payload.model)) {
+        if (payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.startsWith("为同一套已锁定的产品画面"))) {
+          reply = batchScripts;
+        } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
             expect.objectContaining({ role: "user", content: "上游素材\n\n补充要求" }),
@@ -1401,8 +1440,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       const state = JSON.parse(await readFile(canvas, "utf8"));
       return state.nodes.find((node: { id: string }) => node.id === id)?.data;
     }
-    async function waitForSaved<T>(read: () => Promise<T | undefined>): Promise<T> {
-      const expires = Date.now() + 5000;
+    async function waitForSaved<T>(read: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+      const expires = Date.now() + timeout;
       do {
         const result = await read();
         if (result !== undefined) return result;
@@ -1445,7 +1484,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2200, height: 1650 });
+    await generating.page.setViewport({ width: 2200, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
     await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
@@ -1570,9 +1609,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     });
     expect(await generating.page.select(firstMaterial, available[0])).toEqual([available[0]]);
     expect(await generating.page.select(secondMaterial, available[1])).toEqual([available[1]]);
-    const localRenderResponse = generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render");
-    await generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click();
-    const renderResponse = await localRenderResponse;
+    const [renderResponse] = await Promise.all([
+      generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render"),
+      generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click(),
+    ]);
     const renderReceipt = await renderResponse.json();
     expect(renderResponse.status()).toBe(200);
     expect(renderReceipt.data.mimeType).toBe("video/mp4");
@@ -1607,6 +1647,63 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     }, { timeout: 10000 }, renderedVideo);
     await reopenedMashup.context.close();
     console.log("SCRIPT_MASHUP_PRODUCT_CANVAS_E2E_VERIFIED", JSON.stringify(renderReceipt.data));
+
+    allowBatchFixture = true;
+    const scriptModel = scriptEditorNode + ' select[aria-label="文案 AI 模型"]';
+    await generating.page.locator(scriptModel).click();
+    const modelValue = JSON.stringify(["backgroundFixture", reviewModel]);
+    await generating.page.waitForFunction((selector, value) =>
+      Array.from(Reflect.get(globalThis, "document").querySelector(selector)?.options ?? [])
+        .some(option => Reflect.get(option as object, "value") === value), { timeout: 5000 }, scriptModel, modelValue);
+    await generating.page.select(scriptModel, modelValue);
+    await generating.page.select(voiceMode, "preset");
+    await createVoicePreview();
+    const beforeBatchVoice = voiceRequests.length;
+    const planner = scriptEditorNode + " .mashupPlanner";
+    await generating.page.locator(planner + " summary").click();
+    await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
+    const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
+    await generating.page.locator(scriptButton("读取已标注片段")).click();
+    await generating.page.locator(planner + ' input[aria-label="候选数量"]').fill("2");
+    for (let index = 1; index <= 3; index++) await generating.page.locator(planner + ` .clipChoice:nth-of-type(${index}) input`).click();
+    const planBatch = async () => {
+      await generating.page.locator(scriptButton("生成混剪候选")).click();
+      await generating.page.locator(scriptButton("生成全部 2 条成片")).click();
+    };
+    const waitBatch = async (mode: string, done: number, error?: string) => waitForSaved(async () => {
+      const data = await savedNodeData("scriptEditor");
+      const batch = data?.scriptMashupBatches?.find((item: { mode: string }) => item.mode === mode);
+      return batch?.variants.filter((variant: { output?: unknown }) => variant.output).length === done
+        && (!error || batch.error?.includes(error)) ? batch : undefined;
+    }, 20000);
+    await planBatch();
+    const fixedScriptBatch = await waitBatch("fixedScript", 2);
+    expect(voiceRequests).toHaveLength(beforeBatchVoice);
+    expect(fixedScriptBatch.variants[0].shots[0].videoRange).not.toEqual(fixedScriptBatch.variants[1].shots[0].videoRange);
+    const fixedMaterialMode = planner + ' select[aria-label="自动混剪方式"]';
+    await generating.page.select(fixedMaterialMode, "fixedMaterial");
+    await generating.page.locator(planner + " .clipChoice:nth-of-type(3) input").click();
+    await planBatch();
+    const failedBatch = await waitBatch("fixedMaterial", 1, "片段渲染暂时失败");
+    expect(batchRenderRequests).toBe(4);
+    expect(voiceRequests.slice(beforeBatchVoice).map(request => request.text)).toEqual(batchScripts.flat());
+    await generating.page.locator(scriptButton("继续此批次")).click();
+    const finalBatch = await waitBatch("fixedMaterial", 2);
+    expect(batchRenderRequests).toBe(5);
+    expect(voiceRequests.slice(beforeBatchVoice).map(request => request.text)).toEqual(batchScripts.flat());
+    expect(finalBatch.variants[0].output).toEqual(failedBatch.variants[0].output);
+    expect(finalBatch.variants.map((variant: { shots: { text: string }[] }) => variant.shots.map(shot => shot.text))).toEqual(batchScripts);
+    const getRanges = (variant: { shots: { videoRange: unknown }[] }) => variant.shots.map(shot => shot.videoRange);
+    expect(getRanges(finalBatch.variants[0])).toEqual(getRanges(finalBatch.variants[1]));
+    const batchPaths = [...fixedScriptBatch.variants, ...finalBatch.variants].map(variant => variant.output.path);
+    expect(new Set(batchPaths).size).toBe(4);
+    for (const path of batchPaths) expect((await stat(join(project.directory, path))).size).toBeGreaterThan(1000);
+    const reopenedBatch = await openCanvas();
+    await reopenedBatch.page.waitForSelector(scriptEditorNode + ' .batchResults button', { timeout: 10000 });
+    expect(await reopenedBatch.page.$$eval(scriptEditorNode + " .batchResults button", buttons => buttons.length)).toBe(4);
+    await reopenedBatch.context.close();
+    allowBatchFixture = false;
+    console.info("SCRIPT_PRODUCT_BATCH_BROWSER_VERIFIED", JSON.stringify({ batchPaths, batchRenderRequests }));
 
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
