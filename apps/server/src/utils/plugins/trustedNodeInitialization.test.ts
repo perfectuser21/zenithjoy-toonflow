@@ -715,11 +715,16 @@ test("reference voice enrollment renders the edited script and revokes only in t
       }
       const providers = await modelGateway.getProviders();
       const providerSource = await readFile("../../packages/providers/src/media/volcengine.ts", "utf8");
+      const presetSource = await readFile("../../packages/providers/src/media/volcengineTts.ts", "utf8");
       await modelGateway.saveProviders([{ kind: "media", id: "volcengine", label: "Volcengine",
-        config: { apiKey: key }, source: providerSource }], providers.revision);
+        config: { apiKey: key }, source: providerSource }, { kind: "media", id: "volcengineTts", label: "Volcengine presets",
+        config: { appId: "fixture-app", accessKey: "fixture-access" }, source: presetSource }], providers.revision);
       const routing = await modelGateway.read();
       await modelGateway.save([{ id: routeId, publicId: "reference-fixture-route", label: "Reference fixture", type: "audio",
         enabled: true, target: "backend", providerId: "volcengine", upstreamModelId: "seed-tts-2.0-standard",
+        allowedUserIds: [owner.id], costPrice: null, salePrice: { currency: "CNY", mode: "perRequest", amount: "0.01" } },
+      { id: randomUUID(), publicId: "preset-fixture-route", label: "Preset fixture", type: "audio",
+        enabled: true, target: "backend", providerId: "volcengineTts", upstreamModelId: "volcanoTts",
         allowedUserIds: [owner.id], costPrice: null, salePrice: { currency: "CNY", mode: "perRequest", amount: "0.01" } }], routing.revision);
       await modelGateway.credit({ userId: owner.id, currency: "CNY", amount: "1", requestId: randomUUID() });
 
@@ -786,6 +791,15 @@ test("reference voice enrollment renders the edited script and revokes only in t
           return { code: response.status, body: await response.json() };
         };
         const call = (action, data, token) => post("/api/ai/media/voiceClone/" + action, data, token);
+        const catalog = await localFetch(origin + "/api/ai/media/models", {
+          headers: { "x-toonflow-workspace": "1", Cookie: "toonflowWebSession=" + ownerToken },
+        });
+        assert.equal(catalog.status, 200);
+        const choices = (await catalog.json()).data;
+        assert.deepEqual(choices.map(({ modelId }) => modelId), ["preset-fixture-route"]);
+        assert.ok(choices[0].voices.some(({ voice }) => voice === "BV001_streaming"));
+        assert.equal((await post("/api/ai/media/generate", { directory, mediaType: "audio",
+          providerId: "multiTenant", modelId: "reference-fixture-route", prompt: edited })).code, 403);
         const scope = { directory, sourceSha256: digest(await readFile(source)) };
         const start = { ...scope, sourcePath, consent: "reference-voice-volcengine-v1" };
         assert.equal((await call("enrollmentStatus", scope)).body.data.state, "unavailable");
@@ -1047,7 +1061,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         })),
         { id: "concat", type: "remote-videoConcatNode", position: { x: 850, y: 550 }, data: { videoConcat: { segmentCount: 2 } } },
         { id: "backgroundSource", type: "remote-videoNode", position: { x: 1240, y: 570 },
-          data: { outputs: { video: { dataType: "VIDEO", value: { url: sceneSource, mimeType: "video/mp4" } } } } },
+          data: { outputs: { video: { dataType: "VIDEO", value: { url: sceneSource, mimeType: "video/mp4",
+            revision: createHash("sha256").update(sourceVideoBytes).digest("hex") } } } } },
         { id: "analysis", type: "remote-frameAnalysisNode", position: { x: 1240, y: 115 },
           data: { frameAnalysis: { source: { url: sceneSource, mimeType: "video/mp4" }, aiEnabled: false, aiModel: JSON.stringify(["backgroundFixture", "qwen3.7-plus"]) } } },
         { id: "imageGeneration", type: "remote-imageGenerationNode", position: { x: 850, y: 90 },
@@ -1060,6 +1075,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillInput", source: "skillSource", sourceHandle: "text", target: "skill", targetHandle: "in" },
         { id: "batch", source: "mashup", sourceHandle: "videos", target: "qianchuan", targetHandle: "videos" },
         { id: "analysisInput", source: "backgroundSource", sourceHandle: "video", target: "analysis", targetHandle: "in" },
+        { id: "scriptVoiceReference", source: "backgroundSource", sourceHandle: "video", target: "scriptEditor", targetHandle: "video" },
         { id: "wanImage", source: "imageGeneration", sourceHandle: "image", target: "wanGeneration", targetHandle: "in" },
         { id: "wanVideo", source: "backgroundSource", sourceHandle: "video", target: "wanGeneration", targetHandle: "in" },
         ...videoNodes.map(({ id }, index) => ({ id: "segment" + index, source: id, sourceHandle: "video", target: "concat", targetHandle: "segment" + index })),
@@ -1204,7 +1220,20 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const sentReasoningBudgets: unknown[] = [];
     const approvedVoiceId = randomUUID();
     let approvedVoiceAvailable = false;
+    const voiceReferenceRequests: string[] = [];
+    const voiceEnrollmentStarts: string[] = [];
     const cloneRequests: string[] = [];
+    gateway.post("/api/ai/media/voiceClone/enrollmentStatus", express.json(), (request, response) => {
+      expect(request.body).toEqual({ directory: project.directory, sourceSha256: createHash("sha256").update(sourceVideoBytes).digest("hex") });
+      voiceReferenceRequests.push(request.body.sourceSha256);
+      return response.json({ code: 200, data: { state: "available" } });
+    });
+    gateway.post("/api/ai/media/voiceClone/startEnrollment", express.json(), (request, response) => {
+      expect(request.body).toEqual({ directory: project.directory, sourcePath: sceneSource,
+        sourceSha256: createHash("sha256").update(sourceVideoBytes).digest("hex"), consent: "reference-voice-volcengine-v1" });
+      voiceEnrollmentStarts.push(request.body.sourcePath);
+      return response.json({ code: 200, data: { id: approvedVoiceId, state: "submitting" } });
+    });
     gateway.post("/api/ai/media/voiceClone/list", express.json(), (request, response) => {
       expect(request.body).toEqual({ directory: project.directory });
       return response.json({ code: 200, data: approvedVoiceAvailable ? [{ id: approvedVoiceId, revision: 2, name: "验收专用已授权音色" }] : [] });
@@ -1488,6 +1517,20 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const authorizedVoice = scriptEditorNode + ' select[aria-label="授权克隆音色"]';
     await generating.page.select(voiceMode, "clone");
     await waitPreviewRemoved();
+    const referenceConsent = scriptEditorNode + ' div[aria-label="参考视频音色"] input[type="checkbox"]';
+    await generating.page.waitForSelector(referenceConsent, { visible: true, timeout: 8000 });
+    expect(voiceReferenceRequests).toHaveLength(1);
+    expect(await generating.page.$eval(referenceConsent, field => Reflect.get(field, "checked"))).toBe(false);
+    const referenceStart = scriptEditorNode + ' div[aria-label="参考视频音色"] button';
+    expect(await generating.page.$eval(referenceStart, field => Reflect.get(field, "disabled"))).toBe(true);
+    expect(voiceEnrollmentStarts).toHaveLength(0);
+    await generating.page.locator(referenceConsent).click();
+    await generating.page.locator(referenceStart).click();
+    await generating.page.waitForFunction(selector =>
+      Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("参考音色登记中"),
+    { timeout: 8000 }, scriptEditorNode);
+    expect(voiceEnrollmentStarts).toEqual([sceneSource]);
+    console.info("PASTED_SCRIPT_REFERENCE_VOICE_CONSENT_VERIFIED");
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("这个工作区暂无可用的授权克隆音色"),
     { timeout: 8000 }, scriptEditorNode);
