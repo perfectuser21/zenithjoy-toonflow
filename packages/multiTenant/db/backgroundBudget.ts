@@ -13,7 +13,7 @@ const archiveAt = 1000;
 const archiveAtBytes = 2 * 1024 * 1024;
 const archiveBatch = 100;
 const workspaceSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const trimRequestSchema = z.strictObject({ source: z.string().min(1).max(4096), start: z.number().finite().nonnegative(), end: z.number().finite().positive().max(120) }).refine(value => value.end > value.start);
+const trimRequestSchema = z.strictObject({ source: z.string().min(1).max(4096), start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).refine(value => value.end > value.start && value.end - value.start <= 120);
 const reservationSchema = z.strictObject({ operationId: z.uuid(), ownerId: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), workspaceHash: workspaceSchema.optional(), kind: z.enum(["prepare", "frame", "trim"]).optional(), archived: z.literal(true).optional(), groupIds: z.string().max(87384).optional(), groupSizes: z.string().max(21848).optional(), crossEntries: z.string().max(160000).optional(), state: z.enum(["reserved", "committed", "interrupted"]).optional(), bytes: z.number().int().min(0).max(maxCrossGroupBytes), digest: z.string().regex(/^[a-f0-9]{64}$/).optional(), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(), requestHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), parametersHash: z.string().regex(/^[a-f0-9]{64}$/).optional(), trimRequest: trimRequestSchema.optional(), trimIntent: z.strictObject({ bytes: z.number().int().positive().max(128 * 1024 * 1024), digest: z.string().regex(/^[a-f0-9]{64}$/), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/) }).optional() }).superRefine((item, context) => {
   if (!item.crossEntries && item.bytes > perJobBytes) context.addIssue({ code: "custom", message: "单任务资源预留异常" });
 });
