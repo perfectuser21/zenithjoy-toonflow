@@ -462,23 +462,40 @@ def test_long_original_survives_lost_chunk_acknowledgement(app):
         canvas = "proof.json"
         workspace = new_workspace(data, "longVideo", canvas)
         interrupted = Event()
+        reconnected = Event()
+        replayed = Event()
+        chunks = []
+        lost_chunk = None
 
         def lose_committed_ack(method, request_path, _body, status):
+            nonlocal lost_chunk
             params = parse_qs(urlsplit(request_path).query)
-            if method == "PUT" and status == 200 and params.get("uploadId") and int(params["offset"][0]) > 0 and not interrupted.is_set():
+            if method != "PUT" or not params.get("uploadId"):
+                return
+            upload_id, offset = params["uploadId"][0], int(params["offset"][0])
+            chunks.append((offset, status))
+            if status == 200 and offset > 0 and not interrupted.is_set():
+                lost_chunk = (upload_id, offset)
                 interrupted.set()
+            if interrupted.is_set() and not reconnected.is_set():
                 return False
+            if status == 200 and (upload_id, offset) == lost_chunk:
+                replayed.set()
 
         with relay(backend, lose_committed_ack) as origin:
             page, pane = await create_page(browser, origin, workspace, canvas)
             try:
                 await upload_files(page, pane, original)
                 assert await asyncio.to_thread(interrupted.wait, 15), await page.locator(".el-message").all_text_contents()
-                await page.context.set_offline(True)
                 upload_status = page.get_by_role("status", name="画布上传进度")
                 await upload_status.get_by_text(re.compile("正在重新连接")).wait_for(timeout=10000)
-                await page.context.set_offline(False)
-                saved, = await wait_nodes(workspace, canvas, 1, timeout=75)
+                reconnected.set()
+                try:
+                    saved, = await wait_nodes(workspace, canvas, 1, timeout=75)
+                except TimeoutError:
+                    alerts = await page.locator(".el-message").all_text_contents()
+                    pytest.fail(f"Upload did not persist. Chunk offsets/statuses: {chunks}. Alerts: {alerts}")
+                assert replayed.is_set(), chunks
                 asset = workspace / video_path(saved)
                 assert asset.stat().st_size == total
                 await page.reload(wait_until="domcontentloaded")
