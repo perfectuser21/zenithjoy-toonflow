@@ -39,6 +39,10 @@
       <div v-if="actions?.backgroundProgress" class="nodrag" role="status">
         {{ actions.backgroundProgress }} <el-button text @click.stop="actions.cancel()">取消截取</el-button>
       </div>
+      <div v-if="uploadProgress" class="uploadStatus nodrag nopan">
+        <span role="status">{{ uploadProgress.state === 'reconnecting' ? '网络已中断，正在重新连接…' : '正在上传' }} {{ uploadPercent }}%</span>
+        <el-button text @click.stop="uploadRequest?.abort()">取消上传</el-button>
+      </div>
       <div v-if="exporting" class="exportLoading" role="status" aria-label="视频导出中">
         <el-progress type="circle" :percentage="exportProgress" :width="64" :strokeWidth="3" />
         <span>正在导出视频</span>
@@ -47,6 +51,7 @@
         v-else-if="previewUrl"
         ref="player"
         :src="previewUrl"
+        :getPreviewLoader="getPreviewLoader"
         @loadedmetadata="resizeVideo" />
       <el-button
         v-if="previewUrl && !exporting"
@@ -70,12 +75,12 @@
         @click.stop="fileInput?.click()">上传</el-button>
     </div>
   </nodeSkeleton>
-  <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
+  <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" :getPreviewLoader="getPreviewLoader" />
   <videoBackground v-if="backgroundVisible" v-model="backgroundVisible" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconFileText } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
@@ -84,6 +89,7 @@ import videoActions from "./components/videoActions.vue";
 import videoBackground from "./components/videoBackground.vue";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
+import type { WorkspaceUploadProgress } from "@toonflow/nodes-scaffold/workspaceFiles";
 
 defineOptions({
   inheritAttrs: false,
@@ -96,6 +102,10 @@ const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useN
 const hasPendingTrim = computed(() => Boolean((node.data as typeof node.data & { pendingTrim?: unknown }).pendingTrim));
 const fileInput = ref<HTMLInputElement>();
 const uploading = ref(false);
+const uploadProgress = ref<WorkspaceUploadProgress>();
+const uploadPercent = computed(() => uploadProgress.value ? Math.floor(uploadProgress.value.uploaded * 100 / uploadProgress.value.total) : 0);
+let uploadRequest: AbortController | undefined;
+onBeforeUnmount(() => uploadRequest?.abort());
 const player = ref<InstanceType<typeof videoPlayer>>();
 const actions = ref<InstanceType<typeof videoActions>>();
 const backgroundVisible = ref(false);
@@ -146,6 +156,13 @@ nodeTools.register({
   },
 });
 
+function getPreviewLoader() {
+  const path = outputFile.value?.url;
+  if (!path || !/\.(mp4|mov|m4v)$/i.test(path)) return;
+  const normalizeVideo = files.getWorkspaceFiles().normalizeVideo;
+  if (normalizeVideo) return (signal: AbortSignal) => normalizeVideo(path, signal, "preview");
+}
+
 async function resizeVideo(event: Event) {
   const video = event.currentTarget as HTMLVideoElement;
   if (!video.videoWidth || !video.videoHeight) return;
@@ -162,16 +179,24 @@ async function uploadVideo(event: Event) {
   if (hasPendingTrim.value) return void ElMessage.error("请先恢复未完成的截取，再替换视频");
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("video/")) return void ElMessage.error("请选择视频文件");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("视频不能为空且不能超过 100 MB");
+  const maxSize = /\.(mp4|mov|m4v)$/i.test(file.name) ? 512 : 100;
+  if (!file.size || file.size > maxSize * 1024 * 1024) return void ElMessage.error(`视频不能为空且不能超过 ${maxSize} MB`);
   uploading.value = true;
+  const request = uploadRequest = new AbortController();
   try {
-    const url = await files.uploadFile(file);
+    const revision = file.size <= 100 * 1024 * 1024 ? await getContentRevision(await file.arrayBuffer()) : undefined;
+    const url = await files.uploadFile(file, {
+      signal: request.signal,
+      onUploadProgress: progress => { uploadProgress.value = progress; },
+    });
     // ACT: 复制节点可能仍引用旧视频，替换输出不删除共享文件。
-    outputs.value.video = { dataType: "VIDEO", value: { url, mimeType, revision: await getContentRevision(await file.arrayBuffer()) } };
+    outputs.value.video = { dataType: "VIDEO", value: { url, mimeType, revision } };
   } catch (error) {
-    showError(error, "视频替换失败");
+    if (!request.signal.aborted) showError(error, "视频替换失败");
   } finally {
     uploading.value = false;
+    uploadProgress.value = undefined;
+    uploadRequest = undefined;
   }
 }
 
@@ -209,6 +234,21 @@ function showError(error: unknown, fallback: string) {
     gap: 12px;
     padding: 20px;
     color: var(--el-text-color-secondary);
+  }
+
+  .uploadStatus {
+    position: absolute;
+    z-index: 1;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: var(--el-border-radius-base);
+    background: var(--el-bg-color);
   }
 
   .fileInput {

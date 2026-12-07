@@ -72,7 +72,7 @@ async function trimVideoFromSource(cwd: string, sourcePath: string, start: numbe
   const { socket, token } = await getTrimWorkerConfig();
   await authorize();
   await ensureProjectQuota(ownerId, "trimInit");
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > 120) invalid("裁剪时间范围无效");
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 120) invalid("裁剪时间范围无效");
   const { source, sourceFile } = await (async () => {
     const release = lockWorkspaceFiles([cwd]);
     try {

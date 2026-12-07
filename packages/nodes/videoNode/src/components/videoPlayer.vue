@@ -60,9 +60,9 @@ import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMaximize } from "@tabler/icons-vue";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
-import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
+import { useMediaPreview, type MediaPreviewLoader } from "@toonflow/node-shared/mediaPreview";
 
-const { src, label = "节点视频", readOnly = false } = defineProps<{ src: string; label?: string; readOnly?: boolean }>();
+const { src, label = "节点视频", readOnly = false, getPreviewLoader } = defineProps<{ src: string; label?: string; readOnly?: boolean; getPreviewLoader?: () => MediaPreviewLoader | undefined }>();
 const emit = defineEmits<{ loadedmetadata: [event: Event] }>();
 const video = ref<HTMLVideoElement>();
 const fullscreen = ref(false);
@@ -76,7 +76,7 @@ const currentTime = ref(0);
 const duration = ref(0);
 const capturing = ref(false);
 const captureMenuVisible = ref(false);
-const { src: playbackSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => src, "video");
+const { src: playbackSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => src, "video", () => getPreviewLoader?.());
 // ACT: 只读预览挂载时不连接节点和工作区；从只读切换到编辑模式时重新挂载播放器。
 const node = readOnly ? undefined : useNode().node;
 const flow = readOnly ? undefined : useVueFlow();

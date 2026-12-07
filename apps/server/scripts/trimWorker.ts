@@ -60,7 +60,7 @@ cat > /tmp/input.mp4
 probe='-v error -protocol_whitelist file -f mov -format_whitelist mov -enable_drefs 0 -use_absolute_path 0'
 duration=$(ffprobe $probe -show_entries format=duration -of default=nw=1:nk=1 /tmp/input.mp4 </dev/null)
 geometry=$(ffprobe $probe -select_streams V:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0 /tmp/input.mp4 </dev/null)
-printf '%s\n' "$duration $geometry" | awk -v s="$START" -v e="$END" 'BEGIN{FS="[ ,/]"} {if ($1+0 < e || $1+0 > 120 || $2+0<1 || $3+0<1 || $2+0>3840 || $3+0>3840 || $2*$3>8294400 || $4+0<1 || $5+0<1 || $4/$5>60) exit 1}'
+printf '%s\n' "$duration $geometry" | awk -v s="$START" -v e="$END" 'BEGIN{FS="[ ,/]"} {if ($1+0 < e || $2+0<1 || $3+0<1 || $2+0>3840 || $3+0>3840 || $2*$3>8294400 || $4+0<1 || $5+0<1 || $4/$5>60) exit 1}'
 filter='pad=ceil(iw/2)*2:ceil(ih/2)*2'
 if [ "$NORMALIZE_FPS" = 1 ]; then filter='fps=ceil(source_fps),pad=ceil(iw/2)*2:ceil(ih/2)*2'; fi
 # AAC 编码和封装的时间基可能让精确 15 秒多出几毫秒；预留 50ms，避免万相拒绝。
@@ -94,7 +94,7 @@ await serveTrimSocket(socketPath, "trimWorker", maxInput, async request => {
   const rawStart = request.headers.get("x-trim-start"), rawEnd = request.headers.get("x-trim-end");
   const start = Number(rawStart), end = Number(rawEnd);
   const length = Number(request.headers.get("content-length"));
-  if (!request.body || rawStart === null || rawEnd === null || !Number.isSafeInteger(length) || length < 1 || length > maxInput || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > 120) return denied(400);
+  if (!request.body || rawStart === null || rawEnd === null || !Number.isSafeInteger(length) || length < 1 || length > maxInput || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > 120) return denied(400);
   try { await mkdir(lock, { mode: 0o700 }); } catch { return denied(429); }
   const name = `toonflow-trim-${operationId}`;
   let child: ReturnType<typeof Bun.spawn> | undefined;

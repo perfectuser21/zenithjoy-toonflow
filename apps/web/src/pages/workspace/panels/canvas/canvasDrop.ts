@@ -1,7 +1,7 @@
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import type { useVueFlow } from "@vue-flow/core";
-import { uploadNodeFile } from "@toonflow/nodes-scaffold/workspaceFiles";
+import { uploadNodeFile, type WorkspaceUploadProgress } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeOutput } from "@toonflow/nodes-scaffold/values";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { getMediaMimeType, mediaMimeTypes } from "@toonflow/node-shared/mediaTypes";
@@ -70,10 +70,11 @@ export function isCanvasFileDrag(event: DragEvent) {
   return event.dataTransfer?.types.some(type => type === assetDragType || type === "Files") ?? false;
 }
 
-type CanvasFileContext = {
+export type CanvasFileContext = {
   directory: string;
   availableNodes: { type: string }[];
   signal: AbortSignal;
+  onUploadProgress?: (id: string, name: string, progress?: WorkspaceUploadProgress) => void;
   flow: Pick<ReturnType<typeof useVueFlow>, "addNodes" | "screenToFlowCoordinate">;
 };
 
@@ -113,7 +114,10 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       if (kind === "text") {
         textSnapshot = await file.text();
       } else {
-        copiedPath = await uploadNodeFile(files, id, file);
+        copiedPath = await uploadNodeFile(files, id, file, {
+          signal,
+          onUploadProgress: context.onUploadProgress && (progress => context.onUploadProgress?.(id, file.name, progress)),
+        });
         output = { dataType: kind === "image" ? "IMAGE" : kind === "audio" ? "AUDIO" : "VIDEO", value: { url: copiedPath, mimeType } };
       }
       signal.throwIfAborted();
@@ -123,6 +127,8 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
     } catch (error) {
       if (copiedPath) await files.remove(copiedPath).catch(showError);
       if (!signal.aborted) showError(error);
+    } finally {
+      context.onUploadProgress?.(id, file.name);
     }
   }
   return importedIds;

@@ -2,14 +2,14 @@ import { open } from "@toonflow/file";
 import { Router } from "express";
 import { z } from "zod";
 import { assertAppRequest } from "@/utils/mcp/control";
-import { normalizeConcatVideo } from "@/utils/media/preview";
+import { createPreview, createWorkspaceVideoPreview, normalizeConcatVideo } from "@/utils/media/preview";
 import { withManagedTrim } from "@/utils/media/trimVideo";
 import { authenticateWeb } from "@/utils/multiTenant";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
 import { resolveWorkspace } from "@/utils/workspace";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
-const inputSchema = z.strictObject({ directory: z.string().min(1).max(4096), path: z.string().min(1).max(4096) });
+const inputSchema = z.strictObject({ directory: z.string().min(1).max(4096), path: z.string().min(1).max(4096), mode: z.literal("preview").optional() });
 const maxBytes = 100 * 1024 * 1024;
 
 export default Router().post("/", async (req, res) => {
@@ -30,6 +30,21 @@ export default Router().post("/", async (req, res) => {
     }
   }
   try {
+    if (input.data.mode === "preview") {
+      await checkAccess();
+      const managed = actor?.role === "user"
+        ? await withManagedTrim(cwd, actor.id, path, controller.signal, bytes => createPreview(bytes, "video", controller.signal))
+        : undefined;
+      let output;
+      if (managed?.managed) output = managed.value;
+      else {
+        const source = await resolveWorkspacePath(cwd, path);
+        output = await createWorkspaceVideoPreview(source.path, controller.signal);
+      }
+      await checkAccess();
+      if (!res.destroyed) res.set({ "Content-Type": output.mimeType, "Cache-Control": "no-store" }).send(output.data);
+      return;
+    }
     const output = await normalizeConcatVideo(async signal => {
       await checkAccess();
       signal.throwIfAborted();

@@ -10,7 +10,8 @@ export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" |
 const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-toonflow-workspace": "1" } });
 const chunkBytes = 16 * 1024 * 1024;
 const directWriteBytes = 64 * 1024 * 1024;
-const maxFileBytes = 200 * 1024 * 1024;
+const mib = 1024 * 1024;
+const retryWindowMs = 3 * 60 * 1000;
 const binaryHeaders = { "Content-Type": "application/octet-stream" };
 registerApiLanguage(client);
 let directMediaUrls: Promise<boolean> | undefined;
@@ -19,6 +20,29 @@ function canUseDirectMediaUrls() {
   return directMediaUrls ??= axios.get("/api/delivery/identity", { timeout: 5000 })
     .then(({ data }) => data.code === 200 && data.data?.capabilities?.directWorkspaceMediaUrls === true)
     .catch(() => false);
+}
+
+function retryableChunkError(error: unknown) {
+  if (!axios.isAxiosError<{ data?: { code?: string } }>(error)) return false;
+  const status = error.response?.status;
+  return status === undefined
+    ? error.code === "ERR_NETWORK" || error.code === "ECONNABORTED"
+    : status === 502 || status === 503 || status === 504 || (status === 409 && error.response?.data?.data?.code === "EBUSY");
+}
+
+function waitForUploadRetry(delay: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
 
 const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number }>();
@@ -55,9 +79,17 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data;
   }
 
-  async function normalizeVideo(path: string, signal?: AbortSignal) {
-    const { data } = await client.post<Blob>("/normalizeVideo", { directory: getDirectory(), path }, { responseType: "blob", signal });
-    return data;
+  async function normalizeVideo(path: string, signal?: AbortSignal, mode?: "preview") {
+    try {
+      const { data } = await client.post<Blob>("/normalizeVideo", { directory: getDirectory(), path, mode }, { responseType: "blob", signal });
+      return data;
+    } catch (error) {
+      if (mode === "preview" && axios.isAxiosError<Blob>(error) && error.response?.data instanceof Blob) {
+        const details = await new Response(error.response.data).json().catch(() => undefined);
+        if (typeof details?.message === "string") throw new Error(details.message, { cause: error });
+      }
+      throw error;
+    }
   }
 
   async function importImage(url: string) {
@@ -174,16 +206,41 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const params = { directory, path, exclusive };
     const total = typeof content === "string" ? 0 : "size" in content ? content.size : content.byteLength;
     let finalWrite = true;
+    const reportProgress = options?.onUploadProgress;
+    signal?.throwIfAborted();
+    reportProgress?.({ state: "uploading", uploaded: 0, total });
     try {
       if (exclusive && typeof content !== "string" && total > directWriteBytes) {
-        if (total > maxFileBytes) throw new Error("文件超过工作区单文件 200 MB 限制");
+        const maxSize = /\.(mp4|mov|m4v)$/i.test(path) ? 512 : 200;
+        if (total > maxSize * mib) throw new Error(`文件超过工作区单文件 ${maxSize} MB 限制`);
         const uploadId = crypto.randomUUID();
         try {
           for (let offset = 0; offset < total; offset += chunkBytes) {
             signal?.throwIfAborted();
             const chunk = content.slice(offset, offset + chunkBytes);
             finalWrite = offset + chunkBytes >= total;
-            await client.put("/write", chunk, { params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders });
+            let retryUntil = 0;
+            let delay = 500;
+            while (true) {
+              try {
+                await client.put("/write", chunk, {
+                  params: { ...params, uploadId, offset, total }, signal, headers: binaryHeaders,
+                  timeout: reportProgress ? retryWindowMs : undefined,
+                });
+                break;
+              } catch (error) {
+                if (!reportProgress || signal?.aborted || !retryableChunkError(error)) throw error;
+                retryUntil ||= Date.now() + retryWindowMs;
+                reportProgress({ state: "reconnecting", uploaded: offset, total });
+                do {
+                  const remaining = retryUntil - Date.now();
+                  if (remaining <= 0) throw new Error("网络连接中断时间过长，请重新上传", { cause: error });
+                  await waitForUploadRetry(Math.min(delay, remaining), signal);
+                  delay = Math.min(2 * delay, 5000);
+                } while (!navigator.onLine);
+              }
+            }
+            reportProgress?.({ state: "uploading", uploaded: Math.min(offset + chunkBytes, total), total });
           }
         } catch (error) {
           // 服务端也会回收中断上传，撤销请求失败时仍交回原始上传错误。
@@ -191,7 +248,10 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
           throw error;
         }
       } else {
-        await client.put("/write", content, { params, signal, headers: binaryHeaders });
+        await client.put("/write", content, {
+          params, signal, headers: binaryHeaders,
+          onUploadProgress: reportProgress ? ({ loaded }) => reportProgress({ state: "uploading", uploaded: Math.min(loaded, total), total }) : undefined,
+        });
       }
     } catch (error) {
       if (!options?.confirmNewFileOnDisconnect || !exclusive || !total || !finalWrite || signal?.aborted

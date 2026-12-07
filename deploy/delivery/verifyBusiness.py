@@ -283,7 +283,7 @@ def validateBusinessConfig(config, *, isolated=False):
     relativeFile(source)
     require(isinstance(source, str) and len(source) <= 4096 and not re.search(r'[\x00-\x1f]', source)
             and all(type(trim[key]) in (int, float) and math.isfinite(trim[key]) for key in ('start', 'end'))
-            and 0 <= trim['start'] < trim['end'] <= 120, '专用截取参数非法')
+            and 0 <= trim['start'] < trim['end'] and trim['end'] - trim['start'] <= 120, '专用截取参数非法')
     require(config.get('generationVerifier'), '缺少本候选真实生成任务验收器')
     rootFile(config['generationVerifier'], executable=True)
     return workspaces
@@ -424,7 +424,7 @@ def verifyTrim(client, fresh, other, account, config):
     relativeFile(trim['source'])
     start, end = trim['start'], trim['end']
     require(type(start) in (int, float) and type(end) in (int, float)
-            and math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= 120,
+            and math.isfinite(start) and math.isfinite(end) and 0 <= start < end and end - start <= 120,
             '专用截取时间范围非法')
     operationId = str(uuid.uuid4())
     print('业务验收阶段: 安全截取 operationId=' + operationId, file=sys.stderr)

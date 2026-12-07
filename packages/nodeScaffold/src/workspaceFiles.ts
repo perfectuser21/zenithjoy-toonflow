@@ -2,12 +2,18 @@ import { inject, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { NodeMediaValue } from "./values";
 import { useNodePreviewReady } from "./useNodePreviewReady";
 
-export type WorkspaceWriteOptions = { confirmNewFileOnDisconnect?: boolean };
+export type WorkspaceUploadProgress = { state: "uploading" | "reconnecting"; uploaded: number; total: number };
+export type WorkspaceWriteOptions = {
+  confirmNewFileOnDisconnect?: boolean;
+  onUploadProgress?: (progress: WorkspaceUploadProgress) => void;
+};
+
+type NodeFileUploadOptions = Pick<WorkspaceWriteOptions, "onUploadProgress"> & { signal?: AbortSignal };
 
 export interface WorkspaceFiles {
   list(path?: string): Promise<{ directory: string; entries: { name: string; path: string; type: "file" | "directory" }[] }>;
   read(path: string, signal?: AbortSignal): Promise<ArrayBuffer>;
-  normalizeVideo?(path: string, signal?: AbortSignal): Promise<Blob>;
+  normalizeVideo?(path: string, signal?: AbortSignal, mode?: "preview"): Promise<Blob>;
   downloadMashupZip?(items: { name: string; path: string }[]): Promise<boolean>;
   acquireUrl?(path: string, mimeType: string): { url: Promise<string>; release(): void };
   readText(path: string): Promise<string>;
@@ -26,16 +32,20 @@ function getNodeDirectory(nodeId: string) {
   return `assets/${nodeId}`;
 }
 
-export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File) {
+export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File, options?: NodeFileUploadOptions) {
   const directory = getNodeDirectory(nodeId);
   for (const path of ["assets", directory]) {
+    options?.signal?.throwIfAborted();
     await files.mkdir(path).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
       if (error.response?.data?.data?.code !== "EEXIST") throw error;
     });
   }
   const extension = file.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
   const path = `${directory}/${crypto.randomUUID()}${extension}`;
-  await files.write(path, file, true, undefined, { confirmNewFileOnDisconnect: true });
+  await files.write(path, file, true, options?.signal, {
+    confirmNewFileOnDisconnect: true,
+    onUploadProgress: options?.onUploadProgress,
+  });
   return path;
 }
 
@@ -48,9 +58,9 @@ export function useNodeFiles() {
     return createFiles();
   }
 
-  function uploadFile(nodeId: string, file: File) {
+  function uploadFile(nodeId: string, file: File, options?: NodeFileUploadOptions) {
     // ACT: 多步上传共用开始时的工作区，避免切换项目后写入另一目录。
-    return uploadNodeFile(getWorkspaceFiles(), nodeId, file);
+    return uploadNodeFile(getWorkspaceFiles(), nodeId, file, options);
   }
 
   async function removeNodeFiles(nodeId: string) {

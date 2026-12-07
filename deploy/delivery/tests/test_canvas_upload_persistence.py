@@ -2,11 +2,14 @@ import asyncio
 from contextlib import contextmanager
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import struct
 import subprocess
 import tarfile
 import time
@@ -96,6 +99,9 @@ def app(tmp_path_factory):
         TOONFLOW_DATA_DIR=str(data),
         TOONFLOW_WITNESS_WEB=str(source / "build/web"),
         TOONFLOW_WITNESS_NODES=str(source / "build/nodes"),
+        TOONFLOW_WEB_MEDIA_STREAMING="1",
+        TOONFLOW_RELEASE_SHA=commit,
+        TOONFLOW_RELEASE_IMAGE="ghcr.io/perfectuser21/zenithjoy-toonflow@sha256:" + "0" * 64,
     )
     log = fixture / "server.log"
     with log.open("wb") as output:
@@ -194,8 +200,8 @@ def nodes_at(workspace, canvas):
     return json.loads((workspace / canvas).read_text())["nodes"]
 
 
-async def wait_nodes(workspace, canvas, count):
-    async with asyncio.timeout(20):
+async def wait_nodes(workspace, canvas, count, timeout=20):
+    async with asyncio.timeout(timeout):
         while True:
             nodes = nodes_at(workspace, canvas)
             if len(nodes) == count:
@@ -230,17 +236,22 @@ def relay(backend, after_response):
             try:
                 upstream.request(self.command, self.path, body=payload or None, headers=headers)
                 response = upstream.getresponse()
-                body = response.read()
-                after_response(self.command, self.path, payload, response.status)
+                stream_file = self.command == "GET" and urlsplit(self.path).path == "/api/workspaces/files/read" and response.getheader("Content-Length")
+                body = b"" if stream_file else response.read()
+                if after_response(self.command, self.path, payload, response.status) is False:
+                    self.close_connection = True
+                    return
                 self.send_response_only(response.status, response.reason)
                 for key, value in response.getheaders():
                     if key.lower() not in transport_headers | {"content-length"}:
                         self.send_header(key, value)
                 content_length = (response.getheader("Content-Length", "0")
-                                  if self.command == "HEAD" else str(len(body)))
+                                  if self.command == "HEAD" or stream_file else str(len(body)))
                 self.send_header("Content-Length", content_length)
                 self.end_headers()
-                if self.command != "HEAD":
+                if stream_file:
+                    shutil.copyfileobj(response, self.wfile, length=128 * 1024)
+                elif self.command != "HEAD":
                     self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError, IncompleteRead):
                 # Browser navigation or teardown can close ancillary in-flight streams.
@@ -429,4 +440,75 @@ def test_multiple_imports_survive_failed_save_and_manual_retry(app):
         finally:
             await page.unroute_all(behavior="ignoreErrors")
             await page.context.close()
+    asyncio.run(launch_case(app, case))
+
+
+def test_long_original_survives_lost_chunk_acknowledgement(app):
+    async def case(browser, backend, data, movie, _second_movie):
+        original = movie.with_name("longOriginal.mov")
+        run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=s=160x96:r=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", "300", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+            "-movflags", "+faststart", str(original),
+        ], original.parent)
+        # A valid trailing MOV box keeps the upload heavy while keeping CI encoding small.
+        total = 500_000_000
+        padding = total - original.stat().st_size
+        with original.open("ab") as output:
+            output.write(struct.pack(">I4s", padding, b"free"))
+            output.truncate(total)
+
+        canvas = "proof.json"
+        workspace = new_workspace(data, "longVideo", canvas)
+        interrupted = Event()
+
+        def lose_committed_ack(method, request_path, _body, status):
+            params = parse_qs(urlsplit(request_path).query)
+            if method == "PUT" and status == 200 and params.get("uploadId") and int(params["offset"][0]) > 0 and not interrupted.is_set():
+                interrupted.set()
+                return False
+
+        with relay(backend, lose_committed_ack) as origin:
+            page, pane = await create_page(browser, origin, workspace, canvas)
+            try:
+                await upload_files(page, pane, original)
+                assert await asyncio.to_thread(interrupted.wait, 15), await page.locator(".el-message").all_text_contents()
+                await page.context.set_offline(True)
+                upload_status = page.get_by_role("status", name="画布上传进度")
+                await upload_status.get_by_text(re.compile("正在重新连接")).wait_for(timeout=10000)
+                await page.context.set_offline(False)
+                saved, = await wait_nodes(workspace, canvas, 1, timeout=75)
+                asset = workspace / video_path(saved)
+                assert asset.stat().st_size == total
+                await page.reload(wait_until="domcontentloaded")
+                preview = page.locator(".vue-flow__node video").first
+                await preview.wait_for(timeout=15000)
+                await page.wait_for_function("video => Math.abs(video.duration - 300) < 0.1", arg=await preview.element_handle(), timeout=30000)
+                await preview.evaluate("video => { video.currentTime = 285; }")
+                await page.wait_for_function("video => !video.seeking && Math.abs(video.currentTime - 285) < 0.1", arg=await preview.element_handle(), timeout=30000)
+
+                source_node = page.locator(".vue-flow__node").first
+                await source_node.click(position={"x": 10, "y": 10}, force=True)
+                await source_node.get_by_role("button", name="截取片段", exact=True).click()
+                dialog = page.get_by_role("dialog", name="截取片段")
+                await dialog.get_by_label("片段开始时间", exact=True).fill("250", timeout=30000)
+                await dialog.get_by_label("片段结束时间", exact=True).fill("280")
+                await dialog.get_by_role("button", name="截取片段", exact=True).click()
+                nodes = await wait_nodes(workspace, canvas, 2, timeout=75)
+                clip, = [workspace / video_path(node) for node in nodes if node["id"] != saved["id"]]
+                probe = json.loads(run([
+                    "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+                    "-of", "json", str(clip),
+                ], workspace))
+                assert abs(float(probe["format"]["duration"]) - 30) < 0.15
+                assert {stream["codec_type"] for stream in probe["streams"]} == {"video", "audio"}
+                await page.reload(wait_until="domcontentloaded")
+                await page.locator(".vue-flow__node video").nth(1).wait_for(timeout=30000)
+                assert sorted(video_path(node) for node in nodes_at(workspace, canvas)) == sorted(video_path(node) for node in nodes)
+                with asset.open("rb") as uploaded, original.open("rb") as source:
+                    assert hashlib.file_digest(uploaded, "sha256").digest() == hashlib.file_digest(source, "sha256").digest()
+            finally:
+                await page.unroute_all(behavior="ignoreErrors")
+                await page.context.close()
     asyncio.run(launch_case(app, case))

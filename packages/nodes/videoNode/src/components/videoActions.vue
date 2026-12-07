@@ -63,7 +63,7 @@
           <label><span>结束时间</span><input v-model.number="end" class="timeInput" type="number" min="0" :max="clipLimit" step="0.01" :disabled="processing || !duration" aria-label="片段结束时间" @input="seekPreview(($event.target as HTMLInputElement).valueAsNumber)" /><span>秒</span></label>
           <span class="selectionDuration">时长 {{ validRange ? (end - start).toFixed(2) : '—' }} 秒</span>
         </div>
-        <p class="actionHint">{{ accountMode === 'loading' ? '正在确认账号…' : accountMode === 'error' ? accountError : unsubmittedTrim ? '服务器未找到上次截取记录，可重新截取或清除未提交记录。' : pendingTrim ? '上次截取尚未确认，可检查并恢复结果。' : accountMode === 'customer' && duration > 120 ? '当前客户模式仅支持不超过 120 秒的源视频。' : validRange ? '截取后生成新视频节点，原视频会保留。' : '请选择有效的起止时间。' }}</p>
+        <p class="actionHint">{{ accountMode === 'loading' ? '正在确认账号…' : accountMode === 'error' ? accountError : unsubmittedTrim ? '服务器未找到上次截取记录，可重新截取或清除未提交记录。' : pendingTrim ? '上次截取尚未确认，可检查并恢复结果。' : selectionTooLong ? '单个片段最长 120 秒，可从原片任意位置选取。' : validRange ? '截取后生成新视频节点，原视频会保留。' : '请选择有效的起止时间。' }}</p>
         <p v-if="accountMode === 'customer' && !pendingTrim && validRange && end - start >= 14.85 && end - start <= 15.00000001" class="actionHint">接近 15 秒的片段会转换为整数帧率，避免实际时长超出万相限制；如需保持原帧率，可截短到 14.85 秒以内。</p>
         <div v-if="accountMode === 'customer' && !pendingTrim && recoveries.length" class="actionHint">
           <p>以下是此工作区的历史截取记录。素材可能已被移动或替换，请根据路径核对结果：</p>
@@ -95,11 +95,11 @@ import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { processVideo } from "@toonflow/node-shared/videoProcessing";
 import { scriptEditorNodeType, scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
 import { canClearUnsubmittedTrim } from "./trimNotSubmitted";
-import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
+import { useMediaPreview, type MediaPreviewLoader } from "@toonflow/node-shared/mediaPreview";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 
-const props = defineProps<{ file?: NodeMediaValue; src: string; disabled?: boolean }>();
+const props = defineProps<{ file?: NodeMediaValue; src: string; disabled?: boolean; getPreviewLoader?: () => MediaPreviewLoader | undefined }>();
 const { node } = useNode();
 const { addNodes, addEdges, removeNodes, findNode, getNodes, getEdges, nodeTypes, removeSelectedElements, addSelectedNodes, nodesSelectionActive, fitView, setCenter } = useVueFlow();
 const files = useNodeFiles();
@@ -125,7 +125,7 @@ let trimUserId = "";
 let trimDirectory = "";
 let trimCanvasId = "";
 let trimCanvasPath = "";
-const { src: playbackSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => visible.value && action.value === "trim" ? props.src : "", "video");
+const { src: playbackSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(() => visible.value && action.value === "trim" ? props.src : "", "video", () => props.getPreviewLoader?.());
 const processing = ref(false);
 const trimQueued = ref(false);
 const creatingAnalysis = ref(false);
@@ -147,7 +147,8 @@ const clipLimit = computed(() => duration.value < 0.01 ? duration.value : Math.f
 const minimumLength = computed(() => Math.min(0.01, clipLimit.value));
 const startPercent = computed(() => duration.value && Number.isFinite(start.value) ? Math.min(100, Math.max(0, start.value / duration.value * 100)) : 0);
 const endPercent = computed(() => duration.value && Number.isFinite(end.value) ? Math.min(100, Math.max(0, end.value / duration.value * 100)) : 100);
-const validRange = computed(() => accountMode.value !== "loading" && accountMode.value !== "error" && !(accountMode.value === "customer" && duration.value > 120) && Number.isFinite(start.value) && Number.isFinite(end.value) && start.value >= 0 && end.value > start.value && end.value <= duration.value);
+const selectionTooLong = computed(() => accountMode.value === "customer" && end.value - start.value > 120);
+const validRange = computed(() => accountMode.value !== "loading" && accountMode.value !== "error" && !selectionTooLong.value && Number.isFinite(start.value) && Number.isFinite(end.value) && start.value >= 0 && end.value > start.value && end.value <= duration.value);
 let controller: AbortController | undefined;
 let job: Promise<void> | undefined;
 let thumbnailVideo: HTMLVideoElement | undefined;
@@ -209,7 +210,7 @@ watch(visible, (value, _previous, onCleanup) => {
       recoveries.value = body.data.flatMap((item: any) => {
         const request = item?.trimRequest;
         return /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(item?.operationId) && ["reserved", "committed", "interrupted"].includes(item?.state)
-          && typeof request?.source === "string" && request.source.length > 0 && request.source.length <= 4096 && Number.isFinite(request.start) && Number.isFinite(request.end) && request.start >= 0 && request.end > request.start && request.end <= 120
+          && typeof request?.source === "string" && request.source.length > 0 && request.source.length <= 4096 && Number.isFinite(request.start) && Number.isFinite(request.end) && request.start >= 0 && request.end > request.start && request.end - request.start <= 120
           ? [{ operationId: item.operationId, source: request.source, start: request.start, end: request.end, state: item.state }] : [];
       });
     }
