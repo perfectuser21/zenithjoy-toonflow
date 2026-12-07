@@ -60,13 +60,15 @@
             </div>
           </li>
         </ol>
-        <scriptVoicePanel v-model:preview="voicePreview" :document="document" :disabled="busy" :referenceVideo="voiceReferenceVideo" />
+        <scriptVoicePanel ref="voicePanel" v-model:preview="voicePreview" :document="document" :disabled="busy" :referenceVideo="voiceReferenceVideo" />
         <section class="renderSection" aria-label="文案混剪">
           <scriptMashupPlanner
             :directory="getPersistence?.()?.directory"
             :disabled="busy"
             :segments="plannerSegments"
             :generateScripts="selectedModel ? generateMashupScripts : undefined"
+            :voiceReady="!!batchVoiceKey"
+            @renderBatch="startMashupBatch"
             @apply="applyMashupPlan" />
           <p v-if="readyPlannedShots">使用自动混剪选定的 {{ readyPlannedShots.length }} 段画面。</p>
           <button v-if="selectNodeAsset" type="button" :disabled="busy" @click="pickMaterial">从素材库选视频</button>
@@ -81,6 +83,21 @@
           <button type="button" :disabled="busy || !canRender" @click="renderDraft">生成文案混剪成片</button>
         </section>
       </template>
+      <section v-if="mashupBatches.length" class="batchResults" aria-label="混剪批次结果">
+        <div v-for="batch in mashupBatches" :key="batch.id">
+          <p>{{ batch.mode === "fixedScript" ? "固定文案" : "固定画面" }} · 已出片 {{ batch.variants.filter(variant => variant.output).length }}/{{ batch.variants.length }}</p>
+          <p v-if="batch.error" role="alert">{{ batch.error }}</p>
+          <ol>
+            <li v-for="(variant, index) in batch.variants" :key="index">
+              <button v-if="variant.output" type="button" @click="showMashupOutput(variant.output)">播放成片 {{ index + 1 }}</button>
+              <span v-else>第 {{ index + 1 }} 条待生成</span>
+            </li>
+          </ol>
+          <button v-if="batch.variants.some(variant => !variant.output)" type="button" :disabled="busy || sourceMismatch || batchVoiceKey !== batch.voiceKey"
+            @click="renderMashupBatch(batch)">继续此批次</button>
+        </div>
+        <button v-if="activeBatchId" type="button" @click="controller?.abort()">停止此批次</button>
+      </section>
       <video v-if="resultUrl" class="renderedVideo" :src="resultUrl" controls playsinline aria-label="文案混剪成片">
         <track v-if="captionsUrl" kind="subtitles" :src="captionsUrl" srclang="zh" label="中文" default />
       </video>
@@ -114,7 +131,10 @@ import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scr
 import type { ScriptVoicePreview } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import scriptVoicePanel from "./scriptVoicePanel.vue";
 import scriptMashupPlanner from "./scriptMashupPlanner.vue";
-import { mashupShotSchema, planMatchesDraft, type IndexedMashupClip, type MashupMode, type MashupShot } from "./scriptMashupPlan";
+import {
+  mashupBatchesSchema, mashupOutputSchema, mashupShotSchema, planMatchesDraft, sameBatch,
+  type IndexedMashupClip, type MashupBatch, type MashupMode, type MashupOutput, type MashupShot,
+} from "./scriptMashupPlan";
 import {
   acceptScriptSuggestion,
   applySuggestedSegments,
@@ -152,7 +172,7 @@ const { id, node, nodeProps, outputs, ai, asr, files } = useNode<{
   script: { dataType: "STRING"; value: string };
   result?: { dataType: "VIDEO"; value: NodeMediaValue };
 }>({ label: "文案编辑", outputs: { script: { dataType: "STRING", value: "" } }, onModelsChanged: () => loadModels() });
-const nodeData = node.data as typeof node.data & { scriptEditor?: unknown; scriptEditorModel?: unknown; scriptMaterialAssignments?: unknown; scriptMashupCaptions?: unknown; scriptPlannedShots?: unknown };
+const nodeData = node.data as typeof node.data & { scriptEditor?: unknown; scriptEditorModel?: unknown; scriptMaterialAssignments?: unknown; scriptMashupCaptions?: unknown; scriptPlannedShots?: unknown; scriptMashupBatches?: unknown };
 const document = ref<ScriptDocument>();
 let savedDocumentError = "";
 try { if (nodeData.scriptEditor) document.value = parseScriptDocument(nodeData.scriptEditor); }
@@ -177,6 +197,12 @@ const voicePreview = shallowRef<ScriptVoicePreview>();
 const draftText = computed(() => document.value?.segments.map(segment => segment.text).join("\n\n") ?? "");
 const structure = shallowRef<ReturnType<typeof parseSuggestedSegments>>();
 watch([document, draftText], () => { structure.value = undefined; });
+const voicePanel = ref<InstanceType<typeof scriptVoicePanel>>();
+const batchVoiceKey = computed(() => voicePanel.value?.voiceSelectionKey());
+const activeBatchId = ref("");
+const savedBatches = mashupBatchesSchema.safeParse(nodeData.scriptMashupBatches);
+const mashupBatches = ref<MashupBatch[]>(savedBatches.success ? savedBatches.data : []);
+watch(mashupBatches, value => { nodeData.scriptMashupBatches = value; }, { deep: true, flush: "sync" });
 const materialAssignmentSchema = z.record(z.string(), z.string());
 const initialAssignments = materialAssignmentSchema.safeParse(nodeData.scriptMaterialAssignments);
 const materialAssignments = ref(initialAssignments.success ? initialAssignments.data : {});
@@ -483,10 +509,109 @@ function applyMashupPlan(mode: MashupMode, shots: MashupShot[]) {
   status.value = "已选用混剪方案";
 }
 
-const renderResponse = z.object({
-  data: z.object({ path: z.string().min(1), captionsPath: z.string().min(1), mimeType: z.literal("video/mp4"), duration: z.number().positive() }).optional(),
-  message: z.string().optional(),
-});
+const renderResponse = z.object({ data: mashupOutputSchema.optional(), message: z.string().optional() });
+
+async function renderTimeline(directory: string, segments: {
+  videoPath: string;
+  videoRange?: MashupShot["videoRange"];
+  videoRevision?: string;
+  audioPath: string;
+  text: string;
+}[], signal: AbortSignal) {
+  const response = await fetch("/api/mashup/runs/render", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    body: JSON.stringify({ directory, segments }),
+    signal,
+  });
+  const result = renderResponse.safeParse(await response.json());
+  if (!result.success || !result.data.data || !response.ok) throw new Error(result.success && result.data.message || "混剪生成失败");
+  signal.throwIfAborted();
+  return result.data.data;
+}
+
+function showMashupOutput(output: MashupOutput) {
+  outputs.value.result = { dataType: "VIDEO", value: { url: output.path, mimeType: output.mimeType } };
+  captions.value = { videoPath: output.path, path: output.captionsPath };
+  nodeData.scriptMashupCaptions = captions.value;
+}
+
+async function startMashupBatch(mode: MashupMode, variants: MashupShot[][]) {
+  if (busy.value || sourceMismatch.value || !variants.length || !batchVoiceKey.value) return;
+  const voiceKey = batchVoiceKey.value;
+  let batch = mashupBatches.value.find(entry => sameBatch(entry, mode, voiceKey, variants));
+  if (!batch) {
+    const id = crypto.randomUUID();
+    mashupBatches.value.push({ id, mode, voiceKey, variants: variants.map(shots => ({ shots })) });
+    batch = mashupBatches.value.find(entry => entry.id === id)!;
+  }
+  await renderMashupBatch(batch);
+}
+
+async function renderMashupBatch(batch: MashupBatch) {
+  if (busy.value || sourceMismatch.value) return;
+  const voice = voicePanel.value?.getBatchVoice();
+  const binding = getPersistence?.();
+  if (!voice || !binding || voice.key !== batch.voiceKey) {
+    showError(new Error("请选回本批次使用的音色后继续"));
+    return;
+  }
+  const current = new AbortController();
+  activeBatchId.value = batch.id;
+  controller.value = current;
+  errorMessage.value = "";
+  batch.error = "";
+  function ensureCurrent() {
+    current.signal.throwIfAborted();
+    const latest = getPersistence?.();
+    if (latest?.directory !== binding?.directory || latest?.canvasPath !== binding?.canvasPath || batchVoiceKey.value !== batch.voiceKey) {
+      throw new Error("画布、工作区或音色已变化");
+    }
+  }
+  let currentNumber = 0;
+  try {
+    await binding.save();
+    ensureCurrent();
+    for (const [index, variant] of batch.variants.entries()) {
+      if (variant.output) continue;
+      currentNumber = index + 1;
+      status.value = `正在生成第 ${currentNumber} / ${batch.variants.length} 条成片`;
+      const segments = variant.shots.map(shot => ({ id: shot.id, text: shot.text }));
+      let audioPaths = batch.mode === "fixedScript" ? batch.sharedAudioPaths : variant.audioPaths;
+      if (!audioPaths || audioPaths.length !== segments.length) {
+        const narration = await voice.synthesize(segments, current.signal);
+        ensureCurrent();
+        audioPaths = narration.segments.map(segment => segment.path);
+        if (batch.mode === "fixedScript") batch.sharedAudioPaths = audioPaths;
+        else variant.audioPaths = audioPaths;
+        await binding.save();
+        ensureCurrent();
+      }
+      const output = await renderTimeline(binding.directory, variant.shots.map((shot, segment) => ({
+        videoPath: shot.videoPath, videoRange: shot.videoRange, videoRevision: shot.videoRevision,
+        audioPath: audioPaths[segment]!, text: shot.text,
+      })), current.signal);
+      ensureCurrent();
+      variant.output = output;
+      showMashupOutput(output);
+      await binding.save();
+      ensureCurrent();
+    }
+    status.value = `已生成 ${batch.variants.length} 条成片`;
+  } catch (cause) {
+    const message = current.signal.aborted ? "已停止，可继续生成尚未完成的成片" :
+      `${currentNumber ? `第 ${currentNumber} 条失败。 ` : ""}${cause instanceof Error ? cause.message : "批量混剪失败"}`;
+    batch.error = message;
+    status.value = "";
+    const latest = getPersistence?.();
+    if (latest?.directory === binding.directory && latest.canvasPath === binding.canvasPath) {
+      await binding.save().catch(showError);
+    }
+  } finally {
+    if (controller.value === current) controller.value = undefined;
+    activeBatchId.value = "";
+  }
+}
 
 async function renderDraft() {
   const draft = document.value;
@@ -501,16 +626,7 @@ async function renderDraft() {
     text: segment.text,
   }));
   await runBound("正在生成混剪成片", async signal => {
-    const response = await fetch("/api/mashup/runs/render", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-      body: JSON.stringify({ directory: persistence.directory, segments: timeline }),
-      signal,
-    });
-    const result = renderResponse.safeParse(await response.json());
-    if (!result.success || !result.data.data || !response.ok) throw new Error(result.success && result.data.message || "混剪生成失败");
-    const output = result.data.data;
-    signal.throwIfAborted();
+    const output = await renderTimeline(persistence.directory, timeline, signal);
     if (document.value !== draft || voicePreview.value !== preview || !canRender.value
       || readyPlannedShots.value !== shots
       || draft.segments.some((segment, index) => segment.text !== timeline[index]?.text
@@ -518,9 +634,7 @@ async function renderDraft() {
       throw new Error("当前文案、试听或素材已变化，请重新生成");
     }
     return () => {
-      outputs.value.result = { dataType: "VIDEO", value: { url: output.path, mimeType: output.mimeType } };
-      captions.value = { videoPath: output.path, path: output.captionsPath };
-      nodeData.scriptMashupCaptions = captions.value;
+      showMashupOutput(output);
     };
   });
   if (outputs.value.result && !errorMessage.value) await save();
@@ -546,7 +660,7 @@ onMounted(loadModels);
   padding: 14px;
   font-size: 13px;
   section, .modelSection, .segmentHeader, .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sourceSection, .structurePreview, .renderSection { display: grid; }
+  .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; }
   .structurePreview ol { margin-block: 0; padding-inline-start: 24px; }
   .renderSection label { display: flex; align-items: center; gap: 8px; }
   .renderSection select { max-width: 75%; }

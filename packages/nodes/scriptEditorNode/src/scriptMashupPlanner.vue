@@ -34,6 +34,9 @@
     <p v-if="working" role="status">正在处理…</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="variants.length && variants.length < requestedCount" role="status">当前素材只组合出 {{ variants.length }} 套可用画面。</p>
+    <button v-if="variants.length" type="button" :disabled="working || disabled || !voiceReady"
+      @click="emit('renderBatch', mode, variants.map(variant => variant.shots))">生成全部 {{ variants.length }} 条成片</button>
+    <p v-if="variants.length && !voiceReady" role="status">先在上方选择有效音色，再生成整批成片。</p>
     <ol v-if="variants.length">
       <li v-for="(variant, index) in variants" :key="index">
         <strong>方案 {{ index + 1 }}</strong>
@@ -57,10 +60,11 @@ import { indexedMashupClipSchema, mashupShotSchema, type IndexedMashupClip, type
 const props = defineProps<{
   directory?: string;
   disabled?: boolean;
+  voiceReady?: boolean;
   segments: { id: string; text: string; tags: string[] }[];
   generateScripts?: (clips: IndexedMashupClip[], count: number, signal: AbortSignal) => Promise<ScriptDraft[]>;
 }>();
-const emit = defineEmits<{ apply: [mode: MashupMode, shots: MashupShot[]] }>();
+const emit = defineEmits<{ apply: [mode: MashupMode, shots: MashupShot[]]; renderBatch: [mode: MashupMode, variants: MashupShot[][]] }>();
 const productId = ref("");
 const mode = ref<MashupMode>("fixedScript");
 const count = ref(3);

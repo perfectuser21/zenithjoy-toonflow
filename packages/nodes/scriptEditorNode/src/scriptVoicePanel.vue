@@ -263,6 +263,61 @@ function ensureCurrent(binding: NodePersistenceContext, signal: AbortSignal) {
   }
 }
 
+function voiceSelectionKey() {
+  const current = source.value;
+  if (!current) return;
+  return JSON.stringify(current.voice.type === "clone"
+    ? [current.voice.type, current.voice.voice, activeProfile.value?.revision]
+    : [current.voice.type, current.voice.voice, modelKey.value]);
+}
+
+function getBatchVoice() {
+  const snapshot = source.value;
+  const choice = model.value;
+  const binding = getPersistence?.();
+  const key = voiceSelectionKey();
+  const existing = preview.value;
+  if (!snapshot || !binding || !id || !key || generating.value) return;
+  return {
+    key,
+    async synthesize(segments: ScriptVoicePreviewSource["segments"], signal: AbortSignal) {
+      if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
+      const draft = { ...snapshot, segments };
+      if (existing && isScriptVoicePreviewCurrent(existing, draft)) return existing;
+      return synthesize(draft, choice, binding, signal, () => {
+        if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
+      });
+    },
+  };
+}
+
+defineExpose({ voiceSelectionKey, getBatchVoice });
+
+function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel | undefined,
+  binding: NodePersistenceContext, signal: AbortSignal, onSegment: () => void) {
+  return generateScriptVoicePreview(snapshot, {
+    ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
+    prompt: snapshot.segments[0]?.text ?? "文案配音",
+    directory: binding.directory,
+    outputDirectory: `assets/${id}`,
+  }, async (request, segment) => {
+    ensureCurrent(binding, signal);
+    onSegment();
+    if (snapshot.voice.type === "clone") {
+      const audio = await cloneRequest("synthesize", {
+        directory: binding.directory, profileId: snapshot.voice.voice,
+        taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
+      }, audioAssetSchema, signal);
+      ensureCurrent(binding, signal);
+      return audio;
+    }
+    const [audio] = await ai.generateAudio({ ...request, prompt: segment.text }, signal, { nodeId: id, canvasPath: binding.canvasPath });
+    ensureCurrent(binding, signal);
+    if (!audio || audio.mediaType !== "audio" || !audio.mimeType.startsWith("audio/")) throw new Error("生成任务未返回对应的音频结果");
+    return { path: audio.path, mimeType: audio.mimeType, duration: audio.duration };
+  });
+}
+
 async function generatePreview() {
   const choice = model.value;
   const snapshot = source.value;
@@ -278,26 +333,8 @@ async function generatePreview() {
   progress.value = "正在准备分段配音…";
   let segmentNumber = 0;
   try {
-    const result = await generateScriptVoicePreview(snapshot, {
-      ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
-      prompt: snapshot.segments[0]?.text ?? "文案配音",
-      directory: binding.directory,
-      outputDirectory: `assets/${id}`,
-    }, async (request, segment) => {
-      ensureCurrent(binding, signal);
+    const result = await synthesize(snapshot, choice, binding, signal, () => {
       progress.value = `正在生成第 ${++segmentNumber} / ${snapshot.segments.length} 段…`;
-      if (snapshot.voice.type === "clone") {
-        const audio = await cloneRequest("synthesize", {
-          directory: binding.directory, profileId: snapshot.voice.voice,
-          taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
-        }, audioAssetSchema, signal);
-        ensureCurrent(binding, signal);
-        return audio;
-      }
-      const [audio] = await ai.generateAudio({ ...request, prompt: segment.text }, signal, { nodeId: id, canvasPath: binding.canvasPath });
-      ensureCurrent(binding, signal);
-      if (!audio || audio.mediaType !== "audio" || !audio.mimeType.startsWith("audio/")) throw new Error("生成任务未返回对应的音频结果");
-      return { path: audio.path, mimeType: audio.mimeType, duration: audio.duration };
     });
     const latest = source.value;
     if (!latest || !isScriptVoicePreviewCurrent(result, latest)) throw new Error("文案或音色已变化，请重新生成试听");
