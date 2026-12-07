@@ -2433,9 +2433,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.locator(editedScript).setTimeout(8000).fill("另一页保存时的本地改稿");
           await tenantPage.waitForSelector('xpath=//*[@role="alert" and contains(.,"画布已被其他页面更新")]', { visible: true, timeout: 8000 });
           await competingWrite;
+          await tenantPage.locator(editedScript).fill("冲突后保留的本地修改");
+          await tenantPage.locator('xpath=//button[normalize-space(.)="保存画布"]').click();
+          await tenantPage.waitForSelector('xpath=//button[normalize-space(.)="保存画布" and not(@disabled)]', { visible: true, timeout: 8000 });
           const concurrentCanvas = JSON.parse(await readFile(customerCanvas, "utf8"));
           expect(concurrentCanvas.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.label).toBe("另一页保存的视频名称");
-          expect(await tenantPage.$eval(editedScript, element => Reflect.get(element, "value"))).toBe("另一页保存时的本地改稿");
+          expect(await tenantPage.$eval(editedScript, element => Reflect.get(element, "value"))).toBe("冲突后保留的本地修改");
         }
         const result = await tenantPage.evaluate(async () => {
           const headers = { "x-toonflow-workspace": "1" };
