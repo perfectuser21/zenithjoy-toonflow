@@ -41,7 +41,7 @@
         {{ actions.backgroundProgress }} <el-button text @click.stop="actions.cancel()">取消截取</el-button>
       </div>
       <div v-if="uploadProgress" class="uploadStatus nodrag nopan">
-        <span role="status">{{ uploadProgress.state === 'reconnecting' ? '网络已中断，正在重新连接…' : '正在上传' }} {{ uploadPercent }}%</span>
+        <span role="status">{{ uploadStatusText[uploadProgress.state] }} {{ uploadPercent }}%</span>
         <el-button text @click.stop="uploadRequest?.abort()">取消上传</el-button>
       </div>
       <div v-if="exporting" class="exportLoading" role="status" aria-label="视频导出中">
@@ -106,6 +106,11 @@ const hasPendingTrim = computed(() => Boolean((node.data as typeof node.data & {
 const fileInput = ref<HTMLInputElement>();
 const uploading = ref(false);
 const uploadProgress = ref<WorkspaceUploadProgress>();
+const uploadStatusText = {
+  uploading: "正在上传",
+  reconnecting: "网络已中断，正在重新连接…",
+  waiting: "正在等待其他文件上传…",
+};
 const uploadError = ref("");
 const responseError = z.object({ response: z.object({ data: z.object({ message: z.string() }) }) });
 const uploadPercent = computed(() => uploadProgress.value ? Math.floor(uploadProgress.value.uploaded * 100 / uploadProgress.value.total) : 0);

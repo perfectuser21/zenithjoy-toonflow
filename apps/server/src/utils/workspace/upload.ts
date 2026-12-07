@@ -112,6 +112,10 @@ function rejectUploadConflict() {
   return Object.assign(new Error("文件上传状态已变化，请重新上传"), { status: 409 });
 }
 
+function uploadCapacityReached() {
+  return Object.assign(new Error("当前有较多文件正在上传，请稍后重试"), { status: 429, code: "EUPLOADCAPACITY" });
+}
+
 async function discardUpload(id: string, upload: Upload) {
   if (upload.cleaning) return;
   upload.cleaning = true;
@@ -125,7 +129,7 @@ function allocateUpload(id: string, actor: string, target: string, total: number
   if (uploads.has(id)) throw rejectUploadConflict();
   const active = [...uploads.values()];
   if (active.length >= maxActiveUploads || active.some(upload => upload.target === target)) {
-    throw Object.assign(new Error("上传请求过多，请稍后重试"), { status: 429 });
+    throw uploadCapacityReached();
   }
   for (let slot = 0; slot < slotsPerDirectory; slot++) {
     const temporary = resolve(directory, `upload${slot}.part`);
@@ -134,7 +138,7 @@ function allocateUpload(id: string, actor: string, target: string, total: number
     uploads.set(id, upload);
     return upload;
   }
-  throw Object.assign(new Error("上传请求过多，请稍后重试"), { status: 429 });
+  throw uploadCapacityReached();
 }
 
 export async function writeWorkspaceChunk(target: string, actor: string, chunk: Chunk, bytes: Buffer) {

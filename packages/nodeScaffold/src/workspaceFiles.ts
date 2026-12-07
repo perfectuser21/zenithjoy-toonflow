@@ -2,7 +2,7 @@ import { inject, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { NodeMediaValue } from "./values";
 import { useNodePreviewReady } from "./useNodePreviewReady";
 
-export type WorkspaceUploadProgress = { state: "uploading" | "reconnecting"; uploaded: number; total: number };
+export type WorkspaceUploadProgress = { state: "uploading" | "reconnecting" | "waiting"; uploaded: number; total: number };
 export type WorkspaceWriteOptions = {
   confirmNewFileOnDisconnect?: boolean;
   retryOnDisconnect?: boolean;

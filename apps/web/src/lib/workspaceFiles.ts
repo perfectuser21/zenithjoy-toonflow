@@ -34,27 +34,32 @@ function canUseDirectMediaUrls() {
   return directMediaUrls = request;
 }
 
-function isInterruptedWorkspaceRequest(error: unknown) {
-  if (!axios.isAxiosError<{ data?: { code?: string } }>(error)) return false;
+function workspaceRetryState(error: unknown) {
+  if (!axios.isAxiosError<{ data?: { code?: string } }>(error)) return;
   const status = error.response?.status;
-  return status === undefined
-    ? ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code ?? "")
-    : [502, 503, 504, 520, 522, 524].includes(status) || (status === 409 && error.response?.data?.data?.code === "EBUSY");
+  const code = error.response?.data?.data?.code;
+  if (status === 429 && code === "EUPLOADCAPACITY") return "waiting";
+  if (status === undefined && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code ?? "")) return "reconnecting";
+  if (status !== undefined && ([502, 503, 504, 520, 522, 524].includes(status) || (status === 409 && code === "EBUSY"))) return "reconnecting";
 }
 
-async function retryWorkspaceRequest<T>(request: () => Promise<T>, signal?: AbortSignal, retryMs = 8000, onReconnect?: () => void) {
+async function retryWorkspaceRequest<T>(request: () => Promise<T>, signal?: AbortSignal, retryMs = 8000, onRetry?: (state: "waiting" | "reconnecting") => void) {
   let deadline = 0;
   let delay = 500;
   while (true) {
     signal?.throwIfAborted();
     try { return await request(); }
     catch (error) {
-      if (signal?.aborted || !isInterruptedWorkspaceRequest(error)) throw error;
+      const state = workspaceRetryState(error);
+      if (signal?.aborted || !state) throw error;
       deadline ||= Date.now() + retryMs;
-      onReconnect?.();
+      onRetry?.(state);
       do {
         const remaining = deadline - Date.now();
-        if (remaining <= 0) throw new Error("网络连接中断，请重试", { cause: error });
+        if (remaining <= 0) {
+          if (state === "waiting") throw error;
+          throw new Error("网络连接中断，请重试", { cause: error });
+        }
         await waitForTransferRetry(Math.min(delay, remaining), signal);
         delay = Math.min(delay * 2, 5000);
       } while (!navigator.onLine);
@@ -374,7 +379,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
               }) : undefined,
             });
             if (retryOnDisconnect) {
-              await retryWorkspaceRequest(send, signal, retryWindowMs, () => reportProgress?.({ state: "reconnecting", uploaded: offset, total }));
+              await retryWorkspaceRequest(send, signal, retryWindowMs, state => reportProgress?.({ state, uploaded: offset, total }));
             } else await send();
             reportProgress?.({ state: "uploading", uploaded: Math.min(offset + partBytes, total), total });
           }

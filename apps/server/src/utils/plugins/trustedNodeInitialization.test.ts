@@ -2665,8 +2665,29 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.keyboard.press("Escape");
           const extractionInput = await tenantPage.waitForSelector('[data-id="uploadForScript"] input[aria-label="选择视频"]');
           if (!extractionInput) throw new Error("视频上传入口未就绪");
+          const occupyUploadSlots = (directory: string, uploadIds: string[], cancel: boolean) => Promise.all(uploadIds.map(async (uploadId, index) => {
+            const query = new URLSearchParams({
+              directory, path: `assets/occupied-slot-${index}.mp4`, exclusive: "true", uploadId, offset: "0", total: "2",
+            });
+            if (cancel) query.set("uploadCancel", "true");
+            const response = await fetch("/api/workspaces/files/write?" + query, {
+              method: "PUT", headers: { "x-toonflow-workspace": "1", "content-type": "application/octet-stream" },
+              body: new Uint8Array(cancel ? 0 : 1),
+            });
+            return response.status;
+          }));
+          const uploadIds = [randomUUID(), randomUUID()];
+          expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, false)).toEqual([200, 200]);
+          const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
+            && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
+          try {
+            expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
+            await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
+          } finally {
+            expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, true)).toEqual([200, 200]);
+          }
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
           await extractScript.wait();
           expect(delayedNodeRequests.length).toBeGreaterThan(0);
@@ -2681,6 +2702,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const firstChunk = uploadedChunkAttempts[0];
           expect(firstChunk).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), "0"]);
           expect(uploadedChunkAttempts[1]).toEqual(firstChunk);
+          expect(uploadedChunkAttempts[2]).toEqual(firstChunk);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
