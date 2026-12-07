@@ -72,8 +72,17 @@
         @create="createEmptyNode" />
       <div v-if="canvasUploads.size" class="canvasUploads nodrag nopan" role="status" aria-label="画布上传进度">
         <div v-for="[id, upload] in canvasUploads" :key="id" class="canvasUpload">
-          <span>{{ upload.name }}</span>
-          <span>{{ upload.state === 'reconnecting' ? '网络已中断，正在重新连接…' : '正在上传' }} {{ Math.floor(upload.uploaded * 100 / upload.total) }}%</span>
+          <template v-if="upload.state === 'failed'">
+            <div class="canvasUploadFailure" role="alert">
+              <div>{{ upload.name }}</div>
+              <div>上传失败。{{ upload.message }}</div>
+            </div>
+            <el-button class="dismissUploadFailure" text aria-label="关闭上传失败提示" @click.stop="canvasUploads.delete(id)">关闭</el-button>
+          </template>
+          <template v-else>
+            <span>{{ upload.name }}</span>
+            <span>{{ upload.state === 'reconnecting' ? '网络已中断，正在重新连接…' : '正在上传' }} {{ Math.floor(upload.uploaded * 100 / upload.total) }}%</span>
+          </template>
         </div>
       </div>
       <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasInteractive" :key="canvasId" />
@@ -192,7 +201,6 @@ import { finishGroupDrag, fitGroupBounds, getSelectionTree } from "./selectionNo
 import type { NodeOutput } from "@toonflow/nodes-scaffold/values";
 import { validateConnection, type NodeConnectionFeedback, type NodeHandle } from "@toonflow/nodes-scaffold/connection";
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
-import type { WorkspaceUploadProgress } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeDocumentContext, NodeDocumentState, NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
 import { useNodeToolsContext } from "@toonflow/nodes-scaffold/nodeTools";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -202,7 +210,7 @@ import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } 
 import { waitForControlValue } from "@/lib/mcpControl";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
-import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag, type CanvasFileContext } from "./canvasDrop";
+import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag, type CanvasFileContext, type CanvasUploadStatus } from "./canvasDrop";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
@@ -693,12 +701,14 @@ async function importAndSaveCanvas(action: () => Promise<void>) {
   }
 }
 
-const canvasUploads = reactive(new Map<string, WorkspaceUploadProgress & { name: string }>());
+const canvasUploads = reactive(new Map<string, CanvasUploadStatus & { name: string }>());
 function canvasFileContext(directory: string): CanvasFileContext {
+  const signal = canvasController.signal;
   return {
-    directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow,
-    onUploadProgress(id, name, progress) {
-      if (progress?.total) canvasUploads.set(id, { ...progress, name });
+    directory, availableNodes: availableNodes.value, signal, flow,
+    onUploadStatus(id, name, status) {
+      if (signal.aborted) return;
+      if (status && (status.state === "failed" || status.total)) canvasUploads.set(id, { ...status, name });
       else canvasUploads.delete(id);
     },
   };
@@ -946,6 +956,7 @@ watch(
     if (directory !== previousDirectory || !fileName || !previousFileName) {
       canvasController.abort(new Error("画布已重新加载，本次画布调用已停止"));
       canvasController = new AbortController();
+      canvasUploads.clear();
     }
     if (!savePaused) saveCanvas.flush();
   },
@@ -1535,8 +1546,8 @@ const defaultEdgeOptions = markRaw({
 
   .canvasUploads {
     position: absolute;
-    left: 16px;
-    bottom: 16px;
+    top: 16px;
+    right: 16px;
     z-index: 4;
     display: grid;
     gap: 6px;
@@ -1553,6 +1564,15 @@ const defaultEdgeOptions = markRaw({
       color: var(--el-text-color-primary);
       font-size: 13px;
       overflow-wrap: anywhere;
+
+      .canvasUploadFailure {
+        color: var(--el-color-danger);
+      }
+
+      .dismissUploadFailure {
+        justify-self: start;
+        pointer-events: auto;
+      }
     }
   }
 

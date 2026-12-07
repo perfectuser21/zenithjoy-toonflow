@@ -35,7 +35,8 @@
         </template>
       </el-dropdown>
     </template>
-    <div class="videoContent nopan" :class="{ withScriptAction: previewUrl && !exporting }">
+    <div class="videoContent nopan" :class="{ withScriptAction: previewUrl && !exporting, withUploadError: uploadError }">
+      <p v-if="uploadError" class="uploadError" role="alert">上传失败。{{ uploadError }}</p>
       <div v-if="actions?.backgroundProgress" class="nodrag" role="status">
         {{ actions.backgroundProgress }} <el-button text @click.stop="actions.cancel()">取消截取</el-button>
       </div>
@@ -103,6 +104,8 @@ const hasPendingTrim = computed(() => Boolean((node.data as typeof node.data & {
 const fileInput = ref<HTMLInputElement>();
 const uploading = ref(false);
 const uploadProgress = ref<WorkspaceUploadProgress>();
+const uploadError = ref("");
+const responseError = z.object({ response: z.object({ data: z.object({ message: z.string() }) }) });
 const uploadPercent = computed(() => uploadProgress.value ? Math.floor(uploadProgress.value.uploaded * 100 / uploadProgress.value.total) : 0);
 let uploadRequest: AbortController | undefined;
 onBeforeUnmount(() => uploadRequest?.abort());
@@ -178,9 +181,10 @@ async function uploadVideo(event: Event) {
   if (!file || uploading.value || exporting.value) return;
   if (hasPendingTrim.value) return void ElMessage.error("请先恢复未完成的截取，再替换视频");
   const mimeType = getMediaMimeType(file);
-  if (!mimeType.startsWith("video/")) return void ElMessage.error("请选择视频文件");
+  if (!mimeType.startsWith("video/")) return reportUploadFailure("请选择视频文件");
   const maxSize = /\.(mp4|mov|m4v)$/i.test(file.name) ? 512 : 100;
-  if (!file.size || file.size > maxSize * 1024 * 1024) return void ElMessage.error(`视频不能为空且不能超过 ${maxSize} MB`);
+  if (!file.size || file.size > maxSize * 1024 * 1024) return reportUploadFailure(`视频不能为空且不能超过 ${maxSize} MB`);
+  uploadError.value = "";
   uploading.value = true;
   const request = uploadRequest = new AbortController();
   try {
@@ -192,7 +196,7 @@ async function uploadVideo(event: Event) {
     // ACT: 复制节点可能仍引用旧视频，替换输出不删除共享文件。
     outputs.value.video = { dataType: "VIDEO", value: { url, mimeType, revision } };
   } catch (error) {
-    if (!request.signal.aborted) showError(error, "视频替换失败");
+    if (!request.signal.aborted) reportUploadFailure(getErrorMessage(error, "请重新选择视频"));
   } finally {
     uploading.value = false;
     uploadProgress.value = undefined;
@@ -200,9 +204,18 @@ async function uploadVideo(event: Event) {
   }
 }
 
+function reportUploadFailure(message: string) {
+  uploadError.value = message;
+  ElMessage.error(message);
+}
+
+function getErrorMessage(error: unknown, fallback: string) {
+  const parsed = responseError.safeParse(error);
+  return (parsed.success && parsed.data.response.data.message) || (error instanceof Error && error.message) || fallback;
+}
+
 function showError(error: unknown, fallback: string) {
-  const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
-  ElMessage.error(message || (error instanceof Error ? error.message : fallback));
+  ElMessage.error(getErrorMessage(error, fallback));
 }
 </script>
 
@@ -215,6 +228,10 @@ function showError(error: unknown, fallback: string) {
     --nodeMediaHeight: 100%;
 
     &.withScriptAction { grid-template-rows: minmax(0, 1fr) auto; }
+    &.withUploadError {
+      grid-template-rows: auto minmax(0, 1fr);
+      &.withScriptAction { grid-template-rows: auto minmax(0, 1fr) auto; }
+    }
     .exportLoading { max-height: 100%; box-sizing: border-box; overflow: auto; }
   }
 
@@ -226,6 +243,14 @@ function showError(error: unknown, fallback: string) {
   border-radius: var(--el-border-radius-base);
 
   .scriptAction { margin: 4px 0; }
+
+  .uploadError {
+    margin: 0;
+    padding: 8px;
+    color: var(--el-color-danger);
+    font-size: var(--el-font-size-small);
+    overflow-wrap: anywhere;
+  }
 
   .exportLoading {
     display: flex;
