@@ -1329,15 +1329,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       const uploadId = crypto.randomUUID();
       const chunk = new Uint8Array(16 * 1024 * 1024);
       const total = 200 * 1024 * 1024;
-      const write = async (offset: number, declaredSize: number, body: Uint8Array) => {
-        const query = new URLSearchParams({ directory, path, exclusive: "true", uploadId, offset: String(offset), total: String(declaredSize) });
+      const write = async (offset: number, declaredSize: number, body: Uint8Array, target = path) => {
+        const query = new URLSearchParams({ directory, path: target, exclusive: "true", uploadId, offset: String(offset), total: String(declaredSize) });
         const response = await fetch("/api/workspaces/files/write?" + query, {
           method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body,
         });
         await response.arrayBuffer();
         return response.status;
       };
-      const tooLarge = await write(0, total + 1, chunk.subarray(0, 1));
+      const tooLarge = await write(0, 512 * 1024 * 1024 + 1, chunk.subarray(0, 1));
+      const nonVideoTooLarge = await write(0, total + 1, chunk.subarray(0, 1), "assets/large-output-proof.bin");
       const first = await write(0, total, chunk);
       const list = await fetch("/api/workspaces/files/list?" + new URLSearchParams({ directory, path: "assets" }), { headers });
       const listed = await list.json() as { data: { entries: { name: string }[] } };
@@ -1349,10 +1350,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       const final = await fetch("/api/workspaces/files/read?" + new URLSearchParams({ directory, path }), {
         headers: { ...headers, range: "bytes=-1" },
       });
-      return { tooLarge, first, partialVisible, rest, readStatus: final.status, range: final.headers.get("content-range") };
+      return { tooLarge, nonVideoTooLarge, first, partialVisible, rest, readStatus: final.status, range: final.headers.get("content-range") };
     }, project.directory);
     expect(largeOutput).toEqual({
-      tooLarge: 413, first: 200, partialVisible: false, rest: Array(12).fill(200),
+      tooLarge: 413, nonVideoTooLarge: 413, first: 200, partialVisible: false, rest: Array(12).fill(200),
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
