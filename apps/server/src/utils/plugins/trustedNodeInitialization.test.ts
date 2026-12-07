@@ -103,6 +103,47 @@ test("delivery identity includes a Canvas product version distinct from the plat
   }
 });
 
+test("browser assets cache by content hash while HTML and unversioned files revalidate", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowWebAssetCache"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    const webRoot = join(root, "web");
+    await mkdir(join(webRoot, "assets"), { recursive: true });
+    const modulePath = "/assets/workspace-slqBDXFH.js";
+    await writeFile(join(webRoot, "index.html"), `<script type="module" src="${modulePath}"></script>`);
+    await writeFile(join(webRoot, modulePath), "export const workspace = true;");
+    await writeFile(join(webRoot, "assets", "manifest.json"), "{}");
+    execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { createApp } from "@/app";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const app = await createApp({ webRoot: join(root, "web"), dataDirectory: root });
+      const server = app.listen(0, "127.0.0.1");
+      try {
+        await once(server, "listening");
+        const origin = "http://127.0.0.1:" + server.address().port;
+        const module = await fetch(origin + ${JSON.stringify(modulePath)});
+        assert.equal(module.status, 200);
+        assert.match(module.headers.get("content-type"), /javascript/);
+        assert.equal(module.headers.get("cache-control"), "public, max-age=31536000, immutable");
+        assert.equal(await module.text(), "export const workspace = true;");
+        for (const path of ["/", "/index.html", "/assets/manifest.json"]) {
+          const response = await fetch(origin + path);
+          assert.equal(response.status, 200);
+          assert.match(response.headers.get("cache-control"), /max-age=0|no-cache|no-store/);
+        }
+        const missing = await fetch(origin + "/assets/absent-1AaBbCcD.js");
+        assert.equal(missing.status, 404);
+        assert(!missing.headers.get("cache-control")?.includes("immutable"));
+      } finally { server.closeAllConnections(); server.close(); }
+    `], { cwd: server, encoding: "utf8", env: { ...process.env, TOONFLOW_DATA_DIR: root, NODE_ENV: "dev" } });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("existing workspaces receive trusted nodes from each release", async () => {
   const root = await mkdtemp(join(tmpdir(), "toonflowTrustedNodes"));
   try {
