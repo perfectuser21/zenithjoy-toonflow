@@ -443,6 +443,61 @@ def test_multiple_imports_survive_failed_save_and_manual_retry(app):
     asyncio.run(launch_case(app, case))
 
 
+@pytest.mark.parametrize("entry", ["canvas", "video"])
+def test_failed_upload_stays_visible_after_toast_and_can_retry(app, entry):
+    async def case(browser, origin, data, movie, _second_movie):
+        canvas = "failure.json"
+        workspace = new_workspace(data, f"uploadFailure-{entry}", canvas)
+        if entry == "video":
+            node = {"id": "uploadVideo", "type": "remote-videoNode", "position": {"x": 400, "y": 180}, "data": {}}
+            (workspace / canvas).write_text(json.dumps({**EMPTY_CANVAS, "nodes": [node]}))
+        page, pane = await create_page(browser, origin, workspace, canvas)
+        error_text = "isolated upload storage failure"
+        rejected = False
+
+        async def reject_first_upload(route):
+            nonlocal rejected
+            if not rejected and is_asset(path_of(route)):
+                rejected = True
+                await route.fulfill(status=507, json={"code": 507, "message": error_text, "data": None})
+                return
+            await route.continue_()
+
+        async def select_video():
+            if entry == "canvas":
+                await upload_files(page, pane, movie)
+            else:
+                async with page.expect_file_chooser() as chosen:
+                    await page.get_by_role("button", name="上传视频").click()
+                await (await chosen.value).set_files(str(movie))
+
+        try:
+            await page.route("**/api/workspaces/files/write?*", reject_first_upload)
+            await select_video()
+            toast = page.locator(".el-message--error").filter(has_text=error_text)
+            await toast.wait_for(timeout=10000)
+            await toast.wait_for(state="hidden", timeout=10000)
+            failure = page.get_by_role("alert").filter(has_text=error_text)
+            await failure.wait_for(timeout=5000)
+            assert all(not video_path(node) for node in nodes_at(workspace, canvas))
+
+            if entry == "canvas":
+                await page.get_by_role("button", name="关闭上传失败提示").click()
+                await failure.wait_for(state="hidden")
+            await select_video()
+            await failure.wait_for(state="hidden")
+            await page.locator(".vue-flow__node video").wait_for(timeout=15000)
+            async with asyncio.timeout(15):
+                while not (saved := next((video_path(node) for node in nodes_at(workspace, canvas) if video_path(node)), None)):
+                    await asyncio.sleep(0.05)
+            assert (workspace / saved).read_bytes() == movie.read_bytes()
+            print(json.dumps({"entry": entry, "failureVisibleAfterToast": True, "retryPersistedVideo": True}), flush=True)
+        finally:
+            await page.unroute_all(behavior="ignoreErrors")
+            await page.context.close()
+    asyncio.run(launch_case(app, case))
+
+
 def test_long_original_survives_lost_chunk_acknowledgement(app):
     async def case(browser, backend, data, movie, _second_movie):
         original = movie.with_name("longOriginal.mov")

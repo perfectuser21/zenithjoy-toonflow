@@ -70,11 +70,13 @@ export function isCanvasFileDrag(event: DragEvent) {
   return event.dataTransfer?.types.some(type => type === assetDragType || type === "Files") ?? false;
 }
 
+export type CanvasUploadStatus = WorkspaceUploadProgress | { state: "failed"; message: string };
+
 export type CanvasFileContext = {
   directory: string;
   availableNodes: { type: string }[];
   signal: AbortSignal;
-  onUploadProgress?: (id: string, name: string, progress?: WorkspaceUploadProgress) => void;
+  onUploadStatus?: (id: string, name: string, status?: CanvasUploadStatus) => void;
   flow: Pick<ReturnType<typeof useVueFlow>, "addNodes" | "screenToFlowCoordinate">;
 };
 
@@ -105,10 +107,11 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
     if (signal.aborted) break;
     const id = crypto.randomUUID();
     let copiedPath: string | undefined;
+    let failure: CanvasUploadStatus | undefined;
     try {
       const { mimeType, kind, type } = getCanvasFileType(file);
-      if (!kind || !type) throw new Error(`${file.name}：该文件类型暂不支持导入画布`);
-      if (!availableNodes.some(node => node.type === type)) throw new Error(`${file.name}：请先安装并启用对应的基础节点`);
+      if (!kind || !type) throw new Error("该文件类型暂不支持导入画布");
+      if (!availableNodes.some(node => node.type === type)) throw new Error("请先安装并启用对应的基础节点");
       let output: NodeOutput | undefined;
       let textSnapshot: string | undefined;
       if (kind === "text") {
@@ -116,7 +119,7 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       } else {
         copiedPath = await uploadNodeFile(files, id, file, {
           signal,
-          onUploadProgress: context.onUploadProgress && (progress => context.onUploadProgress?.(id, file.name, progress)),
+          onUploadProgress: context.onUploadStatus && (progress => context.onUploadStatus?.(id, file.name, progress)),
         });
         output = { dataType: kind === "image" ? "IMAGE" : kind === "audio" ? "AUDIO" : "VIDEO", value: { url: copiedPath, mimeType } };
       }
@@ -126,14 +129,23 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       importedIds.push(id);
     } catch (error) {
       if (copiedPath) await files.remove(copiedPath).catch(showError);
-      if (!signal.aborted) showError(error);
+      if (!signal.aborted) {
+        const message = getErrorMessage(error);
+        failure = { state: "failed", message };
+        ElMessage.error(`${file.name}：${message}`);
+      }
     } finally {
-      context.onUploadProgress?.(id, file.name);
+      context.onUploadStatus?.(id, file.name, failure);
     }
   }
   return importedIds;
 }
 
 function showError(error: unknown) {
-  ElMessage.error(axios.isAxiosError<{ message: string }>(error) ? error.response?.data.message || error.message : error instanceof Error ? error.message : "文件导入失败");
+  ElMessage.error(getErrorMessage(error));
+}
+
+function getErrorMessage(error: unknown) {
+  const message = axios.isAxiosError<{ message?: unknown }>(error) ? error.response?.data?.message : undefined;
+  return (typeof message === "string" && message) || (error instanceof Error && error.message) || "文件导入失败";
 }
