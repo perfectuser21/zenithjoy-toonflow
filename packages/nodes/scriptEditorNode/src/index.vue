@@ -216,9 +216,13 @@ const extractScript = async (sourceId: string) => {
     showError(new Error("参考视频连接已变化，请重新提取文案"));
     return;
   }
-  const draftSource = document.value?.source;
-  if (draftSource?.kind === "video" && draftSource.path === source.url
-    && (!source.revision || draftSource.revision === source.revision)) return;
+  const draft = document.value;
+  if (draft?.source.kind === "video" && draft.source.path === source.url) {
+    const revision = await validateVideoSource();
+    if (!revision || draft.source.revision === revision || document.value !== draft) return;
+    const latestInput = inputs.getTargetValues(id, scriptVideoInput)[0];
+    if (latestInput?.source !== sourceId || latestInput.sourceHandle !== "video") return;
+  }
   await transcribeVideo();
 };
 scriptExtractors.set(node, extractScript);
@@ -237,6 +241,7 @@ async function validateVideoSource() {
     const revision = await getContentRevision(await files.getWorkspaceFiles().read(source.url));
     if (request === sourceValidation && videoSource.value?.url === source.url && videoSource.value?.revision === source.revision) {
       validatedVideoRevision.value = revision;
+      return revision;
     }
   } catch (error) {
     if (request === sourceValidation) {

@@ -2351,7 +2351,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
           const overwritePrompts: string[] = [];
-          tenantPage.on("dialog", dialog => { overwritePrompts.push(dialog.message()); void dialog.dismiss(); });
+          let replaceScript = false;
+          tenantPage.on("dialog", dialog => {
+            overwritePrompts.push(dialog.message());
+            void (replaceScript ? dialog.accept() : dialog.dismiss());
+          });
           await extractScript.click();
           const extraction = await waitForSaved(async () => {
             const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
@@ -2364,6 +2368,25 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           })]);
           expect(extraction.editors[0].data.scriptEditor.originalText).toBe("这是视频里的原文案。");
           expect(overwritePrompts).toEqual([]);
+
+          await tenantPage.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+          const uploadedSource = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
+          delete uploadedSource.revision;
+          const newBytes = await readFile(join(customerProject.directory, guidedSource));
+          await writeFile(join(customerProject.directory, uploadedSource.url), newBytes);
+          await writeFile(customerCanvas, JSON.stringify(extraction.saved));
+          await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+          await tenantPage.locator('button[aria-label="适应视图"]').click();
+          replaceScript = true;
+          await extractScript.click();
+          const newRevision = createHash("sha256").update(newBytes).digest("hex");
+          const replacementDraft = await waitForSaved(async () => {
+            const { nodes } = JSON.parse(await readFile(customerCanvas, "utf8"));
+            const draft = nodes.find((node: { id: string }) => node.id === extraction.editors[0].id)?.data.scriptEditor;
+            return draft?.source.revision === newRevision ? draft : undefined;
+          });
+          expect(overwritePrompts).toEqual(["新来源会替换当前原稿和改稿。确认继续？"]);
+          expect(replacementDraft.originalText).toBe("这是视频里的原文案。");
         }
         const result = await tenantPage.evaluate(async () => {
           const headers = { "x-toonflow-workspace": "1" };
