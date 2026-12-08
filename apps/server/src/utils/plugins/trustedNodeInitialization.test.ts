@@ -1525,7 +1525,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2200, height: 3000 });
+    await generating.page.setViewport({ width: 2600, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
     await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
@@ -1741,17 +1741,18 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await generating.page.select(voiceMode, "preset");
     await createVoicePreview();
     const beforeBatchVoice = voiceRequests.length;
-    await generating.page.locator('button[aria-label="适应视图"]').click();
     const planner = scriptEditorNode + " .mashupPlanner";
     await generating.page.locator(planner + " summary").click();
     await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
     const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
     const readClipsButton = scriptButton("读取已标注片段");
-    const clipsLoaded = generating.page.waitForResponse(response =>
-      new URL(response.url()).pathname === "/api/mashup/materials/productClips", { timeout: 10000 });
-    await generating.page.locator(readClipsButton).click();
     try {
-      expect((await clipsLoaded).status()).toBe(200);
+      const [clipsResponse] = await Promise.all([
+        generating.page.waitForResponse(response =>
+          new URL(response.url()).pathname === "/api/mashup/materials/productClips", { timeout: 10000 }),
+        generating.page.locator(readClipsButton).click(),
+      ]);
+      expect(clipsResponse.status()).toBe(200);
     } catch (error) {
       const plannerState = await generating.page.$eval(planner, element => {
         const doc = element.ownerDocument;
