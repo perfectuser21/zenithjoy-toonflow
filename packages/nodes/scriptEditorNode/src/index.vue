@@ -115,7 +115,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { IconFileText } from "@tabler/icons-vue";
-import { EventSourceParserStream } from "eventsource-parser/stream";
 import {
   getNodeModelIdentity,
   getNodeModelKey,
@@ -133,6 +132,7 @@ import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { isBrowserAudioAsrSupported } from "@toonflow/nodes-scaffold/nodeAsr";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
+import { transcribeOnServer } from "./scriptTranscription";
 import type { ScriptVoicePreview } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import scriptVoicePanel from "./scriptVoicePanel.vue";
 import scriptMashupPlanner from "./scriptMashupPlanner.vue";
@@ -376,59 +376,10 @@ async function transcribeVideo() {
   });
 }
 
-const transcriptionResponse = z.object({
-  code: z.number().optional(),
-  data: z.unknown(),
-  message: z.string().optional(),
-});
-const transcriptionData = z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) });
-const transcriptionProgress = z.discriminatedUnion("phase", [
-  z.object({ phase: z.literal("readingAudio") }),
-  z.object({ phase: z.literal("recognizing"), percent: z.number().min(0).max(100) }),
-]);
-
-async function readTranscription(response: Response) {
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    return transcriptionResponse.safeParse(await response.json().catch(() => undefined));
-  }
-  if (!response.body) throw new Error("服务器未返回视频转写数据流");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error("视频转写连接中断，请重试");
-      const data = JSON.parse(value.data);
-      if (value.event !== "progress") return transcriptionResponse.safeParse(data.result);
-      const progress = transcriptionProgress.safeParse(data);
-      if (progress.success) {
-        status.value = progress.data.phase === "readingAudio"
-          ? "正在读取视频音轨…" : `服务器正在识别文案 ${progress.data.percent}%`;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
 async function getVideoTranscript(source: NodeMediaValue, directory: string, signal: AbortSignal) {
-  const deadline = AbortSignal.timeout(9 * 60 * 1000);
-  try {
-    const response = await fetch("/api/workspaces/transcribe", {
-      method: "POST", headers: { "Accept": "text/event-stream", "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-      body: JSON.stringify({ directory, path: source.url, revision: source.revision }), signal: AbortSignal.any([signal, deadline]),
-    });
-    const result = await readTranscription(response);
-    const code = result.success ? (result.data.code ?? response.status) : response.status;
-    if (code === 200 && result.success) return transcriptionData.parse(result.data.data);
-    if (response.headers.get("X-Toonflow-Browser-ASR") !== "allow" || ![415, 503].includes(code) || !isBrowserAudioAsrSupported()) {
-      throw new Error(result.success && result.data.message || "服务器转写失败，请重试");
-    }
-  } catch (error) {
-    if (deadline.aborted && !signal.aborted) throw new Error("服务器转写超时，请重试");
-    if (error instanceof TypeError && !signal.aborted) throw new Error("与服务器的转写连接中断，请重试");
-    throw error;
-  }
+  const result = await transcribeOnServer({ directory, path: source.url, revision: source.revision }, signal,
+    message => { status.value = message; }, isBrowserAudioAsrSupported);
+  if (result) return result;
   status.value = "正在使用本机语音识别…";
   const bytes = await files.getWorkspaceFiles().read(source.url, signal);
   if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("浏览器转写须使用不超过 100 MB 的视频");

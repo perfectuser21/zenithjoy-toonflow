@@ -179,8 +179,14 @@ export async function createApp({
   // 错误处理
   app.use((err: Error & { status?: number }, request: Request, response: Response, next: NextFunction) => {
     if (response.headersSent) return next(err);
-    const body = errorFromCause(err);
-    const diagnostic = workspaceErrorDiagnostic(request.path, body.code, err);
+    const interruptedUpload = request.method === "PUT" && request.path === "/api/workspaces/files/write"
+      && typeof request.query.uploadId === "string" && err && typeof err === "object" && "type" in err
+      && (err.type === "request.aborted" || err.type === "request.size.invalid");
+    const cause = interruptedUpload
+      ? Object.assign(new Error("上传连接中断，文件分片未收齐"), { status: 400, code: "EUPLOADINTERRUPTED" })
+      : err;
+    const body = errorFromCause(cause);
+    const diagnostic = workspaceErrorDiagnostic(request.path, body.code, cause);
     if (diagnostic) response.set("X-Toonflow-Diagnostic-Id", reportDiagnostic(diagnostic));
     if (!diagnostic || body.code >= 500) console.error(err);
     response.status(body.code).json(body);
