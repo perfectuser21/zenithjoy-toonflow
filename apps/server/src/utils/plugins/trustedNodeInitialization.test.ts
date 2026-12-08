@@ -1639,7 +1639,6 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       return !!button && !!firstCard && button.getBoundingClientRect().bottom <= firstCard.getBoundingClientRect().top;
     })).toBe(true);
     expect(await generating.page.$eval(scriptEditorNode + " details pre", element => element.textContent)).toBe(analysisScript);
-    generating.page.once("dialog", dialog => void dialog.accept());
     await editorButton("应用分段").click();
     const seven = await stages(7);
     expect(seven.segments.map(node => ({ title: node.data.label, text: node.data.scriptSegment?.text })))
@@ -1693,7 +1692,6 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await generating.page.waitForSelector(rawDraft, { visible: true, timeout: 5000 });
     await editorButton("分析文案").click();
     await generating.page.waitForSelector(analysisResult, { visible: true, timeout: 5000 });
-    generating.page.once("dialog", dialog => void dialog.accept());
     await editorButton("应用分段").click();
     const two = await stages(2);
     expect(two.voice.id).toBe(seven.voice.id);
@@ -1702,15 +1700,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     if (!hookNode?.data.scriptSegment || !painNode?.data.scriptSegment) throw Error("缺少两个独立文案节点");
     const scriptIds = [painNode.data.scriptSegment.id, hookNode.data.scriptSegment.id];
     await generating.page.locator(segmentInput(painNode.id)).fill("别再把时间浪费在反复返工上");
-    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//summary[normalize-space(.)="段落顺序"]`).click();
+    await generating.page.locator(scriptEditorNode + " .segmentOrder summary").click();
     await generating.page.locator(scriptEditorNode + ' button[aria-label="上移段落"]:not([disabled])').click();
     await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="保存画布"]`).click();
     const savedScript = await waitForSaved(async () => {
       const saved = await savedNodeData("scriptEditor");
-      return saved?.scriptEditor?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved.scriptEditor : undefined;
+      const draft = saved?.outputs?.draft?.value;
+      return draft?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved : undefined;
     });
-    expect(savedScript.originalText).toBe(originalScript);
-    expect(savedScript.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds);
+    expect(savedScript.scriptEditor.originalText).toBe(originalScript);
+    expect(savedScript.outputs.draft.value.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds);
     const reopenedScript = await openCanvas();
     await reopenedScript.page.waitForSelector(segmentInput(painNode.id), { visible: true, timeout: 5000 });
     expect(await reopenedScript.page.$eval(segmentInput(painNode.id), node => Reflect.get(node, "value"))).toBe("别再把时间浪费在反复返工上");
@@ -3065,7 +3064,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const extraction = await waitForSaved(async () => {
             const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
             const editors = saved.nodes.filter((node: { type: string }) => node.type === "remote-scriptEditorNode");
-            return editors[0]?.data.scriptEditor?.segments?.[0]?.text === "这是用户改过的文案。" ? { saved, editors } : undefined;
+            return editors[0]?.data.scriptRawDraft === "这是用户改过的文案。" ? { saved, editors } : undefined;
           });
           expect(extraction.editors).toHaveLength(1);
           expect(extraction.saved.edges).toEqual([expect.objectContaining({
