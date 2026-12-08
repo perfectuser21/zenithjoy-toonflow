@@ -43,6 +43,48 @@ test("workspace Agent admits only named pilot accounts with the shared beta disa
   }
 });
 
+test("the workspace assistant lists Skills and reads the canvas bound to the conversation", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowWorkspaceAgent"));
+  const serverDirectory = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    execFileSync(process.execPath, ["-e", String.raw`
+      import assert from "node:assert/strict";
+      import { createAgentTools } from "@/agent/tools";
+      import { runWithIdentity } from "@/utils/multiTenant/context";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const pilot = { id: crypto.randomUUID(), userName: "pilot", role: "user" };
+      process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = pilot.id;
+      const canvasId = "当前画布.json";
+      await runWithIdentity(pilot, async () => {
+        const tools = await createAgentTools(root, { id: canvasId, tools: [], async call(request) { return request; } });
+        const skill = tools.find(tool => tool.name === "skillOperator");
+        const listed = await skill.execute("list", { action: "list", name: "canvas", path: "SKILL.md", content: " " });
+        assert.deepEqual(listed.details, []);
+        const content = ["---", "name: pain-points", "description: Split into pain points.", "metadata:",
+          "  canvasOutputCards: [痛点一, 痛点二, 痛点三]", "---", "Read the source text."].join("\n");
+        await skill.execute("create", { action: "create", name: "pain-points", content });
+        const read = await skill.execute("read", { action: "read", name: "pain-points", content: " " });
+        assert.equal(read.details.content, content);
+        await assert.rejects(() => skill.execute("create", { action: "create", name: "absent" }));
+        const workflow = tools.find(tool => tool.name === "addSkillWorkflow");
+        const loaded = await workflow.execute("workflow", { skillName: "pain-points", sourceText: "验收样稿" });
+        assert.deepEqual(loaded.details, {
+          name: "addSkillWorkflow", args: { skillName: "pain-points", sourceText: "验收样稿",
+            instructions: "Read the source text.", outputTitles: ["痛点一", "痛点二", "痛点三"] },
+        });
+        await assert.rejects(() => workflow.execute("missing", { skillName: "another-project", sourceText: "验收样稿" }), /技能不存在|Skill does not exist/);
+        const overview = tools.find(tool => tool.name === "getCanvas");
+        assert(!Object.hasOwn(overview.parameters.properties, "canvasId"));
+        const result = await overview.execute("overview", {});
+        assert.deepEqual(result.details, { name: "getCanvas", args: { canvasId, limit: 30 } });
+        await assert.rejects(() => overview.execute("other", { canvasId: "another.json" }));
+      });
+    `], { cwd: serverDirectory, timeout: 10000, env: { ...process.env, TOONFLOW_DATA_DIR: root } });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("workspace errors identify the route and reason without retaining paths or error messages", () => {
   const failure = Object.assign(new Error("user-project.txt"), { code: "WORKSPACE_NOT_FOUND" });
   expect(workspaceErrorDiagnostic("/api/workspaces/files/list", 404, failure)).toEqual({
@@ -223,7 +265,7 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     await writeFile(join(source, "frameAnalysisNode.umd.js"), "candidate:frameAnalysis");
     await writeFile(join(target, "frameAnalysisNode.umd.js"), "old:frameAnalysis");
     await writeFile(join(target, "videoNode.umd.js"), "old:video");
-    const updatedNodes = ["videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode"];
+    const updatedNodes = ["textNode", "videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode"];
     for (const node of updatedNodes) await writeFile(join(target, node + ".umd.js"), "old");
     await initializeHostedSharedCanvasNodes(target, source);
     for (const node of updatedNodes) expect(await readFile(join(target, node + ".umd.js"), "utf8")).toBe(`candidate:${node}.umd.js`);
@@ -1133,6 +1175,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await writeFile(join(project.directory, skillSourcePath), "上游素材");
     const canvas = join(project.directory, "画布.json");
     const skillModelIds = ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol"];
+    const outputTitles = ["痛点一", "痛点二", "痛点三"];
+    const painPoints = ["油污反复刷", "清洁气味刺鼻", "清洁后还有残留"];
     await writeFile(canvas, JSON.stringify({
       toonflowCanvas: true,
       nodes: [
@@ -1144,6 +1188,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillSource", type: "remote-textNode", position: { x: 30, y: 1300 },
           data: { textPath: skillSourcePath } },
         { id: "skill", type: "remote-skillNode", position: { x: 1970, y: 110 }, data: {} },
+        { id: "painSkill", type: "remote-skillNode", position: { x: 2390, y: 110 },
+          data: { instructions: "按样稿提取痛点", workspaceSkill: { name: "pain-points", outputTitles } } },
         { id: "scriptEditor", type: "remote-scriptEditorNode", position: { x: 1970, y: 620 }, data: {} },
         ...referenceImages.map((id, index) => ({
           id, type: "remote-imageNode", position: { x: 1550 + 200 * index, y: 650 },
@@ -1163,6 +1209,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       ],
       edges: [
         { id: "skillInput", source: "skillSource", sourceHandle: "text", target: "skill", targetHandle: "in" },
+        { id: "painSkillInput", source: "skillSource", sourceHandle: "text", target: "painSkill", targetHandle: "in" },
         { id: "batch", source: "mashup", sourceHandle: "videos", target: "qianchuan", targetHandle: "videos" },
         { id: "analysisInput", source: "backgroundSource", sourceHandle: "video", target: "analysis", targetHandle: "in" },
         { id: "scriptVoiceReference", source: "backgroundSource", sourceHandle: "video", target: "scriptEditor", targetHandle: "video" },
@@ -1416,6 +1463,13 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         } else if (payload.messages.some((message: { content: unknown }) =>
           typeof message.content === "string" && message.content.includes(shortAnalysis[0]!.text))) {
           reply = shortAnalysis;
+        } else if (skillModelIds.includes(payload.model) && payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.startsWith("按样稿提取痛点"))) {
+          expect(payload.messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({ role: "system", content: expect.stringContaining(JSON.stringify(outputTitles)) }),
+            expect.objectContaining({ role: "user", content: "上游素材" }),
+          ]));
+          reply = painPoints;
         } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
@@ -2021,6 +2075,27 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await reopenedSkill.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelector(selector)?.textContent.includes("gpt-6.1-terra"),
       { timeout: 5000 }, skillNode + " .el-select");
     await reopenedSkill.context.close();
+    const painSkillRun = generating.page.locator('xpath=//div[@data-id="painSkill"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]');
+    await painSkillRun.setTimeout(6000).click();
+    await generating.page.waitForFunction(() =>
+      Reflect.get(globalThis, "document").querySelector('[data-id="painSkill"] [role="status"]')?.textContent?.includes("已生成 3 张输出卡"), { timeout: 12000 });
+    const savedCards = await waitForSaved(async () => {
+      const graph = JSON.parse(await readFile(canvas, "utf8")) as { nodes: { id: string; type: string; data: { label?: string; textPath?: string } }[]; edges: { source: string; target: string }[] };
+      const targets = graph.edges.filter(edge => edge.source === "painSkill").map(edge => edge.target);
+      const cards = graph.nodes.filter(node => targets.includes(node.id));
+      if (cards.length === 3) return cards;
+    });
+    expect(savedCards.map(card => card.type)).toEqual(Array(3).fill("remote-textNode"));
+    expect(savedCards.map(card => card.data.label)).toEqual(outputTitles);
+    expect(await Promise.all(savedCards.map(card => readFile(join(project.directory, card.data.textPath!), "utf8")))).toEqual(painPoints);
+    await painSkillRun.click();
+    await generating.page.waitForFunction(() =>
+      Reflect.get(globalThis, "document").querySelector('[data-id="painSkill"] [role="status"]')?.textContent?.includes("已保留当前内容"), { timeout: 6000 });
+    const reopenedPainCards = await newPage(undefined, "member");
+    await reopenedPainCards.page.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
+    for (const card of savedCards) await reopenedPainCards.page.waitForSelector(`.vue-flow__node[data-id="${card.id}"]`, { timeout: 6000 });
+    await reopenedPainCards.context.close();
+    await generating.page.locator('button[aria-label="适应视图"]').click();
 
     let normalizations = 0;
     generating.page.on("request", request => {

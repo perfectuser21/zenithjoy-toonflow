@@ -1,4 +1,4 @@
-import { canvasOperations, canvasSchemas } from "@toonflow/tool-canvas/runtime";
+import { canvasOperations, canvasSchemas, workspaceSkillCanvasSchema } from "@toonflow/tool-canvas/runtime";
 import { pluginDevelopmentSchema } from "@/lib/pluginDevelopment";
 import type { CanvasInfo, CanvasContext, CanvasToolCall } from "@toonflow/tools-scaffold/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
@@ -61,15 +61,19 @@ export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (even
         let guard: CanvasToolCall["guard"];
         if (binding) {
           const reads = ["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges"];
-          if (![...reads, "addNode", "connectNodes"].includes(request.name)) throw new Error("当前账号不能执行此画布操作");
+          if (![...reads, "addNode", "connectNodes", "addSkillWorkflow"].includes(request.name)) throw new Error("当前账号不能执行此画布操作");
           if (binding().canvasId !== canvas.id || reads.includes(request.name) && (!("canvasId" in request.args) || request.args.canvasId !== canvas.id)) throw new Error("画布调用与本次会话不匹配");
+          if (request.name === "addSkillWorkflow" && (!await readTrustedNode("textNode") || !await readTrustedNode("skillNode"))) {
+            throw new Error("文本或 Skill 节点未通过可信校验");
+          }
           const nodeTypes = request.name === "addNode" || request.name === "connectNodes"
             ? await validateCandidateCanvasOperation(cwd, canvas.id, { name: request.name, args: request.args }) : undefined;
           guard = { canvasId: canvas.id, nodeTypes };
           if (disposed) throw new Error("画布调用所属对话已结束");
           signal?.throwIfAborted();
         }
-        const schema = request.name === "developPlugin" ? pluginDevelopmentSchema
+        const schema = request.name === "addSkillWorkflow" ? workspaceSkillCanvasSchema
+          : request.name === "developPlugin" ? pluginDevelopmentSchema
           : request.name === "transcribeAudio" ? asrRequestSchema : canvasOperations.find(item => item.name === request.name)?.parameters;
         if (!schema) throw new Error("画布操作不存在");
         const args = schema.parse(request.args);

@@ -28,7 +28,7 @@ export async function initializeTrustedNodes(targetDirectory: string, sourceDire
 
 export async function initializeHostedSharedCanvasNodes(targetDirectory: string, sourceDirectory: string) {
   await syncBundledNodes(targetDirectory, sourceDirectory, [
-    "frameAnalysisNode.umd.js", "videoNode.umd.js", "ipCardNode.umd.js", "ipWorkflowNode.umd.js", "skillNode.umd.js", "videoGenerationNode.umd.js", "mashupNode.umd.js", "videoConcatNode.umd.js", "scriptEditorNode.umd.js", "scriptSegmentNode.umd.js", "scriptVoiceNode.umd.js", "scriptMashupNode.umd.js",
+    "frameAnalysisNode.umd.js", "videoNode.umd.js", "textNode.umd.js", "ipCardNode.umd.js", "ipWorkflowNode.umd.js", "skillNode.umd.js", "videoGenerationNode.umd.js", "mashupNode.umd.js", "videoConcatNode.umd.js", "scriptEditorNode.umd.js", "scriptSegmentNode.umd.js", "scriptVoiceNode.umd.js", "scriptMashupNode.umd.js",
   ], "hostedSharedNodesRevision");
 }
 
