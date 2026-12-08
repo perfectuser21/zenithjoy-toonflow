@@ -2618,8 +2618,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.close();
           const transcriptionExecutable = join(root, "speechRecognizer");
           const transcriptionModel = join(root, "speechModel");
-          await writeFile(transcriptionExecutable, "#!/bin/sh\nsleep 11\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
+          const recognizeSpeech = "test -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n";
+          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
           await writeFile(transcriptionModel, "offline model fixture");
+          const transcriptionVideo = join(root, "speechFixture.webm");
+          ffmpeg("-i", customerVideo, "-c:v", "libvpx-vp9", "-c:a", "libopus", transcriptionVideo);
           const extractionCanvas = {
             toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
             nodes: [{ id: "uploadForScript", type: "remote-videoNode", position: { x: 130, y: 200 }, data: {} }],
@@ -2627,20 +2630,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await writeFile(customerCanvas, JSON.stringify(extractionCanvas));
           tenantPage = await newTenantPage();
           await tenantPage.evaluateOnNewDocument(() => {
-            Object.defineProperty(globalThis, "SpeechRecognition", { configurable: true, value: class {
-              onstart?: () => void;
-              onend?: () => void;
-              onresult?: (event: { results: { isFinal: boolean; 0: { transcript: string } }[] }) => void;
-              start(track: { kind: string; readyState: string }) {
-                if (track?.kind !== "audio" || track.readyState !== "live") throw new Error("应识别视频的音频轨道");
-                queueMicrotask(() => this.onstart?.());
-              }
-              stop() {
-                this.onresult?.({ results: [{ isFinal: true, 0: { transcript: "这是视频里的原文案。" } }] });
-                this.onend?.();
-              }
-              abort() {}
-            } });
+            for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+              Object.defineProperty(globalThis, name, { configurable: true, value: undefined });
+            }
           });
           let droppedCanvasWrites = 0;
           let interruptedUploadFolders = 0;
@@ -2708,7 +2700,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
             && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
-          await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
+          await extractionInput.toElement("input").then(input => input.uploadFile(transcriptionVideo));
           try {
             expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
             await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
@@ -2732,6 +2724,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(uploadedChunkAttempts[2]).toEqual(firstChunk);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
+          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
+          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
+          await extractScript.click();
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="alert" and contains(.,"服务器尚未配置本地语音识别")]', { timeout: 6000 });
+          await tenantPage.locator('button[aria-label="适应视图"]').click();
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
           await tenantPage.evaluate(() => {
@@ -2753,11 +2750,13 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(transcriptionResponse.status()).toBe(200);
           expect(transcriptionResponse.headers()["content-type"]).toContain("text/event-stream");
           expect(transcriptionResponse.headers()["x-accel-buffering"]).toBe("no");
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 6000 });
           const transcriptStream = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureResult") as Promise<string>);
-          expect(transcriptStream).toStartWith(": ready\n\n: waiting\n\n");
-          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith("data: "));
+          expect(transcriptStream).toStartWith(": ready\n\n");
+          expect(transcriptStream).toContain(": waiting\n\n");
+          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith('data: {"result":'));
           expect(JSON.parse(transcriptEvent?.slice(6) ?? "null")).toMatchObject({
-            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") } },
+            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(await readFile(transcriptionVideo)).digest("hex") } },
           });
           const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
             (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
@@ -2783,7 +2782,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             while (Date.now() < deadline) {
               const checked = await fetch("/api/workspaces/transcribe", { method: "POST", headers, body: request(wrongRevision) });
               const result = await checked.text();
-              const frame = result.split("\n").find(line => line.startsWith("data: "));
+              const frame = result.split("\n").find(line => line.startsWith('data: {"result":'));
               const streamedStatus = JSON.parse(frame?.slice(6) ?? "null")?.result.code;
               if (streamedStatus === 429) {
                 await new Promise(resolve => setTimeout(resolve, 150));
@@ -2797,9 +2796,20 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             }
             throw new Error("取消转写后没有释放处理名额");
           }, customerProject.directory, uploaded.url);
-          expect(streamOutcomes).toEqual({ pending: ": ready\n\n: waiting\n\n", streamedStatus: 409, jsonStatus: 409, jsonCode: 409 });
-          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
-          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
+          expect(streamOutcomes).toMatchObject({ streamedStatus: 409, jsonStatus: 409, jsonCode: 409 });
+          expect(streamOutcomes.pending).toContain(": waiting\n\n");
+          await writeFile(transcriptionExecutable, "#!/bin/sh\n" + recognizeSpeech, { mode: 0o700 });
+          process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
+          const videoWithoutAudio = "assets/withoutSpeech.webm";
+          ffmpeg("-i", transcriptionVideo, "-c:v", "copy", "-an", join(customerProject.directory, videoWithoutAudio));
+          const missingAudio = await tenantPage.evaluate(async (directory, path) => {
+            const response = await fetch("/api/workspaces/transcribe", {
+              method: "POST", headers: { "content-type": "application/json", "x-toonflow-workspace": "1" },
+              body: JSON.stringify({ directory, path }),
+            });
+            return { status: response.status, body: await response.json() };
+          }, customerProject.directory, videoWithoutAudio);
+          expect(missingAudio).toMatchObject({ status: 422, body: { code: 422, message: "无法读取视频音轨，请确认视频含有口播" } });
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
@@ -2842,7 +2852,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.goto("about:blank", { waitUntil: "domcontentloaded" });
           const uploadedSource = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
           delete uploadedSource.revision;
-          const newBytes = await readFile(join(customerProject.directory, guidedSource));
+          const replacementTranscription = join(root, "replacementSpeech.webm");
+          ffmpeg("-i", join(customerProject.directory, guidedSource), "-c:v", "libvpx-vp9", "-c:a", "libopus", replacementTranscription);
+          const newBytes = await readFile(replacementTranscription);
           await writeFile(join(customerProject.directory, uploadedSource.url), newBytes);
           await writeFile(customerCanvas, JSON.stringify(extraction.saved));
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });

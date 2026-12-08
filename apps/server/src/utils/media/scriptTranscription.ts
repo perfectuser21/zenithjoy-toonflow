@@ -1,7 +1,7 @@
 import { constants, lstat, mkdtemp, open, readFile, realpath, rm } from "@toonflow/file";
 import { createHash } from "node:crypto";
 import { availableParallelism, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { extname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
@@ -14,13 +14,17 @@ let transcriptionActive = false;
 
 export const scriptTranscriptionSchema = z.strictObject({
   directory: z.string().min(1).max(4096),
-  path: z.string().max(2000).regex(/^assets\/(?:[^\\/]+\/)*[^\\/]+\.(?:mp4|mov|m4v)$/i),
+  path: z.string().min(1).max(2000),
   revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
-const mediaOptions = ["-protocol_whitelist", "file", "-format_whitelist", "mov", "-f", "mov", "-max_streams", "16", "-enable_drefs", "0", "-use_absolute_path", "0"];
+const videoFormats = new Map([
+  [".mp4", "mov"], [".mov", "mov"], [".m4v", "mov"],
+  [".webm", "matroska"], [".mkv", "matroska"], [".avi", "avi"], [".ts", "mpegts"], [".ogv", "ogg"],
+]);
 const durationSchema = z.object({ streams: z.tuple([z.object({ codec_type: z.literal("audio") })]),
   format: z.object({ duration: z.coerce.number().finite().positive() }) });
+type TranscriptionProgress = { phase: "readingAudio" } | { phase: "recognizing"; percent: number };
 
 function reject(message: string, status: number) {
   return Object.assign(new Error(message), { status });
@@ -48,10 +52,36 @@ function normalizeTranscript(raw: string) {
   return text;
 }
 
+async function reportRecognitionProgress(
+  stream: ReadableStream<Uint8Array>, onProgress: (progress: TranscriptionProgress) => void,
+) {
+  const decoder = new TextDecoder();
+  let remainder = "";
+  let previous = 0;
+  for await (const chunk of stream) {
+    const lines = (remainder + decoder.decode(chunk, { stream: true })).split(/\r?\n/);
+    remainder = lines.pop()?.slice(-120) ?? "";
+    for (const line of lines) {
+      const match = /^whisper_print_progress_callback: progress =\s*(\d{1,3})%$/.exec(line);
+      const percent = Number(match?.[1]);
+      if (percent > previous && percent <= 100) {
+        previous = percent;
+        onProgress({ phase: "recognizing", percent });
+      }
+    }
+  }
+}
+
 export async function transcribeWorkspaceVideo(
   cwd: string, input: Pick<z.infer<typeof scriptTranscriptionSchema>, "path" | "revision">,
-  signal: AbortSignal, authorize: () => Promise<void>,
+  signal: AbortSignal, authorize: () => Promise<void>, onProgress: (progress: TranscriptionProgress) => void,
 ) {
+  const format = videoFormats.get(extname(input.path).toLowerCase());
+  if (!format || !/^assets\/(?:[^\\/]+\/)*[^\\/]+$/.test(input.path)) {
+    throw reject("服务器无法转写这个视频。请从画布上传 MP4、MOV、M4V、WebM、MKV、AVI、TS 或 OGV 视频", 415);
+  }
+  const mediaOptions = ["-protocol_whitelist", "file", "-format_whitelist", format, "-f", format, "-max_streams", "16",
+    ...(format === "mov" ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : [])];
   const { executable, model } = localRuntime();
   if (!await lstat(executable).then(file => file.isFile()).catch(() => false)
     || !await lstat(model).then(file => file.isFile()).catch(() => false)) {
@@ -63,6 +93,7 @@ export async function transcribeWorkspaceVideo(
   const active = AbortSignal.any([signal, deadline]);
   let scratch: string | undefined;
   try {
+    onProgress({ phase: "readingAudio" });
     await authorize();
     const { path } = await resolveWorkspacePath(cwd, input.path);
     const { ffmpeg, ffprobe } = await prepareWorkspaceFfmpeg(active);
@@ -111,10 +142,11 @@ export async function transcribeWorkspaceVideo(
       });
       if (await extraction.exited) throw reject("无法读取视频音轨，请确认视频含有口播", 422);
       const threads = Math.max(1, Math.min(3, availableParallelism() - 1));
-      const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", String(threads), "-otxt", "-of", "transcript", "-np"], {
-        cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "ignore", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
+      onProgress({ phase: "recognizing", percent: 0 });
+      const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", String(threads), "-otxt", "-of", "transcript", "-np", "-pp"], {
+        cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "pipe", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
       });
-      const code = await worker.exited;
+      const [code] = await Promise.all([worker.exited, reportRecognitionProgress(worker.stderr, onProgress)]);
       active.throwIfAborted();
       if (code) throw reject("本地语音识别失败，请稍后重试", 502);
       const output = join(scratch, "transcript.txt");
