@@ -11,6 +11,7 @@ export default Router().post("/", async (req, res) => {
   assertAppRequest(req);
   const input = scriptTranscriptionSchema.parse(req.body, validationOptions());
   const cwd = await resolveWorkspace(req, input.directory);
+  if (res.locals.multiTenantWeb !== true) res.set("X-Toonflow-Browser-ASR", "allow");
   const owner = requestIdentity(req);
   const controller = new AbortController();
   const stream = req.accepts(["json", "text/event-stream"]) === "text/event-stream";
@@ -39,7 +40,9 @@ export default Router().post("/", async (req, res) => {
         if (!res.writableNeedDrain) write(": waiting\n\n");
       }, 10000);
     }
-    const result = await transcribeWorkspaceVideo(cwd, input, controller.signal, authorize);
+    const result = await transcribeWorkspaceVideo(cwd, input, controller.signal, authorize, progress => {
+      if (stream && !res.writableNeedDrain) write(`event: progress\ndata: ${JSON.stringify(progress)}\n\n`);
+    });
     if (stream) write(`data: ${JSON.stringify({ result: success(result) })}\n\n`);
     else if (!res.destroyed) res.set("Cache-Control", "no-store").json(success(result));
   } catch (cause) {

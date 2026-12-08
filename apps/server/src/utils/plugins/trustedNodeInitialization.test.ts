@@ -1525,10 +1525,36 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2200, height: 3000 });
+    await generating.page.setViewport({ width: 2600, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
     await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
+    const scriptBounds = () => generating.page.$eval(scriptEditorNode + " .nodeSkeleton", node => {
+      const { left, right } = node.getBoundingClientRect();
+      return { left, right, width: node.clientWidth, textarea: node.querySelector("textarea")?.clientWidth ?? 0 };
+    });
+    await generating.page.locator(scriptEditorNode + " .titleBar").click();
+    const originalBounds = await scriptBounds();
+    const dragScriptEdge = async (label: string, distance: number) => {
+      const handle = await generating.page.waitForSelector(`${scriptEditorNode} button[aria-label="${label}"]`, { visible: true, timeout: 5000 });
+      const bounds = await handle?.boundingBox();
+      if (!bounds) throw Error(`缺少${label}拖柄`);
+      const x = bounds.x + bounds.width / 2;
+      const y = bounds.y + bounds.height / 2;
+      await generating.page.mouse.move(x, y);
+      await generating.page.mouse.down();
+      await generating.page.mouse.move(x + distance, y, { steps: 4 });
+      await generating.page.mouse.up();
+    };
+    await dragScriptEdge("从右侧调整节点宽度", 48);
+    const rightResized = await scriptBounds();
+    expect(Math.abs(rightResized.left - originalBounds.left)).toBeLessThan(2);
+    expect(rightResized.right - originalBounds.right).toBeGreaterThan(40);
+    await dragScriptEdge("从左侧调整节点宽度", -48);
+    const leftResized = await scriptBounds();
+    expect(Math.abs(leftResized.right - rightResized.right)).toBeLessThan(2);
+    expect(rightResized.left - leftResized.left).toBeGreaterThan(40);
+    expect(leftResized.textarea - originalBounds.textarea).toBeGreaterThan(80);
     await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="使用贴稿"]`).click();
     await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
       { timeout: 5000 }, scriptEditorNode);
@@ -1686,6 +1712,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const reopenedMashup = await openCanvas();
     const renderedVideo = scriptEditorNode + ' video[aria-label="文案混剪成片"]';
     await reopenedMashup.page.waitForSelector(renderedVideo, { timeout: 10000 });
+    expect(await reopenedMashup.page.$eval(scriptEditorNode + " .nodeSkeleton", node => node.clientWidth)).toBe(leftResized.width);
     await reopenedMashup.page.$eval(renderedVideo, async video => {
       if (video.tagName !== "VIDEO") throw new Error("缺少成片播放器");
       Reflect.set(video, "muted", true);
@@ -1718,7 +1745,24 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await generating.page.locator(planner + " summary").click();
     await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
     const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
-    await generating.page.locator(scriptButton("读取已标注片段")).click();
+    const readClipsButton = scriptButton("读取已标注片段");
+    try {
+      const [clipsResponse] = await Promise.all([
+        generating.page.waitForResponse(response =>
+          new URL(response.url()).pathname === "/api/mashup/materials/productClips", { timeout: 10000 }),
+        generating.page.locator(readClipsButton).click(),
+      ]);
+      expect(clipsResponse.status()).toBe(200);
+    } catch (error) {
+      const plannerState = await generating.page.$eval(planner, element => {
+        const doc = element.ownerDocument;
+        const button = [...element.querySelectorAll("button")].find(item => item.textContent?.trim() === "读取已标注片段");
+        const rect = button?.getBoundingClientRect();
+        const hit = rect && doc.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        return { disabled: button?.disabled, hit: hit?.className, error: element.querySelector('[role="alert"]')?.textContent };
+      });
+      throw new Error(`未观察到读取混剪素材成功。状态 ${JSON.stringify(plannerState)}`, { cause: error });
+    }
     await generating.page.locator(planner + ' input[aria-label="候选数量"]').fill("2");
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelectorAll(selector + " .clipChoice input:checked").length === 3,
@@ -2591,8 +2635,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.close();
           const transcriptionExecutable = join(root, "speechRecognizer");
           const transcriptionModel = join(root, "speechModel");
-          await writeFile(transcriptionExecutable, "#!/bin/sh\nsleep 11\ntest -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n", { mode: 0o700 });
+          const recognizeSpeech = "test -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n";
+          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
           await writeFile(transcriptionModel, "offline model fixture");
+          const transcriptionVideo = join(root, "speechFixture.webm");
+          ffmpeg("-i", customerVideo, "-c:v", "libvpx-vp9", "-c:a", "libopus", transcriptionVideo);
           const extractionCanvas = {
             toonflowCanvas: true, viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
             nodes: [{ id: "uploadForScript", type: "remote-videoNode", position: { x: 130, y: 200 }, data: {} }],
@@ -2600,20 +2647,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await writeFile(customerCanvas, JSON.stringify(extractionCanvas));
           tenantPage = await newTenantPage();
           await tenantPage.evaluateOnNewDocument(() => {
-            Object.defineProperty(globalThis, "SpeechRecognition", { configurable: true, value: class {
-              onstart?: () => void;
-              onend?: () => void;
-              onresult?: (event: { results: { isFinal: boolean; 0: { transcript: string } }[] }) => void;
-              start(track: { kind: string; readyState: string }) {
-                if (track?.kind !== "audio" || track.readyState !== "live") throw new Error("应识别视频的音频轨道");
-                queueMicrotask(() => this.onstart?.());
-              }
-              stop() {
-                this.onresult?.({ results: [{ isFinal: true, 0: { transcript: "这是视频里的原文案。" } }] });
-                this.onend?.();
-              }
-              abort() {}
-            } });
+            for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+              Object.defineProperty(globalThis, name, { configurable: true, value: undefined });
+            }
           });
           let droppedCanvasWrites = 0;
           let interruptedUploadFolders = 0;
@@ -2681,7 +2717,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
             && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
-          await extractionInput.toElement("input").then(input => input.uploadFile(customerVideo));
+          await extractionInput.toElement("input").then(input => input.uploadFile(transcriptionVideo));
           try {
             expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
             await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
@@ -2705,6 +2741,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(uploadedChunkAttempts[2]).toEqual(firstChunk);
           expect(droppedCanvasWrites).toBe(1);
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
+          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
+          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
+          await extractScript.click();
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="alert" and contains(.,"服务器尚未配置本地语音识别")]', { timeout: 6000 });
+          await tenantPage.locator('button[aria-label="适应视图"]').click();
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
           await tenantPage.evaluate(() => {
@@ -2726,11 +2767,13 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           expect(transcriptionResponse.status()).toBe(200);
           expect(transcriptionResponse.headers()["content-type"]).toContain("text/event-stream");
           expect(transcriptionResponse.headers()["x-accel-buffering"]).toBe("no");
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 6000 });
           const transcriptStream = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureResult") as Promise<string>);
-          expect(transcriptStream).toStartWith(": ready\n\n: waiting\n\n");
-          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith("data: "));
+          expect(transcriptStream).toStartWith(": ready\n\n");
+          expect(transcriptStream).toContain(": waiting\n\n");
+          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith('data: {"result":'));
           expect(JSON.parse(transcriptEvent?.slice(6) ?? "null")).toMatchObject({
-            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(sourceVideoBytes).digest("hex") } },
+            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(await readFile(transcriptionVideo)).digest("hex") } },
           });
           const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
             (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
@@ -2756,7 +2799,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             while (Date.now() < deadline) {
               const checked = await fetch("/api/workspaces/transcribe", { method: "POST", headers, body: request(wrongRevision) });
               const result = await checked.text();
-              const frame = result.split("\n").find(line => line.startsWith("data: "));
+              const frame = result.split("\n").find(line => line.startsWith('data: {"result":'));
               const streamedStatus = JSON.parse(frame?.slice(6) ?? "null")?.result.code;
               if (streamedStatus === 429) {
                 await new Promise(resolve => setTimeout(resolve, 150));
@@ -2770,9 +2813,20 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             }
             throw new Error("取消转写后没有释放处理名额");
           }, customerProject.directory, uploaded.url);
-          expect(streamOutcomes).toEqual({ pending: ": ready\n\n: waiting\n\n", streamedStatus: 409, jsonStatus: 409, jsonCode: 409 });
-          delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
-          delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
+          expect(streamOutcomes).toMatchObject({ streamedStatus: 409, jsonStatus: 409, jsonCode: 409 });
+          expect(streamOutcomes.pending).toContain(": waiting\n\n");
+          await writeFile(transcriptionExecutable, "#!/bin/sh\n" + recognizeSpeech, { mode: 0o700 });
+          process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = transcriptionExecutable;
+          const videoWithoutAudio = "assets/withoutSpeech.webm";
+          ffmpeg("-i", transcriptionVideo, "-c:v", "copy", "-an", join(customerProject.directory, videoWithoutAudio));
+          const missingAudio = await tenantPage.evaluate(async (directory, path) => {
+            const response = await fetch("/api/workspaces/transcribe", {
+              method: "POST", headers: { "content-type": "application/json", "x-toonflow-workspace": "1" },
+              body: JSON.stringify({ directory, path }),
+            });
+            return { status: response.status, body: await response.json() };
+          }, customerProject.directory, videoWithoutAudio);
+          expect(missingAudio).toMatchObject({ status: 422, body: { code: 422, message: "无法读取视频音轨，请确认视频含有口播" } });
           const editedScript = ".scriptEditor .segments textarea";
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
@@ -2815,7 +2869,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.goto("about:blank", { waitUntil: "domcontentloaded" });
           const uploadedSource = extraction.saved.nodes.find((node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
           delete uploadedSource.revision;
-          const newBytes = await readFile(join(customerProject.directory, guidedSource));
+          const replacementTranscription = join(root, "replacementSpeech.webm");
+          ffmpeg("-i", join(customerProject.directory, guidedSource), "-c:v", "libvpx-vp9", "-c:a", "libopus", replacementTranscription);
+          const newBytes = await readFile(replacementTranscription);
           await writeFile(join(customerProject.directory, uploadedSource.url), newBytes);
           await writeFile(customerCanvas, JSON.stringify(extraction.saved));
           await tenantPage.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });

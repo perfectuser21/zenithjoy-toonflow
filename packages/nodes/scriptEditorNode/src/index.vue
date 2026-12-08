@@ -1,5 +1,5 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" class="scriptEditorNode">
+  <nodeSkeleton v-bind="nodeProps" class="scriptEditorNode" resizeHorizontally>
     <div class="scriptEditor nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
       <section class="sourceSection">
         <label :for="id + '-paste'">手工贴稿</label>
@@ -8,8 +8,11 @@
           <button type="button" :disabled="busy || !pastedText.trim()" @click="startPasted">使用贴稿</button>
           <button type="button" :disabled="busy || !connectedText.trim()" @click="startConnectedText">使用连接文本</button>
           <button type="button" :disabled="busy || !videoSource" @click="transcribeVideo">转写连接视频</button>
+          <button v-if="transcribing" type="button" @click="controller?.abort()">取消转写</button>
         </div>
-        <small>稿件最多 20000 字、100 段，单段最多 2000 字。服务器转写最长 5 分钟，浏览器转写上限 100 MB。</small>
+        <small>稿件最多 20000 字、100 段，单段最多 2000 字。服务器转写最长 5 分钟。</small>
+        <p v-if="transcribing" role="status">{{ status }}</p>
+        <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
       </section>
 
       <p v-if="sourceMismatch && validatingVideoSource" role="status">正在核对原视频…</p>
@@ -104,8 +107,7 @@
         <track v-if="captionsUrl" kind="subtitles" :src="captionsUrl" srclang="zh" label="中文" default />
       </video>
 
-      <p v-if="status" role="status">{{ status }}</p>
-      <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
+      <p v-if="status && !transcribing" role="status">{{ status }}</p>
     </div>
   </nodeSkeleton>
 </template>
@@ -189,6 +191,7 @@ const models = ref<NodeAiModel[]>([]);
 const selectedModel = useNodeModelSelection(models, model);
 const loadingModels = ref(false);
 const controller = shallowRef<AbortController>();
+const transcribing = ref(false);
 const validatedVideoRevision = ref("");
 const validatingVideoSource = ref(false);
 const videoValidationFailed = ref(false);
@@ -360,21 +363,29 @@ function startConnectedText() { void startSource({ kind: "pasted" }, connectedTe
 async function transcribeVideo() {
   const source = videoSource.value;
   if (!source || !await confirmReplacement()) return;
-  await runBound("正在读取视频并转写", async (signal, directory) => {
-    const { text, revision } = await getVideoTranscript(source, directory, signal);
-    if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
-    return () => {
-      validatedVideoRevision.value = revision;
-      document.value = createScriptDocument({ kind: "video", path: source.url, revision }, text);
-    };
+  await runBound("正在连接服务器转写…", async (signal, directory) => {
+    transcribing.value = true;
+    try {
+      const { text, revision } = await getVideoTranscript(source, directory, signal);
+      if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
+      return () => {
+        validatedVideoRevision.value = revision;
+        document.value = createScriptDocument({ kind: "video", path: source.url, revision }, text);
+      };
+    } finally { transcribing.value = false; }
   });
 }
 
 const transcriptionResponse = z.object({
   code: z.number().optional(),
-  data: z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) }).nullish(),
+  data: z.unknown(),
   message: z.string().optional(),
 });
+const transcriptionData = z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) });
+const transcriptionProgress = z.discriminatedUnion("phase", [
+  z.object({ phase: z.literal("readingAudio") }),
+  z.object({ phase: z.literal("recognizing"), percent: z.number().min(0).max(100) }),
+]);
 
 async function readTranscription(response: Response) {
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -383,9 +394,17 @@ async function readTranscription(response: Response) {
   if (!response.body) throw new Error("服务器未返回视频转写数据流");
   const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
   try {
-    const { done, value } = await reader.read();
-    if (done) throw new Error("视频转写连接中断，请重试");
-    return transcriptionResponse.safeParse(JSON.parse(value.data).result);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("视频转写连接中断，请重试");
+      const data = JSON.parse(value.data);
+      if (value.event !== "progress") return transcriptionResponse.safeParse(data.result);
+      const progress = transcriptionProgress.safeParse(data);
+      if (progress.success) {
+        status.value = progress.data.phase === "readingAudio"
+          ? "正在读取视频音轨…" : `服务器正在识别文案 ${progress.data.percent}%`;
+      }
+    }
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -393,18 +412,24 @@ async function readTranscription(response: Response) {
 }
 
 async function getVideoTranscript(source: NodeMediaValue, directory: string, signal: AbortSignal) {
-  if (/^assets\/.+\.(?:mp4|mov|m4v)$/i.test(source.url)) {
+  const deadline = AbortSignal.timeout(9 * 60 * 1000);
+  try {
     const response = await fetch("/api/workspaces/transcribe", {
       method: "POST", headers: { "Accept": "text/event-stream", "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-      body: JSON.stringify({ directory, path: source.url, revision: source.revision }), signal,
+      body: JSON.stringify({ directory, path: source.url, revision: source.revision }), signal: AbortSignal.any([signal, deadline]),
     });
     const result = await readTranscription(response);
-    const status = result.success && result.data.code !== undefined ? result.data.code : response.status;
-    if (status === 200 && result.success && result.data.data) return result.data.data;
-    if (status !== 503 || !isBrowserAudioAsrSupported()) {
+    const code = result.success ? (result.data.code ?? response.status) : response.status;
+    if (code === 200 && result.success) return transcriptionData.parse(result.data.data);
+    if (response.headers.get("X-Toonflow-Browser-ASR") !== "allow" || ![415, 503].includes(code) || !isBrowserAudioAsrSupported()) {
       throw new Error(result.success && result.data.message || "服务器转写失败，请重试");
     }
+  } catch (error) {
+    if (deadline.aborted && !signal.aborted) throw new Error("服务器转写超时，请重试");
+    if (error instanceof TypeError && !signal.aborted) throw new Error("与服务器的转写连接中断，请重试");
+    throw error;
   }
+  status.value = "正在使用本机语音识别…";
   const bytes = await files.getWorkspaceFiles().read(source.url, signal);
   if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("浏览器转写须使用不超过 100 MB 的视频");
   const revision = await getContentRevision(bytes);
@@ -686,11 +711,12 @@ onMounted(loadModels);
 .scriptEditorNode { width: 440px; }
 .scriptEditor {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 14px;
   font-size: 13px;
   section, .modelSection, .segmentHeader, .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; }
+  .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; grid-template-columns: minmax(0, 1fr); }
   .structurePreview ol { margin-block: 0; padding-inline-start: 24px; }
   .renderSection label { display: flex; align-items: center; gap: 8px; }
   .renderSection select { max-width: 75%; }
@@ -701,7 +727,7 @@ onMounted(loadModels);
   button:disabled { opacity: 0.5; }
   pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .segments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .segments li { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
+  .segments li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
   .suggestionArea { display: grid; gap: 5px; }
   .suggestionArea p, [role="status"], [role="alert"] { margin: 0; }
   [role="alert"] { color: var(--el-color-danger); }
