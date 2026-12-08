@@ -230,6 +230,8 @@ function getErrorMessage(error: unknown, fallback: string) {
 <style scoped lang="scss">
 .videoContent {
   .nodeSkeleton.resized & {
+    display: grid;
+    place-items: center;
     height: 100%;
     min-height: 0;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -244,8 +246,10 @@ function getErrorMessage(error: unknown, fallback: string) {
   }
 
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   min-height: 144px;
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
