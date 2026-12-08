@@ -218,6 +218,7 @@ function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDef
     name: "addSkillWorkflow",
     label: "将项目 Skill 加载为两张画布卡",
     description: "当用户要求在画布上创建样稿并加载 Skill 时，将 sourceText 写入样稿卡，并连接到导入指定项目 Skill 的卡。先用 skillOperator 创建或检查该 Skill。SKILL.md 的 YAML frontmatter 必须含 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]，正文写运行指令。用户在画布点击运行 Skill 后才会生成输出卡。",
+    promptGuidelines: ["用户明确要求用样稿和项目 Skill 新建相连的卡片时，创建或确认该 Skill 后直接调用 addSkillWorkflow。它自动绑定当前画布，无需先查询 getCanvas 或已有节点。"],
     parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
     async execute(_id, params, signal) {
@@ -237,7 +238,7 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
   if (currentIdentity()?.role === "user") {
     const allowed = new Set(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "addNode", "connectNodes"]);
     const tools: ToolDefinition[] = canvas ? canvasOperations.filter(operation => allowed.has(operation.name)).map((operation): ToolDefinition => {
-      const schema = operation.name === "addNode"
+      const schema = operation.name === "getCanvas" ? z.strictObject({}) : operation.name === "addNode"
         ? canvasSchemas.addNode.extend({ type: z.enum(["remote-textNode", "remote-videoNode", "remote-videoGenerationNode"]) }) : operation.parameters;
       const parameters = z.toJSONSchema(schema, { io: "input", target: "draft-07" });
       // 工作区助手绑定在当前对话的画布，模型不负责填写画布 ID。
@@ -246,14 +247,15 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
         name: operation.name, label: operation.label, description: operation.name === "addNode"
           ? "在当前画布新增节点。文本节点 type 为 remote-textNode，视频素材节点为 remote-videoNode，视频生成节点为 remote-videoGenerationNode；这些是完整类型名，不要使用 text 或 video。"
           : operation.name === "connectNodes" ? "连接已保存画布中的节点。仅支持视频素材 video → 文本 in、视频素材 video → 视频生成 in、文本 text → 视频生成 in。"
-            : operation.name === "getCanvas" ? "读取本次会话绑定的画布概览。直接传空对象 {} 读取首页。需要节点类型时设置 include 为 ['nodeTypes']。续页时保留原查询参数并填写上次返回的 nextCursor。"
+            : operation.name === "getCanvas" ? "读取当前画布概览和可用节点类型，无需参数。查询具体节点请使用 findCanvasNodes 或 getCanvasNodes。"
               : operation.description,
         parameters,
         executionMode: "sequential",
         async execute(_id, params, signal) {
           const args = schema.parse(params) as Record<string, unknown>;
           if (args.canvasId !== undefined && args.canvasId !== canvas.id) throw new Error("只能操作本次会话绑定的画布");
-          const callArgs = operation.name === "addNode" || operation.name === "connectNodes" ? args : { ...args, canvasId: canvas.id };
+          const callArgs = operation.name === "getCanvas" ? { canvasId: canvas.id, include: ["nodeTypes"], limit: 100 }
+            : operation.name === "addNode" || operation.name === "connectNodes" ? args : { ...args, canvasId: canvas.id };
           const result = await canvas.call({ name: operation.name, args: callArgs }, signal);
           return { content: [{ type: "text", text: JSON.stringify({ source: "客户端画布回传，未由服务端核验或证明保存", data: result ?? null }) }], details: result };
         },

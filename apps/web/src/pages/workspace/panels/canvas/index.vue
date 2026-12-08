@@ -432,6 +432,11 @@ async function selectAsset(entry: { name: string; path: string; type: string }) 
 }
 const { createCanvasContext, getNodeRevision } = useCanvasTools({
   availableNodes,
+  async ensureNodeType(type) {
+    if (!nodeOptions.value.some(option => option.type === type)) throw new Error("节点类型未启用");
+    const name = type.slice("remote-".length);
+    await loadNode(name, `/api/nodes/files?name=${name}`);
+  },
   flushSave: flushCanvasSave,
   async reloadPlugin(type, name) {
     const event = new CustomEvent("toonflow:plugin-installed", { detail: { type, name } });
