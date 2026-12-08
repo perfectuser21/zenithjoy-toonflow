@@ -115,18 +115,43 @@ async function boundedBytes(response: Response, limit: number) {
   return Buffer.concat(chunks, total);
 }
 
-async function callComfy(session: Session, path: string, init?: RequestInit, deadline?: AbortSignal) {
-  const timeout = AbortSignal.timeout(30000);
-  const response = await fetch(session.url + path, { ...init, redirect: "error", signal: deadline ? AbortSignal.any([deadline, timeout]) : timeout });
+const comfyTransferTimeout = 120000;
+
+async function comfyBytes(session: Session, path: string, limit: number, init?: RequestInit, deadline?: AbortSignal) {
+  const endpoint = path.split("?", 1)[0]!;
+  const transfer = endpoint === "/upload/image" || endpoint === "/view";
+  const step = endpoint === "/upload/image" ? "向 AutoDL 传输参考素材"
+    : endpoint === "/view" ? "从 AutoDL 取回成片"
+    : endpoint === "/prompt" ? "提交 AutoDL 视频生成任务"
+    : endpoint.startsWith("/history/") ? "查询 AutoDL 视频生成进度" : "读取 AutoDL 服务状态";
+  const timeout = AbortSignal.timeout(transfer ? comfyTransferTimeout : 30000);
+  const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+  const transportFailure = () => Object.assign(
+    autoDlError(timeout.aborted ? `${step}超时` : `${step}时连接中断`, timeout.aborted ? 504 : 502),
+    { autoDlStep: step },
+  );
+  let response: Response;
+  try {
+    response = await fetch(session.url + path, { ...init, redirect: "error", signal });
+  } catch {
+    deadline?.throwIfAborted();
+    throw transportFailure();
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw autoDlError("ComfyUI 请求失败，请检查远程环境和工作流", 422);
+    throw autoDlError(`${step}失败，请检查远程环境和工作流`, 422);
   }
-  return response;
+  try {
+    return await boundedBytes(response, limit);
+  } catch (cause) {
+    deadline?.throwIfAborted();
+    if (timeout.aborted || cause instanceof TypeError) throw transportFailure();
+    throw cause;
+  }
 }
 
 async function comfyJson<T>(session: Session, path: string, init?: RequestInit, signal?: AbortSignal): Promise<T> {
-  return JSON.parse((await boundedBytes(await callComfy(session, path, init, signal), 2 * 1024 * 1024)).toString());
+  return JSON.parse((await comfyBytes(session, path, 2 * 1024 * 1024, init, signal)).toString());
 }
 
 async function startComfy(client: Client) {
@@ -187,7 +212,7 @@ export async function connectAutoDl(owner: string, command: string, fingerprint:
     if (!client) throw autoDlError("SSH 认证失败", 422);
     const tunnel = createServer(socket => {
       socket.on("error", () => {});
-      socket.setTimeout(35000, () => socket.destroy());
+      socket.setTimeout(comfyTransferTimeout + 5000, () => socket.destroy());
       client.forwardOut("127.0.0.1", 0, "127.0.0.1", comfyPort, (error, stream) => {
         if (error || socket.destroyed) { stream?.destroy(); socket.destroy(); return; }
         stream.on("error", () => socket.destroy());
@@ -239,7 +264,8 @@ export async function generateAutoDl(owner: string, options: {
   if (!session) throw autoDlError("请先连接 AutoDL GPU", 409);
   if (session.busy || connecting.has(owner)) throw autoDlError("当前 GPU 连接正在处理请求", 409);
   session.busy = true;
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(18 * 60 * 1000)]);
+  const generationTimeout = AbortSignal.timeout(18 * 60 * 1000);
+  const signal = AbortSignal.any([options.signal, generationTimeout]);
   const prefix = `toonflow-${options.id}`;
   try {
     await validateH3(session, options.mode, options.media);
@@ -293,9 +319,13 @@ export async function generateAutoDl(owner: string, options: {
         && item.filename.startsWith(prefix + "_") && /^[a-z0-9_-]+\.mp4$/i.test(item.filename));
       if (!output) throw autoDlError("H3 未返回 MP4 视频", 422);
       const query = new URLSearchParams({ filename: output.filename, type: "output" });
-      const video = await boundedBytes(await callComfy(session, "/view?" + query, undefined, signal), 80 * 1024 * 1024);
+      const video = await comfyBytes(session, "/view?" + query, 80 * 1024 * 1024, undefined, signal);
       if (video.subarray(4, 8).toString() !== "ftyp") throw autoDlError("远端返回的结果不是 MP4", 502);
       return video;
     }
+  } catch (cause) {
+    options.signal.throwIfAborted();
+    if (generationTimeout.aborted) throw autoDlError("AutoDL 本次生成超过 18 分钟，请先检查 GPU 任务是否已出片", 504);
+    throw cause;
   } finally { session.busy = false; }
 }
