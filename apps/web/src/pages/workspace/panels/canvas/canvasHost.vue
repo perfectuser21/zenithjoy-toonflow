@@ -31,6 +31,7 @@ import { toonflowAccountToken } from "@/stores/settings";
 import uploadPluginDialog from "@/components/settings/panels/pluginMarket/uploadPluginDialog.vue";
 import { providePluginUpload } from "@/components/settings/panels/pluginMarket/marketUpload";
 import { createCanvasMention, mentionNodeOutputs, queryMentionNodes, type MentionCanvasSource } from "@toonflow/server/agent/mentionSources";
+import { isNodeOutput } from "@toonflow/nodes-scaffold/values";
 import type { NodeDocumentState } from "@toonflow/nodes-scaffold/nodeDocument";
 import { copyCanvasFiles, findRemainingCanvas, readCanvasFiles, type DocumentNode, type DocumentNodeOptions } from "./canvasFiles";
 
@@ -250,7 +251,11 @@ function checkNodeResources(path: string) {
       const data = node.data as { textPath?: unknown; outputs?: Record<string, { value?: unknown } | undefined> } | undefined;
       const references: unknown[] = [`assets/${node.id}`, data?.textPath];
       for (const output of Object.values(data?.outputs ?? {})) {
-        if (Array.isArray(output?.value)) {
+        if (isNodeOutput(output) && output.dataType === "SCRIPT_DUBBING") {
+          references.push(...output.value.segments.map(segment => segment.path));
+        } else if (isNodeOutput(output) && output.dataType === "SCRIPT_DRAFT") {
+          references.push(output.value.referenceVideo?.path);
+        } else if (Array.isArray(output?.value)) {
           for (const item of output.value) {
             if (item && typeof item === "object" && "url" in item) references.push(item.url);
           }

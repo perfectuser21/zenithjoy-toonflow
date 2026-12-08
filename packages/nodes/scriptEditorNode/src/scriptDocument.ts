@@ -1,11 +1,12 @@
 export const scriptRoles = ["hook", "pain", "product", "evidence", "cta"] as const;
 
 export type ScriptRole = typeof scriptRoles[number];
+export type ScriptSegmentRole = ScriptRole | "unclassified";
 export type ScriptSource = { kind: "pasted" } | { kind: "video"; path: string; revision: string };
 export type ScriptSuggestion = { text: string; segmentRevision: number };
 export type ScriptSegment = {
   id: string;
-  role: ScriptRole;
+  role: ScriptSegmentRole;
   text: string;
   revision: number;
   aiSuggestion?: ScriptSuggestion;
@@ -27,8 +28,13 @@ function readText(value: unknown, label: string, maxLength: number) {
 }
 
 function readRole(value: unknown): ScriptRole {
-  if (!scriptRoles.includes(value as ScriptRole)) throw new Error("文案段落角色无效");
-  return value as ScriptRole;
+  const role = scriptRoles.find(role => role === value);
+  if (!role) throw new Error("文案段落角色无效");
+  return role;
+}
+
+function readSegmentRole(value: unknown): ScriptSegmentRole {
+  return value === "unclassified" ? value : readRole(value);
 }
 
 function splitText(text: string) {
@@ -73,15 +79,17 @@ export function createScriptDocument(
   suggested?: { role: ScriptRole; text: string }[],
 ): ScriptDocument {
   const text = readText(originalText, "原稿", maxTextLength).trim();
-  const parts = suggested ?? splitText(text).map((value, index) => ({ role: scriptRoles[Math.min(index, scriptRoles.length - 1)], text: value }));
-  if (parts.length > maxSegments || parts.some(part => !part.text.trim() || part.text.length > maxSegmentLength || !scriptRoles.includes(part.role))) {
+  const parts = suggested ?? splitText(text).map(value => ({ role: "unclassified" as const, text: value }));
+  if (parts.length > maxSegments || parts.some(part => !part.text.trim() || part.text.length > maxSegmentLength)) {
     throw new Error("稿件最多 100 段，单段最多 2000 字");
   }
   return {
     version: 1,
     source: parseSource(source),
     originalText: text,
-    segments: parts.map(part => ({ id: createId(), role: part.role, text: part.text.trim(), revision: 0 })),
+    segments: parts.map(part => ({
+      id: createId(), role: readSegmentRole(part.role), text: part.text.trim(), revision: 0,
+    })),
   };
 }
 
@@ -116,16 +124,17 @@ export function parseScriptDocument(value: unknown): ScriptDocument {
         || !Number.isSafeInteger(suggestion.segmentRevision) || (suggestion.segmentRevision as number) < 0) throw new Error("保存的 AI 建议无效");
       aiSuggestion = { text: readText(suggestion.text, "AI 建议", maxSegmentLength), segmentRevision: suggestion.segmentRevision as number };
     }
-    return { id, role: readRole(segment.role), text, revision: segment.revision as number, ...(aiSuggestion ? { aiSuggestion } : {}) };
+    const role = readSegmentRole(segment.role);
+    return { id, role, text, revision: segment.revision as number, ...(aiSuggestion ? { aiSuggestion } : {}) };
   });
   return { version: 1, source: parseSource(document.source), originalText: readText(document.originalText, "原稿", maxTextLength), segments };
 }
 
-export function updateScriptSegment(document: ScriptDocument, id: string, change: { text?: string; role?: ScriptRole }) {
+export function updateScriptSegment(document: ScriptDocument, id: string, change: { text?: string; role?: ScriptSegmentRole }) {
   const segment = document.segments.find(item => item.id === id);
   if (!segment) throw new Error("目标段落已不存在");
   if (change.text !== undefined) segment.text = readText(change.text, "段落文本", maxSegmentLength);
-  if (change.role !== undefined) segment.role = readRole(change.role);
+  if (change.role !== undefined) segment.role = readSegmentRole(change.role);
   segment.revision++;
   delete segment.aiSuggestion;
 }

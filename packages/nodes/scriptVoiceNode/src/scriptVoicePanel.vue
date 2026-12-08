@@ -3,7 +3,7 @@
     <div class="voiceOptions">
       <label>
         配音方式
-        <select v-model="mode" aria-label="配音方式" :disabled="disabled || generating">
+        <select v-model="mode" aria-label="配音方式" :disabled="generating">
           <option value="preset">预设音色</option>
           <option value="clone">授权克隆音色</option>
         </select>
@@ -11,7 +11,7 @@
       <template v-if="mode === 'preset'">
         <label>
           配音模型
-          <select v-model="modelKey" aria-label="配音模型" :disabled="disabled || generating || loadingModels">
+          <select v-model="modelKey" aria-label="配音模型" :disabled="generating || loadingModels">
             <option value="">选择配音模型</option>
             <option v-for="choice in models" :key="getNodeModelKey(choice)" :value="getNodeModelKey(choice)">
               {{ choice.label }} · {{ choice.providerLabel }}
@@ -20,7 +20,7 @@
         </label>
         <label>
           预设音色
-          <select v-model="voiceId" aria-label="预设音色" :disabled="disabled || generating || !voices.length">
+          <select v-model="voiceId" aria-label="预设音色" :disabled="generating || !voices.length">
             <option value="">选择预设音色</option>
             <option v-for="choice in voices" :key="choice.voice" :value="choice.voice">{{ choice.title }}</option>
           </select>
@@ -28,12 +28,12 @@
       </template>
       <label v-else>
         授权克隆音色
-        <select v-model="profileId" aria-label="授权克隆音色" :disabled="disabled || generating || loadingProfiles">
+        <select v-model="profileId" aria-label="授权克隆音色" :disabled="generating || loadingProfiles">
           <option value="">选择授权克隆音色</option>
           <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
         </select>
       </label>
-      <button type="button" :disabled="disabled || generating || !source" @click="generatePreview">生成分段试听</button>
+      <button type="button" :disabled="generating || !source" @click="generatePreview">生成分段试听</button>
       <button v-if="generating" type="button" @click="controller?.abort()">停止生成试听</button>
     </div>
 
@@ -47,11 +47,11 @@
         我是声音本人或已获得授权，同意将参考视频中最多 25 秒的原声发送给火山引擎用于克隆。
       </label>
       <div class="voiceOptions">
-        <button v-if="canStartEnrollment" type="button" :disabled="disabled || loadingEnrollment || !enrollmentConsent" @click="requestEnrollment('startEnrollment')">克隆参考视频原声</button>
+        <button v-if="canStartEnrollment" type="button" :disabled="generating || loadingEnrollment || !enrollmentConsent" @click="requestEnrollment('startEnrollment')">克隆参考视频原声</button>
         <button v-if="enrollment?.state === 'submitting' || (!enrollment && !loadingEnrollment)" type="button"
-          :disabled="disabled || loadingEnrollment" @click="requestEnrollment('enrollmentStatus')">刷新参考音色状态</button>
+          :disabled="loadingEnrollment" @click="requestEnrollment('enrollmentStatus')">刷新参考音色状态</button>
         <button v-if="enrollment?.id && enrollment.state !== 'revoked'" type="button"
-          :disabled="disabled || generating || loadingEnrollment" @click="requestEnrollment('revokeEnrollment')">撤销 Toonflow 使用授权</button>
+          :disabled="generating || loadingEnrollment" @click="requestEnrollment('revokeEnrollment')">撤销 Toonflow 使用授权</button>
       </div>
     </div>
     <p v-if="generating" role="status">{{ progress }}</p>
@@ -83,20 +83,22 @@ import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes
 import {
   generateScriptVoicePreview, isScriptVoicePreviewCurrent, type ScriptVoicePreview, type ScriptVoicePreviewSource,
 } from "@toonflow/node-audio-generation/scriptVoicePreview";
-import type { ScriptDocument } from "./scriptDocument";
+import type { ScriptDraftValue } from "@toonflow/nodes-scaffold/values";
+import type { ScriptVoiceSelection } from "./scriptVoiceState";
 
-const props = defineProps<{ document: ScriptDocument; disabled?: boolean; referenceVideo?: { path: string; revision: string } }>();
+const props = defineProps<{ draft: ScriptDraftValue }>();
 const preview = defineModel<ScriptVoicePreview>("preview");
+const selection = defineModel<ScriptVoiceSelection>("selection", { required: true });
 const id = useNodeId();
 const getPersistence = useNodePersistence();
 const files = useNodeFiles();
 const ai = useNodeAi({ onModelsChanged: loadModels });
 const models = shallowRef<NodeMediaModel[]>([]);
 const loadingModels = ref(true);
-const modelKey = ref("");
-const voiceId = ref("");
-const mode = ref<"preset" | "clone">("preset");
-const profileId = ref("");
+const modelKey = computed({ get: () => selection.value.modelKey, set: modelKey => { selection.value = { ...selection.value, modelKey }; } });
+const voiceId = computed({ get: () => selection.value.voiceId, set: voiceId => { selection.value = { ...selection.value, voiceId }; } });
+const mode = computed({ get: () => selection.value.mode, set: mode => { selection.value = { ...selection.value, mode }; } });
+const profileId = computed({ get: () => selection.value.profileId, set: profileId => { selection.value = { ...selection.value, profileId }; } });
 const profileSchema = z.object({ id: z.uuid(), name: z.string().min(1), revision: z.number().int().positive() });
 const enrollmentSchema = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["available", "unavailable"]), id: z.never().optional() }),
@@ -111,7 +113,7 @@ const enrollmentMessages = {
   failed: "供应商未能完成音色登记，请联系管理员。",
   revoked: "Toonflow 已撤销对此参考音色的使用授权。",
 };
-const reference = computed(() => props.referenceVideo);
+const reference = computed(() => props.draft.referenceVideo);
 const enrollment = shallowRef<z.infer<typeof enrollmentSchema>>();
 const enrollmentRequest = shallowRef<AbortController>();
 const loadingEnrollment = computed(() => !!enrollmentRequest.value);
@@ -126,15 +128,15 @@ const controller = shallowRef<AbortController>();
 const generating = computed(() => controller.value !== undefined);
 const progress = ref("");
 const error = ref("");
-const selectedSegmentId = ref("");
+const selectedSegmentId = ref(preview.value?.segments[0]?.id ?? "");
 const model = useNodeModelSelection(models, modelKey);
 const voices = computed(() => model.value?.voices ?? []);
 const source = computed<ScriptVoicePreviewSource | undefined>(() => {
   const choice = model.value;
-  const { document } = props;
-  const segments = document.segments.map(segment => ({ id: segment.id, text: segment.text.trim() }));
+  const { draft } = props;
+  const segments = draft.segments.map(segment => ({ id: segment.id, text: segment.text.trim() }));
   if (!segments.length || segments.some(segment => !segment.text)) return;
-  const version = [document.version, document.source, document.segments.map(segment => segment.revision)];
+  const version = [draft.revision];
   if (mode.value === "clone") {
     const profile = activeProfile.value;
     if (!profile || loadingProfiles.value) return;
@@ -166,7 +168,7 @@ watch(voices, (choices, previous) => {
 watch(source, (current, previous) => {
   if (JSON.stringify(current) === JSON.stringify(previous)) return;
   controller.value?.abort();
-  if (!current || !isScriptVoicePreviewCurrent(preview.value, current)) preview.value = undefined;
+  if ((current || !loadingModels.value && !loadingProfiles.value) && (!current || !isScriptVoicePreviewCurrent(preview.value, current))) preview.value = undefined;
 }, { flush: "sync" });
 
 watch(mode, kind => {
@@ -180,7 +182,7 @@ watch([mode, reference], ([kind, current]) => {
   enrollment.value = undefined;
   enrollmentConsent.value = false;
   if (kind === "clone" && current) void requestEnrollment("enrollmentStatus");
-});
+}, { immediate: true });
 
 async function cloneRequest<T>(path: string, body: unknown, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> {
   const response = await fetch("/api/ai/media/voiceClone/" + path, {
@@ -273,6 +275,7 @@ function voiceSelectionKey() {
 
 function getBatchVoice() {
   const snapshot = source.value;
+  const draftRevision = props.draft.revision;
   const choice = model.value;
   const binding = getPersistence?.();
   const key = voiceSelectionKey();
@@ -284,14 +287,31 @@ function getBatchVoice() {
       if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
       const draft = { ...snapshot, segments };
       if (existing && isScriptVoicePreviewCurrent(existing, draft)) return existing;
-      return synthesize(draft, choice, binding, signal, () => {
-        if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
-      });
+      if (controller.value) throw new Error("此配音节点正在生成，请稍后重试");
+      signal.throwIfAborted();
+      const current = new AbortController();
+      const cancel = () => current.abort(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
+      controller.value = current;
+      progress.value = "正在为混剪生成分段配音…";
+      try {
+        return await synthesize(draft, choice, binding, current.signal, () => {
+          if (voiceSelectionKey() !== key || props.draft.revision !== draftRevision) throw new Error("文案或音色已变化，请重新生成");
+        });
+      } finally {
+        signal.removeEventListener("abort", cancel);
+        if (controller.value === current) controller.value = undefined;
+      }
     },
   };
 }
 
-defineExpose({ voiceSelectionKey, getBatchVoice });
+function currentPreview() {
+  const result = preview.value;
+  return source.value && isScriptVoicePreviewCurrent(result, source.value) ? result : undefined;
+}
+
+defineExpose({ voiceSelectionKey, getBatchVoice, currentPreview });
 
 function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel | undefined,
   binding: NodePersistenceContext, signal: AbortSignal, onSegment: () => void) {
@@ -321,7 +341,7 @@ function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel |
 async function generatePreview() {
   const choice = model.value;
   const snapshot = source.value;
-  if (props.disabled || generating.value || !snapshot || (snapshot.voice.type === "preset" && !choice)) return;
+  if (generating.value || !snapshot || (snapshot.voice.type === "preset" && !choice)) return;
   const binding = getPersistence?.();
   if (!binding || !id) return showError(new Error("请先打开一个已保存的工作区画布"));
 
@@ -348,12 +368,14 @@ async function generatePreview() {
   }
 }
 
-onMounted(loadModels);
+onMounted(() => {
+  void loadModels();
+  if (mode.value === "clone") void loadProfiles(profileId.value);
+});
 onScopeDispose(() => {
   enrollmentRequest.value?.abort();
   controller.value?.abort();
   profileRequest.value?.abort();
-  preview.value = undefined;
 });
 </script>
 

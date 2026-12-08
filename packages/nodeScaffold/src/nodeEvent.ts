@@ -7,7 +7,7 @@ import type { NodeInputValue, NodeOutput } from "./values";
 export type NodeEventCallbacks = {
   delete: () => void | Promise<void>;
   save: (reason?: "reload" | "delete") => void | Promise<void>;
-  copy: () => Record<string, unknown> | Promise<Record<string, unknown>>;
+  copy: (destination?: "singleNode") => Record<string, unknown> | Promise<Record<string, unknown>>;
   canConnect: ValidConnectionFunc;
   [name: `input:${string}`]: (values: NodeInputValue[]) => void;
   [name: `output:${string}`]: (output: NodeOutput | undefined) => void;
@@ -60,9 +60,9 @@ export function useNodeEvent(nodeId = useNodeId(), canvas = useVueFlow()) {
 
   function emit(name: "delete"): Promise<void>;
   function emit(name: "save", reason?: "reload"): Promise<void>;
-  function emit(name: "copy"): Promise<Record<string, unknown>>;
+  function emit(name: "copy", destination?: "singleNode"): Promise<Record<string, unknown>>;
   function emit(name: "canConnect", ...args: Parameters<ValidConnectionFunc>): boolean;
-  function emit(...args: ["delete"] | ["save", "reload"?] | ["copy"] | ["canConnect", ...Parameters<ValidConnectionFunc>]) {
+  function emit(...args: ["delete"] | ["save", "reload"?] | ["copy", "singleNode"?] | ["canConnect", ...Parameters<ValidConnectionFunc>]) {
     const events = registry.get(nodeId);
     if (args[0] === "canConnect") {
       return [...events?.canConnect ?? []].every(callback => callback(args[1], args[2]) === true);
@@ -71,7 +71,7 @@ export function useNodeEvent(nodeId = useNodeId(), canvas = useVueFlow()) {
       return (async () => {
         const node = canvas.findNode(nodeId);
         const data: Record<string, unknown> = node?.data?.pendingTrim ? { pendingTrim: undefined } : {};
-        for (const callback of [...events?.copy ?? []]) Object.assign(data, await callback());
+        for (const callback of [...events?.copy ?? []]) Object.assign(data, await callback(args[1]));
         if (canvas.findNode(nodeId) !== node || registry.get(nodeId) !== events) throw new Error("节点已切换，请重新复制");
         return data;
       })();

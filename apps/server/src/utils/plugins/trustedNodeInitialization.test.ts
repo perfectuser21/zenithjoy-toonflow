@@ -1325,6 +1325,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       { role: "cta", text: "现在点开收纳清单，先整理一小块。" },
     ];
     const analysisScript = analysisSegments.map(segment => segment.text).join(" ");
+    const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
+    const shortAnalysis = [
+      { role: "hook", text: "三秒抓住注意力" },
+      { role: "pain", text: "你是否也被反复返工困扰" },
+    ];
     let analysisRequests = 0;
     gateway.get("/api/mashup/materials/productClips", (request, response, next) => {
       if (!allowBatchFixture) return next();
@@ -1408,6 +1413,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         } else if (payload.messages.some((message: { content: unknown }) =>
           typeof message.content === "string" && message.content.includes(analysisSegments[0]!.text))) {
           reply = ++analysisRequests === 1 ? analysisSegments : analysisSegments.slice(0, -1);
+        } else if (payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.includes(shortAnalysis[0]!.text))) {
+          reply = shortAnalysis;
         } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
@@ -1587,17 +1595,48 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2600, height: 3000 });
+    await generating.page.setViewport({ width: 4100, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const editorButton = (label: string) => generating.page.locator(
       `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}"]`,
     );
     const scriptInput = generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000);
-    const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
+    const rawDraft = scriptEditorNode + ' textarea[aria-label="未分段文案"]';
     const analysisResult = scriptEditorNode + ' [aria-label="文案分析结果"]';
     const analysisTitles = ["钩子", "痛点一", "痛点二", "痛点三", "痛点四", "痛点五", "CTA"];
+    type StageNode = { id: string; type: string; data: { label?: string; scriptSegment?: { id: string; text: string } } };
+    type StageEdge = { source: string; target: string; sourceHandle: string; targetHandle: string };
+    const stages = async (segmentCount: number) => waitForSaved(async () => {
+      const graph = JSON.parse(await readFile(canvas, "utf8")) as { nodes: StageNode[]; edges: StageEdge[] };
+      const segments = graph.nodes.filter(node => node.type === "remote-scriptSegmentNode");
+      const voice = graph.nodes.filter(node => node.type === "remote-scriptVoiceNode");
+      const mashup = graph.nodes.filter(node => node.type === "remote-scriptMashupNode");
+      if (segments.length !== segmentCount || segments.some(node => !node.data.scriptSegment)
+        || voice.length !== 1 || mashup.length !== 1) return;
+      return { segments, voice: voice[0]!, mashup: mashup[0]!, edges: graph.edges };
+    }, 15000);
+    const onCanvas = (nodeId: string) => `.vue-flow__node[data-id=${JSON.stringify(nodeId)}]`;
+    async function waitForPointerTarget(page: Awaited<ReturnType<typeof openCanvas>>["page"], selector: string) {
+      await page.waitForFunction(selector => {
+        const document = Reflect.get(globalThis, "document");
+        const target = document.querySelector(selector);
+        if (!target) return false;
+        const { x, y, width, height } = target.getBoundingClientRect();
+        return width > 0 && height > 0 && target.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }, { timeout: 10000 }, selector);
+    }
+    const segmentInput = (nodeId: string) => onCanvas(nodeId) + ' textarea[aria-label="段落文案"]';
     await scriptInput.fill(analysisScript);
     await editorButton("使用贴稿").click();
+    expect(await generating.page.$eval(rawDraft, element => Reflect.get(element, "value"))).toBe(analysisScript);
+    expect(await generating.page.$(scriptEditorNode + " .segments li")).toBeNull();
+    expect(await generating.page.$(scriptEditorNode + ' [aria-label="配音方式"]')).toBeNull();
+    expect(await generating.page.$(scriptEditorNode + ' [aria-label="文案混剪"]')).toBeNull();
+    expect(await generating.page.$eval(scriptEditorNode, element => {
+      const source = element.querySelector("details pre");
+      const edit = element.querySelector('textarea[aria-label="未分段文案"]');
+      return !!source && !!edit && source.getBoundingClientRect().top < edit.getBoundingClientRect().top;
+    })).toBe(true);
     await editorButton("分析文案").click();
     await generating.page.waitForSelector(analysisResult, { visible: true, timeout: 5000 });
     expect(await generating.page.$$eval(analysisResult + " article", cards => cards.map(card => ({
@@ -1609,16 +1648,25 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       return !!button && !!firstCard && button.getBoundingClientRect().bottom <= firstCard.getBoundingClientRect().top;
     })).toBe(true);
     expect(await generating.page.$eval(scriptEditorNode + " details pre", element => element.textContent)).toBe(analysisScript);
-    generating.page.once("dialog", dialog => void dialog.accept());
     await editorButton("应用分段").click();
-    expect(await generating.page.$$eval(scriptEditorNode + " .segments li", cards => cards.map(card => ({
-      title: card.querySelector("h3")?.textContent?.trim(), text: Reflect.get(card.querySelector("textarea")!, "value"),
-    })))).toEqual(analysisSegments.map((segment, index) => ({ title: analysisTitles[index], text: segment.text })));
+    const seven = await stages(7);
+    expect(seven.segments.map(node => ({ title: node.data.label, text: node.data.scriptSegment?.text })))
+      .toEqual(analysisSegments.map((segment, index) => ({ title: analysisTitles[index], text: segment.text })));
+    expect(seven.edges).toEqual(expect.arrayContaining([
+      ...seven.segments.map(node => expect.objectContaining({
+        source: node.id, sourceHandle: "segment", target: "scriptEditor", targetHandle: "segments",
+      })),
+      expect.objectContaining({ source: "scriptEditor", sourceHandle: "draft", target: seven.voice.id, targetHandle: "draft" }),
+      expect.objectContaining({ source: "scriptEditor", sourceHandle: "draft", target: seven.mashup.id, targetHandle: "draft" }),
+      expect.objectContaining({ source: seven.voice.id, sourceHandle: "dubbing", target: seven.mashup.id, targetHandle: "dubbing" }),
+    ]));
+    for (const [index, node] of seven.segments.entries()) {
+      expect(await generating.page.$eval(segmentInput(node.id), element => Reflect.get(element, "value"))).toBe(analysisSegments[index]!.text);
+    }
     await editorButton("分析文案").click();
     await generating.page.waitForSelector(scriptEditorNode + ' [role="alert"]', { visible: true, timeout: 5000 });
     expect(await generating.page.$(analysisResult)).toBeNull();
-    expect(await generating.page.$$eval(scriptEditorNode + " .segments textarea", fields => fields.map(field => Reflect.get(field, "value"))))
-      .toEqual(analysisSegments.map(segment => segment.text));
+    expect((await stages(7)).segments.map(node => node.id)).toEqual(seven.segments.map(node => node.id));
     expect(analysisRequests).toBe(2);
 
     await scriptInput.fill(originalScript);
@@ -1650,31 +1698,45 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(leftResized.textarea - originalBounds.textarea).toBeGreaterThan(80);
     generating.page.once("dialog", dialog => void dialog.accept());
     await editorButton("使用贴稿").click();
-    await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
-      { timeout: 5000 }, scriptEditorNode);
-    const scriptIds = await generating.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id")));
-    expect(scriptIds.every(id => id !== null)).toBe(true);
-    expect(new Set(scriptIds).size).toBe(scriptIds.length);
-    await generating.page.locator(scriptEditorNode + " .segments li:nth-child(2) textarea").fill("别再把时间浪费在反复返工上");
-    await generating.page.locator(scriptEditorNode + ' .segments li:nth-child(2) button[aria-label="上移段落"]').click();
+    await generating.page.waitForSelector(rawDraft, { visible: true, timeout: 5000 });
+    await editorButton("分析文案").click();
+    await generating.page.waitForSelector(analysisResult, { visible: true, timeout: 5000 });
+    await editorButton("应用分段").click();
+    const two = await stages(2);
+    expect(two.voice.id).toBe(seven.voice.id);
+    expect(two.mashup.id).toBe(seven.mashup.id);
+    const [hookNode, painNode] = two.segments;
+    if (!hookNode?.data.scriptSegment || !painNode?.data.scriptSegment) throw Error("缺少两个独立文案节点");
+    const scriptIds = [painNode.data.scriptSegment.id, hookNode.data.scriptSegment.id];
+    await generating.page.locator(segmentInput(painNode.id)).fill("别再把时间浪费在反复返工上");
+    await generating.page.locator(scriptEditorNode + " .segmentOrder summary").click();
+    await generating.page.locator(scriptEditorNode + ' button[aria-label="上移段落"]:not([disabled])').click();
     await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="保存画布"]`).click();
     const savedScript = await waitForSaved(async () => {
       const saved = await savedNodeData("scriptEditor");
-      return saved?.scriptEditor?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved.scriptEditor : undefined;
+      const draft = saved?.outputs?.draft?.value;
+      return draft?.segments?.[0]?.text === "别再把时间浪费在反复返工上" ? saved : undefined;
     });
-    expect(savedScript.originalText).toBe(originalScript);
-    expect(savedScript.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds.reverse());
-    const reopenedScript = await openCanvas();
-    await reopenedScript.page.waitForSelector(scriptEditorNode + " .segments li", { visible: true, timeout: 5000 });
-    expect(await reopenedScript.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id"))))
-      .toEqual(scriptIds);
+    expect(savedScript.scriptEditor.originalText).toBe(originalScript);
+    expect(savedScript.outputs.draft.value.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds);
+    async function openStagesCanvas() {
+      const session = await openCanvas();
+      await session.page.setViewport({ width: 4100, height: 3000 });
+      return session;
+    }
+    const reopenedScript = await openStagesCanvas();
+    await reopenedScript.page.waitForSelector(segmentInput(painNode.id), { visible: true, timeout: 5000 });
+    expect(await reopenedScript.page.$eval(segmentInput(painNode.id), node => Reflect.get(node, "value"))).toBe("别再把时间浪费在反复返工上");
+    expect(await reopenedScript.page.$eval(segmentInput(hookNode.id), node => Reflect.get(node, "value"))).toBe(shortAnalysis[0]!.text);
     expect(await reopenedScript.page.$eval(scriptEditorNode + " details pre", node => node.textContent)).toBe(originalScript);
     await reopenedScript.context.close();
-    const voiceModelSelector = scriptEditorNode + ' select[aria-label="配音模型"]';
-    const voiceSelector = scriptEditorNode + ' select[aria-label="预设音色"]';
-    const voicePlayback = scriptEditorNode + ' select[aria-label="分段试听"]';
-    const voiceButton = `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成分段试听" and not(@disabled)]`;
-    const player = scriptEditorNode + ' .voicePlayback audio';
+    const voiceNode = onCanvas(two.voice.id);
+    const productNode = onCanvas(two.mashup.id);
+    const voiceModelSelector = voiceNode + ' select[aria-label="配音模型"]';
+    const voiceSelector = voiceNode + ' select[aria-label="预设音色"]';
+    const voicePlayback = voiceNode + ' select[aria-label="分段试听"]';
+    const voiceButton = `xpath=//div[@data-id="${two.voice.id}"]//button[normalize-space(.)="生成分段试听" and not(@disabled)]`;
+    const player = voiceNode + ' .voicePlayback audio';
     const voiceSegments = async () => generating.page.$$eval(voicePlayback + " option", options => options.map(option => option.getAttribute("value")!));
     const listen = async (index: number, expectedDuration: number) => {
       const segmentIds = await voiceSegments();
@@ -1688,6 +1750,14 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       expect(await generating.page.$eval(player, element => element.getAttribute("src"))).toBeTruthy();
     };
     const createVoicePreview = async () => {
+      const trigger = await generating.page.waitForSelector(voiceButton, { visible: true, timeout: 10000 });
+      if (!trigger) throw Error("找不到分段试听按钮");
+      const clickTarget = await trigger.evaluate(button => {
+        const { left, top, width, height } = button.getBoundingClientRect();
+        const hit = button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2);
+        return { reachesButton: button.contains(hit), hitNode: hit?.closest(".vue-flow__node")?.getAttribute("data-id"), hitClass: hit?.className };
+      });
+      if (!clickTarget.reachesButton) throw Error(`分段试听按钮被遮挡：${JSON.stringify(clickTarget)}`);
       await generating.page.locator(voiceButton).setTimeout(12000).click();
       await generating.page.waitForSelector(voicePlayback, { visible: true, timeout: 18000 });
     };
@@ -1715,7 +1785,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(interruptedAudioReads).toBe(1);
     generating.page.off("request", interruptPreviewRead);
     await generating.page.setRequestInterception(false);
-    await generating.page.locator(scriptEditorNode + " .segments li:first-child textarea").fill("修改后再配音");
+    await generating.page.locator(segmentInput(painNode.id)).fill("修改后再配音");
     await waitPreviewRemoved();
     await createVoicePreview();
     expect(voiceRequests[2]).toEqual({ text: "修改后再配音", voice: "BV001_streaming" });
@@ -1728,27 +1798,27 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     ]);
     await listen(1, 0.85);
     console.info("SCRIPT_VOICE_PREVIEW_PASSED_IN_BROWSER", JSON.stringify({ requests: voiceRequests.length, orderedSegments: scriptIds.length }));
-    const voiceMode = scriptEditorNode + ' select[aria-label="配音方式"]';
-    const authorizedVoice = scriptEditorNode + ' select[aria-label="授权克隆音色"]';
+    const voiceMode = voiceNode + ' select[aria-label="配音方式"]';
+    const authorizedVoice = voiceNode + ' select[aria-label="授权克隆音色"]';
     await generating.page.select(voiceMode, "clone");
     await waitPreviewRemoved();
-    const referenceConsent = scriptEditorNode + ' div[aria-label="参考视频音色"] input[type="checkbox"]';
+    const referenceConsent = voiceNode + ' div[aria-label="参考视频音色"] input[type="checkbox"]';
     await generating.page.waitForSelector(referenceConsent, { visible: true, timeout: 8000 });
     expect(voiceReferenceRequests).toHaveLength(1);
     expect(await generating.page.$eval(referenceConsent, field => Reflect.get(field, "checked"))).toBe(false);
-    const referenceStart = scriptEditorNode + ' div[aria-label="参考视频音色"] button';
+    const referenceStart = voiceNode + ' div[aria-label="参考视频音色"] button';
     expect(await generating.page.$eval(referenceStart, field => Reflect.get(field, "disabled"))).toBe(true);
     expect(voiceEnrollmentStarts).toHaveLength(0);
     await generating.page.locator(referenceConsent).click();
     await generating.page.locator(referenceStart).click();
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("参考音色登记中"),
-    { timeout: 8000 }, scriptEditorNode);
+    { timeout: 8000 }, voiceNode);
     expect(voiceEnrollmentStarts).toEqual([sceneSource]);
     console.info("PASTED_SCRIPT_REFERENCE_VOICE_CONSENT_VERIFIED");
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes("这个工作区暂无可用的授权克隆音色"),
-    { timeout: 8000 }, scriptEditorNode);
+    { timeout: 8000 }, voiceNode);
     expect(cloneRequests).toHaveLength(0);
     approvedVoiceAvailable = true;
     await generating.page.select(voiceMode, "preset");
@@ -1764,14 +1834,37 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(cloneRequests).toEqual(["修改后再配音", "三秒抓住注意力"]);
     console.log("SCRIPT_MASHUP_AUTHORIZED_CLONE_CANVAS_VERIFIED");
 
+    await generating.page.evaluate(() => {
+      const browser = Reflect.get(globalThis, "window");
+      const messages: string[] = [];
+      Reflect.set(globalThis, "materialImportNotices", messages);
+      new browser.MutationObserver(() => {
+        for (const node of browser.document.querySelectorAll(".el-message__content")) {
+          if (node.textContent && !messages.includes(node.textContent)) messages.push(node.textContent);
+        }
+      }).observe(browser.document.body, { childList: true, subtree: true });
+    });
     for (const name of mashupAssetNames) {
-      await generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="从素材库选视频"]').setTimeout(10000).click();
-      const asset = `button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
-      await generating.page.locator(asset).setTimeout(10000).click();
-      await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
+      await generating.page.locator(`xpath=//div[@data-id="${two.mashup.id}"]//button[normalize-space(.)="从素材库选视频"]`).setTimeout(10000).click();
+      const asset = `.referenceAssetDialog button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
+      try {
+        await waitForPointerTarget(generating.page, asset);
+        const [assetRead] = await Promise.all([
+          generating.page.waitForResponse(response => {
+            const request = response.request();
+            return new URL(response.url()).pathname === "/api/assets/read" && request.resourceType() === "xhr";
+          }, { timeout: 10000 }),
+          generating.page.locator(asset).setTimeout(10000).click(),
+        ]);
+        expect(assetRead.status()).toBe(200);
+        await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
+      } catch (error) {
+        const messages = await generating.page.evaluate(() => Reflect.get(globalThis, "materialImportNotices"));
+        throw new Error(`选择混剪素材「${name}」失败，界面消息 ${JSON.stringify(messages)}`, { cause: error });
+      }
     }
-    const firstMaterial = scriptEditorNode + ' select[aria-label="第 1 段画面"]';
-    const secondMaterial = scriptEditorNode + ' select[aria-label="第 2 段画面"]';
+    const firstMaterial = productNode + ' select[aria-label="第 1 段画面"]';
+    const secondMaterial = productNode + ' select[aria-label="第 2 段画面"]';
     const materialOptions = await generating.page.$$eval(firstMaterial + " option", options => options.flatMap(option => {
       const value = Reflect.get(option, "value");
       return typeof value === "string" && value ? [{ value, label: option.textContent ?? "" }] : [];
@@ -1786,7 +1879,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(await generating.page.select(secondMaterial, available[1])).toEqual([available[1]]);
     const [renderResponse] = await Promise.all([
       generating.page.waitForResponse(response => new URL(response.url()).pathname === "/api/mashup/runs/render"),
-      generating.page.locator('xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]').setTimeout(8000).click(),
+      generating.page.locator(`xpath=//div[@data-id="${two.mashup.id}"]//button[normalize-space(.)="生成文案混剪成片" and not(@disabled)]`).setTimeout(8000).click(),
     ]);
     const renderReceipt = await renderResponse.json();
     expect(renderResponse.status()).toBe(200);
@@ -1796,15 +1889,15 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(renderReceipt.data.duration).toBeGreaterThan(1.35);
     expect(renderReceipt.data.duration).toBeLessThan(1.60);
     const persistedOutput = await waitForSaved(async () => {
-      const data = await savedNodeData("scriptEditor");
+      const data = await savedNodeData(two.mashup.id);
       return data?.outputs?.result?.value?.url === renderReceipt.data.path ? data : undefined;
     });
     expect(persistedOutput.scriptMashupCaptions.path).toBe(renderReceipt.data.captionsPath);
     const subtitles = (await readFile(join(project.directory, renderReceipt.data.captionsPath), "utf8"));
     expect(subtitles).toContain("修改后再配音");
     expect(subtitles).toContain("三秒抓住注意力");
-    const reopenedMashup = await openCanvas();
-    const renderedVideo = scriptEditorNode + ' video[aria-label="文案混剪成片"]';
+    const reopenedMashup = await openStagesCanvas();
+    const renderedVideo = productNode + ' video[aria-label="文案混剪成片"]';
     await reopenedMashup.page.waitForSelector(renderedVideo, { timeout: 10000 });
     expect(await reopenedMashup.page.$eval(scriptEditorNode + " .nodeSkeleton", node => node.clientWidth)).toBe(leftResized.width);
     await reopenedMashup.page.$eval(renderedVideo, async video => {
@@ -1825,7 +1918,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     console.log("SCRIPT_MASHUP_PRODUCT_CANVAS_E2E_VERIFIED", JSON.stringify(renderReceipt.data));
 
     allowBatchFixture = true;
-    const scriptModel = scriptEditorNode + ' select[aria-label="文案 AI 模型"]';
+    const scriptModel = productNode + ' select[aria-label="混剪文案 AI 模型"]';
     await generating.page.locator(scriptModel).click();
     const modelValue = JSON.stringify(["backgroundFixture", reviewModel]);
     await generating.page.waitForFunction((selector, value) =>
@@ -1835,10 +1928,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await generating.page.select(voiceMode, "preset");
     await createVoicePreview();
     const beforeBatchVoice = voiceRequests.length;
-    const planner = scriptEditorNode + " .mashupPlanner";
+    const planner = productNode + " .mashupPlanner";
     await generating.page.locator(planner + " summary").click();
     await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
-    const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
+    const scriptButton = (label: string) => `xpath=//div[@data-id="${two.mashup.id}"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
     const readClipsButton = scriptButton("读取已标注片段");
     try {
       const [clipsResponse] = await Promise.all([
@@ -1866,7 +1959,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       await generating.page.locator(scriptButton("生成全部 2 条成片")).click();
     };
     const waitBatch = async (mode: string, done: number, error?: string) => waitForSaved(async () => {
-      const data = await savedNodeData("scriptEditor");
+      const data = await savedNodeData(two.mashup.id);
       const batch = data?.scriptMashupBatches?.find((item: { mode: string }) => item.mode === mode);
       return batch?.variants.filter((variant: { output?: unknown }) => variant.output).length === done
         && (!error || batch.error?.includes(error)) ? batch : undefined;
@@ -1894,13 +1987,15 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const batchPaths = [...fixedScriptBatch.variants, ...finalBatch.variants].map(variant => variant.output.path);
     expect(new Set(batchPaths).size).toBe(4);
     for (const path of batchPaths) expect((await stat(join(project.directory, path))).size).toBeGreaterThan(1000);
-    const reopenedBatch = await openCanvas();
-    await reopenedBatch.page.waitForSelector(scriptEditorNode + ' .batchResults button', { timeout: 10000 });
-    expect(await reopenedBatch.page.$$eval(scriptEditorNode + " .batchResults button", buttons => buttons.length)).toBe(4);
+    const reopenedBatch = await openStagesCanvas();
+    await reopenedBatch.page.waitForSelector(productNode + ' .batchResults button', { timeout: 10000 });
+    expect(await reopenedBatch.page.$$eval(productNode + " .batchResults button", buttons => buttons.length)).toBe(4);
     await reopenedBatch.context.close();
     allowBatchFixture = false;
     console.info("SCRIPT_PRODUCT_BATCH_BROWSER_VERIFIED", JSON.stringify({ batchPaths, batchRenderRequests }));
 
+    await generating.page.setViewport({ width: 2600, height: 3000 });
+    await generating.page.locator('button[aria-label="适应视图"]').click();
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");
@@ -1937,7 +2032,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       await input.uploadFile(...files);
       await generating.page.waitForSelector(`xpath=//section[div/strong="${name}" and div/span="10 个片段" and ancestor::fieldset[not(@disabled)]]`, { timeout: 10000 });
     }
-    await generating.page.locator('xpath=//button[normalize-space(.)="生成成片" and not(@disabled)]').setTimeout(5000).click();
+    const generateMashup = generating.page.locator('xpath=//div[@data-id="mashup"]//button[normalize-space(.)="生成成片" and not(@disabled)]');
+    await waitForPointerTarget(generating.page, onCanvas("mashup") + " button.run:not([disabled])");
+    await generateMashup.setTimeout(5000).click();
     const downloadButton = 'xpath=//button[normalize-space(.)="下载 100 条成片 ZIP" and not(@disabled)]';
     const completed = await generating.page.waitForSelector(`${downloadButton} | //*[@role="alert" and ancestor::*[contains(@class,"mashupContent")]]`, { visible: true, timeout: 30000 });
     if (!completed || await completed.evaluate(element => element.tagName) !== "BUTTON") {
@@ -1994,7 +2091,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const afterDelete = await openCanvas();
     expect(await afterDelete.page.$$eval(`${resultSelector} option`, options => options.map(option => option.textContent))).toEqual(names.slice(1));
     await afterDelete.context.close();
-    await generating.page.locator('xpath=//button[normalize-space(.)="生成成片" and not(@disabled)]').click();
+    await generateMashup.click();
     await generating.page.waitForSelector(downloadButton, { visible: true, timeout: 15000 });
     clips[0] = (await savedNodeData("mashup")).mashup.batch.results[0];
     expect(clips[0]).toMatchObject({ name: firstResult.name, mimeType: "video/mp4" });
@@ -2182,6 +2279,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await reopened.context.close();
 
     const { page } = await openCanvas(downloads);
+    await page.setViewport({ width: 2600, height: 3000 });
+    await page.locator('button[aria-label="适应视图"]').click();
     expect(await page.$$eval(`${resultSelector} option`, options => options.map(option => option.textContent))).toEqual(names);
     await page.waitForFunction(selector => {
       const image = Reflect.get(globalThis, "document").querySelector(selector + ' img[alt="生成图片"]');
@@ -2249,6 +2348,30 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await page.waitForSelector('xpath=//*[@role="status" and normalize-space(.)="已删除列表中的成片，原文件保留"]', { visible: true });
     expect((await readFile(join(project.directory, clips[0]!.url))).equals(originals.get(clips[0]!.name)!)).toBe(true);
     expect((await readFile(join(project.directory, clips[1]!.url))).equals(originals.get(clips[1]!.name)!)).toBe(true);
+
+    await page.locator('button[aria-label="适应视图"]').click();
+    const painTitle = onCanvas(painNode.id) + " .titleBar";
+    const textBeforeCopy = (await savedNodeData(painNode.id)).scriptSegment.text;
+    await waitForPointerTarget(page, painTitle);
+    await page.locator(painTitle).click({ button: "right" });
+    const duplicatePosition = await page.waitForFunction(() => {
+      const document = Reflect.get(globalThis, "document");
+      for (const item of document.querySelectorAll('[role="menuitem"]')) {
+        if (item.textContent.trim() !== "创建副本") continue;
+        const rect = item.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        if (rect.width && rect.height && item.contains(document.elementFromPoint(x, y))) return { x, y };
+      }
+      return false;
+    }, { timeout: 8000 });
+    const duplicatePoint = await duplicatePosition.jsonValue();
+    if (!duplicatePoint) throw Error("看不到创建副本菜单");
+    await page.mouse.click(duplicatePoint.x, duplicatePoint.y);
+    const copy = (await stages(3)).segments.find(segment => segment.id !== painNode.id && segment.id !== hookNode.id)!;
+    expect(copy.data.scriptSegment?.id).not.toBe(painNode.data.scriptSegment.id);
+    await page.locator(segmentInput(copy.id)).fill("副本里的独立文案");
+    await waitForSaved(async () => (await savedNodeData(copy.id))?.scriptSegment?.text === "副本里的独立文案" ? true : undefined);
+    expect((await savedNodeData(painNode.id)).scriptSegment.text).toBe(textBeforeCopy);
 
     const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
     const { default: conf } = await import("../conf");
@@ -3001,7 +3124,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             return { status: response.status, body: await response.json() };
           }, customerProject.directory, videoWithoutAudio);
           expect(missingAudio).toMatchObject({ status: 422, body: { code: 422, message: "无法读取视频音轨，请确认视频含有口播" } });
-          const editedScript = ".scriptEditor .segments textarea";
+          const editedScript = '.scriptEditor textarea[aria-label="未分段文案"]';
           await tenantPage.locator(editedScript).setTimeout(15000).fill("这是用户改过的文案。");
           await tenantPage.locator('button[aria-label="适应视图"]').click();
           const overwritePrompts: string[] = [];
@@ -3015,7 +3138,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const extraction = await waitForSaved(async () => {
             const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
             const editors = saved.nodes.filter((node: { type: string }) => node.type === "remote-scriptEditorNode");
-            return editors[0]?.data.scriptEditor?.segments?.[0]?.text === "这是用户改过的文案。" ? { saved, editors } : undefined;
+            return editors[0]?.data.scriptRawDraft === "这是用户改过的文案。" ? { saved, editors } : undefined;
           });
           expect(extraction.editors).toHaveLength(1);
           expect(extraction.saved.edges).toEqual([expect.objectContaining({

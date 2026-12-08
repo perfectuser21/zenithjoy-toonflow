@@ -1,5 +1,5 @@
 import { z } from "@toonflow/nodes-scaffold/runtime";
-import type { ScriptSegment } from "./scriptDocument";
+import type { ScriptSegmentValue } from "@toonflow/nodes-scaffold/values";
 
 export const mashupShotSchema = z.object({
   id: z.string(),
@@ -12,14 +12,14 @@ export const mashupShotSchema = z.object({
 });
 export type MashupShot = z.infer<typeof mashupShotSchema>;
 export type MashupMode = "fixedScript" | "fixedMaterial";
-export type ScriptDraft = Pick<ScriptSegment, "id" | "text">[];
+export type ScriptDraft = Pick<ScriptSegmentValue, "id" | "text">[];
 
 export const indexedMashupClipSchema = z.object({
   id: z.uuid(), sourcePath: z.string(), startMs: z.number(), endMs: z.number(), description: z.string(), tags: z.array(z.string()),
 });
 export type IndexedMashupClip = z.infer<typeof indexedMashupClipSchema>;
 
-export function planMatchesDraft(shots: MashupShot[], segments: readonly Pick<ScriptSegment, "id" | "text">[]) {
+export function planMatchesDraft(shots: MashupShot[], segments: readonly Pick<ScriptSegmentValue, "id" | "text">[]) {
   return shots.length === segments.length && shots.every((shot, index) => shot.id === segments[index]?.id && shot.text === segments[index]?.text.trim());
 }
 

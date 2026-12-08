@@ -2,11 +2,31 @@ import type { Edge, Node, ViewportTransform } from "@vue-flow/core";
 import axios from "axios";
 import type useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
+import { scriptSegmentSchema } from "@toonflow/nodes-scaffold/values";
 
 type Files = ReturnType<typeof useWorkspaceFiles>;
 type CanvasFile = { toonflowCanvas: true; nodes: Node[]; edges: Edge[]; viewport: ViewportTransform };
 export type DocumentNode = { canvasPath: string; nodeId: string; label: string; nodeType?: string; parentNode?: string };
 export type DocumentNodeOptions = { canvasPath?: string; includeGroups?: boolean; signal?: AbortSignal; onError?: (path: string, error: unknown) => void };
+
+export function renewCopiedScriptSegments(nodes: readonly Node[]) {
+  const ids = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.type !== "remote-scriptSegmentNode") continue;
+    const segment = scriptSegmentSchema.safeParse(node.data?.scriptSegment);
+    if (!segment.success) continue;
+    const id = crypto.randomUUID();
+    ids.set(segment.data.id, id);
+    node.data.scriptSegment.id = id;
+    if (node.data.outputs?.segment) node.data.outputs.segment = { dataType: "SCRIPT_SEGMENT", value: { ...segment.data, id } };
+  }
+  if (!ids.size) return;
+  for (const node of nodes) {
+    const assignments = node.data?.scriptMaterialAssignments;
+    if (node.type !== "remote-scriptMashupNode" || !assignments || typeof assignments !== "object") continue;
+    node.data.scriptMaterialAssignments = Object.fromEntries(Object.entries(assignments).map(([id, path]) => [ids.get(id) ?? id, path]));
+  }
+}
 
 export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>) {
   // 复制产生新节点，不能继承原节点的供应商任务身份。

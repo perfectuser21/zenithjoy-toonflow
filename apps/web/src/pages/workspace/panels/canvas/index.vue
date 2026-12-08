@@ -183,7 +183,7 @@ import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
 import { loadNodeComponent } from "./loadNodeComponent";
 import { useCanvasHistory } from "./useCanvasHistory";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
-import { readCanvasFiles, remapNodeReferences } from "./canvasFiles";
+import { readCanvasFiles, remapNodeReferences, renewCopiedScriptSegments } from "./canvasFiles";
 import { referencedCanvasAssets } from "@/pages/workspace/canvasFile";
 import { readClipboardFiles, readClipboardText, writeClipboardImage } from "@/lib/clipboard";
 import nodeMenu from "./components/nodeMenu.vue";
@@ -250,6 +250,7 @@ const remoteNodeTypes = computed(() => [
 const priorityNodeTypes = computed(() => new Set([
   ...remoteNodeTypes.value,
   "remote-textNode", "remote-imageNode", "remote-audioNode", "remote-videoNode", "remote-scriptEditorNode",
+  "remote-scriptSegmentNode", "remote-scriptVoiceNode", "remote-scriptMashupNode",
 ]));
 let loadRequest = 0;
 const snapEnabled = ref(false);
@@ -397,7 +398,20 @@ async function selectAsset(entry: { name: string; path: string; type: string }) 
         const connection = assetConnection(created.type ?? "", selection, created);
         if (!connection) throw new Error("当前节点无法引用该素材");
         const width = created.dimensions.width || 360;
-        created.position.x = target.computedPosition.x - width - 80;
+        const height = created.dimensions.height || 230;
+        const x = target.computedPosition.x - width - 80;
+        let y = target.computedPosition.y;
+        const occupied = flow.getNodes.value.filter(node => node.id !== importedId)
+          .sort((left, right) => left.computedPosition.y - right.computedPosition.y);
+        for (const node of occupied) {
+          const left = node.computedPosition.x;
+          const top = node.computedPosition.y;
+          const bottom = top + (node.dimensions.height || 230);
+          if (left < x + width && x < left + (node.dimensions.width || 360) && top < y + height && y < bottom) {
+            y = bottom + 40;
+          }
+        }
+        created.position = { x, y };
         addEdges(connection);
         connected = true;
         finishAssetSelection({ source: importedId, sourceHandle: connection.sourceHandle });
@@ -1154,6 +1168,7 @@ async function pasteClipboardNode(position: { x: number; y: number }, command?: 
       }
       const ids = new Map(snapshot.nodes.map(node => [node.id, crypto.randomUUID()]));
       for (const node of snapshot.nodes) remapNodeReferences(node, ids);
+      renewCopiedScriptSegments(snapshot.nodes);
       const roots = snapshot.nodes.filter(node => !node.parentNode);
       const left = Math.min(...roots.map(node => node.position.x));
       const top = Math.min(...roots.map(node => node.position.y));
