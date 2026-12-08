@@ -1741,6 +1741,14 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       expect(await generating.page.$eval(player, element => element.getAttribute("src"))).toBeTruthy();
     };
     const createVoicePreview = async () => {
+      const trigger = await generating.page.waitForSelector(voiceButton, { visible: true, timeout: 10000 });
+      if (!trigger) throw Error("找不到分段试听按钮");
+      const clickTarget = await trigger.evaluate(button => {
+        const { left, top, width, height } = button.getBoundingClientRect();
+        const hit = button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2);
+        return { reachesButton: button.contains(hit), hitNode: hit?.closest(".vue-flow__node")?.getAttribute("data-id"), hitClass: hit?.className };
+      });
+      if (!clickTarget.reachesButton) throw Error(`分段试听按钮被遮挡：${JSON.stringify(clickTarget)}`);
       await generating.page.locator(voiceButton).setTimeout(12000).click();
       await generating.page.waitForSelector(voicePlayback, { visible: true, timeout: 18000 });
     };
@@ -1817,11 +1825,33 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(cloneRequests).toEqual(["修改后再配音", "三秒抓住注意力"]);
     console.log("SCRIPT_MASHUP_AUTHORIZED_CLONE_CANVAS_VERIFIED");
 
+    await generating.page.evaluate(() => {
+      const browser = Reflect.get(globalThis, "window");
+      const messages: string[] = [];
+      Reflect.set(globalThis, "materialImportNotices", messages);
+      new browser.MutationObserver(() => {
+        for (const node of browser.document.querySelectorAll(".el-message__content")) {
+          if (node.textContent && !messages.includes(node.textContent)) messages.push(node.textContent);
+        }
+      }).observe(browser.document.body, { childList: true, subtree: true });
+    });
     for (const name of mashupAssetNames) {
       await generating.page.locator(`xpath=//div[@data-id="${two.mashup.id}"]//button[normalize-space(.)="从素材库选视频"]`).setTimeout(10000).click();
-      const asset = `button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
-      await generating.page.locator(asset).setTimeout(10000).click();
-      await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
+      const asset = `.referenceAssetDialog button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
+      try {
+        const [assetRead] = await Promise.all([
+          generating.page.waitForResponse(response => {
+            const request = response.request();
+            return new URL(response.url()).pathname === "/api/assets/read" && request.resourceType() === "xhr";
+          }, { timeout: 10000 }),
+          generating.page.locator(asset).setTimeout(10000).click(),
+        ]);
+        expect(assetRead.status()).toBe(200);
+        await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
+      } catch (error) {
+        const messages = await generating.page.evaluate(() => Reflect.get(globalThis, "materialImportNotices"));
+        throw new Error(`选择混剪素材失败，界面消息 ${JSON.stringify(messages)}`, { cause: error });
+      }
     }
     const firstMaterial = productNode + ' select[aria-label="第 1 段画面"]';
     const secondMaterial = productNode + ' select[aria-label="第 2 段画面"]';
