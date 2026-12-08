@@ -1,5 +1,5 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" class="scriptEditorNode">
+  <nodeSkeleton v-bind="nodeProps" class="scriptEditorNode" resizeHorizontally>
     <div class="scriptEditor nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
       <section class="sourceSection">
         <label :for="id + '-paste'">手工贴稿</label>
@@ -686,11 +686,12 @@ onMounted(loadModels);
 .scriptEditorNode { width: 440px; }
 .scriptEditor {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 14px;
   font-size: 13px;
   section, .modelSection, .segmentHeader, .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; }
+  .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; grid-template-columns: minmax(0, 1fr); }
   .structurePreview ol { margin-block: 0; padding-inline-start: 24px; }
   .renderSection label { display: flex; align-items: center; gap: 8px; }
   .renderSection select { max-width: 75%; }
@@ -701,7 +702,7 @@ onMounted(loadModels);
   button:disabled { opacity: 0.5; }
   pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .segments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .segments li { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
+  .segments li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
   .suggestionArea { display: grid; gap: 5px; }
   .suggestionArea p, [role="status"], [role="alert"] { margin: 0; }
   [role="alert"] { color: var(--el-color-danger); }
