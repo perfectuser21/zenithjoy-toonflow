@@ -19,6 +19,11 @@
       <p v-else-if="sourceMismatch && videoValidationFailed" role="alert">暂时无法核对原视频。稿件仍保存在画布中。</p>
       <p v-else-if="sourceMismatch" role="alert">连接的视频来源已变化，请重新转写后继续编辑。旧稿仍保存在画布数据中，但不会用于当前来源。</p>
       <template v-if="document && !sourceMismatch">
+        <details open>
+          <summary>原稿对照</summary>
+          <pre>{{ document.originalText }}</pre>
+        </details>
+
         <section class="modelSection" aria-label="文案分析">
           <select v-model="model" :disabled="busy" aria-label="文案 AI 模型" @focus="loadModels">
             <option value="">选择 AI 模型</option>
@@ -42,17 +47,12 @@
           </ol>
         </section>
 
-        <details open>
-          <summary>原稿对照</summary>
-          <pre>{{ document.originalText }}</pre>
-        </details>
-
         <ol class="segments">
           <li v-for="(segment, index) in document.segments" :key="segment.id" :data-segment-id="segment.id">
             <h3>{{ segmentTitles[index] }}</h3>
             <div class="segmentHeader">
               <select :value="segment.role" :disabled="busy" aria-label="段落角色" @change="changeRole(segment.id, $event)">
-                <option v-for="role in roleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
+                <option v-for="role in segmentRoleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
               </select>
               <button type="button" :disabled="busy || index === 0" aria-label="上移段落" @click="moveScriptSegment(document!, segment.id, 'up')">↑</button>
               <button type="button" :disabled="busy || index === document.segments.length - 1" aria-label="下移段落" @click="moveScriptSegment(document!, segment.id, 'down')">↓</button>
@@ -154,6 +154,7 @@ import {
   updateScriptSegment,
   type ScriptDocument,
   type ScriptRole,
+  type ScriptSegmentRole,
   type ScriptSource,
 } from "./scriptDocument";
 
@@ -177,6 +178,7 @@ const roleLabels: Record<ScriptRole, string> = {
   cta: "行动号召",
 };
 const roleOptions = scriptRoles.map(value => ({ value, label: roleLabels[value] }));
+const segmentRoleOptions = [{ value: "unclassified", label: "未分类" } as const, ...roleOptions];
 const chineseDigits = "零一二三四五六七八九";
 
 function segmentOrdinal(count: number) {
@@ -187,9 +189,10 @@ function segmentOrdinal(count: number) {
   return `${tens > 1 ? chineseDigits[tens] : ""}十${units ? chineseDigits[units] : ""}`;
 }
 
-function roleTitles(segments: { role: ScriptRole }[]) {
+function roleTitles(segments: { role: ScriptSegmentRole }[]) {
   const counts = new Map<ScriptRole, number>();
-  return segments.map(({ role }) => {
+  return segments.map(({ role }, index) => {
+    if (role === "unclassified") return `段落${segmentOrdinal(index + 1)}`;
     const count = (counts.get(role) ?? 0) + 1;
     counts.set(role, count);
     const label = role === "cta" ? "CTA" : roleLabels[role];
@@ -493,12 +496,17 @@ async function suggestPain(id: string) {
 }
 
 function changeText(id: string, event: Event) { if (document.value) updateScriptSegment(document.value, id, { text: (event.target as HTMLTextAreaElement).value }); }
-function changeRole(id: string, event: Event) { if (document.value) updateScriptSegment(document.value, id, { role: (event.target as HTMLSelectElement).value as ScriptRole }); }
+function changeRole(id: string, event: Event) {
+  const field = event.target;
+  if (!document.value || !(field instanceof HTMLSelectElement)) return;
+  const option = segmentRoleOptions.find(({ value }) => value === field.value);
+  if (option) updateScriptSegment(document.value, id, { role: option.value });
+}
 function acceptSuggestion(id: string) { if (document.value) try { acceptScriptSuggestion(document.value, id); } catch (error) { showError(error); } }
 function removeSegment(id: string) { if (document.value) document.value.segments = document.value.segments.filter(segment => segment.id !== id); }
 function addSegment() {
   if (!document.value || document.value.segments.length >= 100) return showError(new Error("稿件最多 100 段"));
-  document.value.segments.push({ id: crypto.randomUUID(), role: scriptRoles[Math.min(document.value.segments.length, scriptRoles.length - 1)], text: "", revision: 0 });
+  document.value.segments.push({ id: crypto.randomUUID(), role: "unclassified", text: "", revision: 0 });
 }
 async function pickMaterial() {
   try { await selectNodeAsset?.(id, "materials"); }
