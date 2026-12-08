@@ -80,7 +80,7 @@ import {
 import { useNodeEvent } from "@toonflow/nodes-scaffold/nodeEvent";
 import { finishGroupDrag, getSelectionRoots, getSelectionTree } from "../selectionNodes";
 import { arrangeSelection, type ArrangeSelectionMode } from "../arrangeSelection";
-import { remapNodeReferences } from "../canvasFiles";
+import { remapNodeReferences, renewCopiedScriptSegments } from "../canvasFiles";
 
 const props = defineProps<{
   batchHistory: (action: () => Promise<void>) => Promise<void>;
@@ -185,6 +185,7 @@ async function duplicateNodes(selection: GraphNode[], signal: AbortSignal, withE
     target: ids.get(edge.target)!,
     selected: false,
   }));
+  renewCopiedScriptSegments(copies);
   flow.addNodes(copies);
   flow.addEdges(edges);
   return { ids, rootIds: roots.map(node => ids.get(node.id)!) };

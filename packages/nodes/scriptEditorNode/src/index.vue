@@ -84,7 +84,6 @@ import {
   useNode,
   useNodeInputs,
   useNodeModelSelection,
-  scriptSegmentTitles,
   type NodeAiModel,
   type NodeHandle,
   type NodeMediaValue,
@@ -95,12 +94,13 @@ import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { isBrowserAudioAsrSupported } from "@toonflow/nodes-scaffold/nodeAsr";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
+import { scriptSegmentTitles } from "@toonflow/node-shared/scriptSegments";
 import { transcribeOnServer } from "./scriptTranscription";
 import {
   createScriptDocument, parseScriptDocument, parseSuggestedSegments, type ScriptDocument, type ScriptSegment, type ScriptSource,
 } from "./scriptDocument";
 import {
-  orderScriptCards, reconcileScriptSegments, scriptDraftRevision, scriptMashupNodeType, scriptSegmentNodeType, scriptVoiceNodeType,
+  reconcileScriptSegments, scriptDraftRevision, scriptMashupNodeType, scriptSegmentNodeType, scriptVoiceNodeType,
 } from "./scriptGraph";
 
 defineOptions({
@@ -172,7 +172,7 @@ const orderedCards = computed(() => {
     const order = segmentData(card).scriptSegmentOrder;
     return [{ node: card, value: input.value, order: typeof order === "number" ? order : Number.MAX_SAFE_INTEGER }];
   });
-  return orderScriptCards(cards);
+  return [...new Map(cards.map(card => [card.node.id, card])).values()].sort((left, right) => left.order - right.order);
 });
 const hasSegmentGraph = computed(() => nodeData.scriptGraphSplit === true || orderedCards.value.length > 0);
 const draftText = computed(() => orderedCards.value.length

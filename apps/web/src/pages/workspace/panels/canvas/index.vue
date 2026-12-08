@@ -183,7 +183,7 @@ import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
 import { loadNodeComponent } from "./loadNodeComponent";
 import { useCanvasHistory } from "./useCanvasHistory";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
-import { readCanvasFiles, remapNodeReferences } from "./canvasFiles";
+import { readCanvasFiles, remapNodeReferences, renewCopiedScriptSegments } from "./canvasFiles";
 import { referencedCanvasAssets } from "@/pages/workspace/canvasFile";
 import { readClipboardFiles, readClipboardText, writeClipboardImage } from "@/lib/clipboard";
 import nodeMenu from "./components/nodeMenu.vue";
@@ -1168,6 +1168,7 @@ async function pasteClipboardNode(position: { x: number; y: number }, command?: 
       }
       const ids = new Map(snapshot.nodes.map(node => [node.id, crypto.randomUUID()]));
       for (const node of snapshot.nodes) remapNodeReferences(node, ids);
+      renewCopiedScriptSegments(snapshot.nodes);
       const roots = snapshot.nodes.filter(node => !node.parentNode);
       const left = Math.min(...roots.map(node => node.position.x));
       const top = Math.min(...roots.map(node => node.position.y));

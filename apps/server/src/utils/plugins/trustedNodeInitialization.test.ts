@@ -2268,6 +2268,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await reopened.context.close();
 
     const { page } = await openCanvas(downloads);
+    await page.setViewport({ width: 2600, height: 3000 });
+    await page.locator('button[aria-label="适应视图"]').click();
     expect(await page.$$eval(`${resultSelector} option`, options => options.map(option => option.textContent))).toEqual(names);
     await page.waitForFunction(selector => {
       const image = Reflect.get(globalThis, "document").querySelector(selector + ' img[alt="生成图片"]');
@@ -2335,6 +2337,14 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await page.waitForSelector('xpath=//*[@role="status" and normalize-space(.)="已删除列表中的成片，原文件保留"]', { visible: true });
     expect((await readFile(join(project.directory, clips[0]!.url))).equals(originals.get(clips[0]!.name)!)).toBe(true);
     expect((await readFile(join(project.directory, clips[1]!.url))).equals(originals.get(clips[1]!.name)!)).toBe(true);
+
+    await page.locator(onCanvas(painNode.id) + " .titleBar").click({ button: "right" });
+    await page.locator('xpath=//*[@role="menuitem" and normalize-space(.)="创建副本"]').click();
+    const copy = (await stages(3)).segments.find(segment => segment.id !== painNode.id && segment.id !== hookNode.id)!;
+    expect(copy.data.scriptSegment?.id).not.toBe(painNode.data.scriptSegment.id);
+    await page.locator(segmentInput(copy.id)).fill("副本里的独立文案");
+    await waitForSaved(async () => (await savedNodeData(copy.id))?.scriptSegment?.text === "副本里的独立文案" ? true : undefined);
+    expect((await savedNodeData(painNode.id)).scriptSegment.text).toBe("别再把时间浪费在反复返工上");
 
     const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
     const { default: conf } = await import("../conf");

@@ -22,6 +22,7 @@
     "./useNodeGeneration": "./src/useNodeGeneration.ts",
     "./useModelForm": "./src/useModelForm.ts",
     "./useAudioTranscription": "./src/useAudioTranscription.ts",
+    "./scriptSegments": "./src/scriptSegments.ts",
     "./scriptExtraction": "./src/scriptExtraction.ts",
     "./scriptVoiceSynthesis": "./src/scriptVoiceSynthesis.ts",
     "./videoProcessing": "./src/videoProcessing.ts",

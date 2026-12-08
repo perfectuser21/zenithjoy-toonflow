@@ -26,9 +26,10 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { IconFileText } from "@tabler/icons-vue";
 import {
-  getNodeModelIdentity, getNodeModelKey, nodeSkeleton, preferredCreativeTextModel, scriptRoleLabels,
+  getNodeModelIdentity, getNodeModelKey, nodeSkeleton, preferredCreativeTextModel,
   scriptSegmentRoles, scriptSegmentSchema, useNode, z, type NodeHandle, type ScriptSegmentValue,
 } from "@toonflow/nodes-scaffold/runtime";
+import { scriptRoleLabels } from "@toonflow/node-shared/scriptSegments";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 
 defineOptions({
