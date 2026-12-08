@@ -39,6 +39,7 @@ function workspaceRetryState(error: unknown) {
   const status = error.response?.status;
   const code = error.response?.data?.data?.code;
   if (status === 429 && code === "EUPLOADCAPACITY") return "waiting";
+  if (status === 400 && code === "EUPLOADINTERRUPTED") return "reconnecting";
   if (status === undefined && ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(error.code ?? "")) return "reconnecting";
   if (status !== undefined && ([502, 503, 504, 520, 522, 524].includes(status) || (status === 409 && code === "EBUSY"))) return "reconnecting";
 }
