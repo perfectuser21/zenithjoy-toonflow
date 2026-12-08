@@ -185,16 +185,21 @@ function createWorkspaceSkillTool(cwd: string): ToolDefinition {
     z.strictObject({ action: z.literal("create"), ...location, content: manifest }),
     z.strictObject({ action: z.literal("update"), ...location, content: manifest }),
   ]);
+  const parameters = z.strictObject({
+    action: z.enum(["list", "read", "create", "update"]), name: location.name.nullish(), path: location.path.nullable(), content: manifest.nullish(),
+  });
   return {
     name: "skillOperator",
     label: "项目 Skill 操作器",
-    description: "列出或读取当前项目 Skill。用户明确要求时，可以新建或更新项目内的 SKILL.md 和参考资料。新建时先保存包含 name 和 description 的 SKILL.md。",
-    parameters: z.toJSONSchema(z.strictObject({
-      action: z.enum(["list", "read", "create", "update"]), name: location.name.optional(), path: location.path, content: manifest.optional(),
-    }), { io: "input", target: "draft-07" }),
+    description: "操作当前项目的 Skill。list 只需 action；read 需要 name；create 和 update 需要 name 与 content，仅在用户明确要求时使用。path 默认为 SKILL.md，新建时先保存含 name 和 description 的 SKILL.md。",
+    parameters: z.toJSONSchema(parameters, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
     async execute(_id, params, signal) {
-      const request = schema.parse(params);
+      const { action, name, path, content } = parameters.parse(params);
+      const request = schema.parse(action === "list" ? { action } : {
+        action, name: name ?? undefined, path: path ?? undefined,
+        ...(action === "read" ? {} : { content: content ?? undefined }),
+      });
       signal?.throwIfAborted();
       const result = request.action === "list"
         ? skills.list("workspace").map(({ name, description, disableModelInvocation }) => ({ name, description, disableModelInvocation }))
@@ -209,20 +214,29 @@ function createWorkspaceSkillTool(cwd: string): ToolDefinition {
 export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true): Promise<ToolDefinition[]> {
   if (currentIdentity()?.role === "user") {
     const allowed = new Set(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "addNode", "connectNodes"]);
-    const tools: ToolDefinition[] = canvas ? canvasOperations.filter(operation => allowed.has(operation.name)).map(operation => ({
-      name: operation.name, label: operation.label, description: operation.name === "addNode"
-        ? "在当前画布新增节点。文本节点 type 为 remote-textNode，视频素材节点为 remote-videoNode，视频生成节点为 remote-videoGenerationNode；这些是完整类型名，不要使用 text 或 video。"
-        : operation.name === "connectNodes" ? "连接已保存画布中的节点。仅支持视频素材 video → 文本 in、视频素材 video → 视频生成 in、文本 text → 视频生成 in。" : operation.description,
-      parameters: z.toJSONSchema(operation.name === "addNode" ? canvasSchemas.addNode.extend({ type: z.enum(["remote-textNode", "remote-videoNode", "remote-videoGenerationNode"]) }) : operation.parameters, { io: "input", target: "draft-07" }),
-      executionMode: "sequential" as const,
-      async execute(_id, params, signal) {
-        const args = operation.parameters.parse(params) as Record<string, unknown>;
-        if (args.canvasId !== undefined && args.canvasId !== canvas.id) throw new Error("只能操作本次会话绑定的画布");
-        const callArgs = operation.name === "addNode" || operation.name === "connectNodes" ? args : { ...args, canvasId: canvas.id };
-        const result = await canvas.call({ name: operation.name, args: callArgs }, signal);
-        return { content: [{ type: "text" as const, text: JSON.stringify({ source: "客户端画布回传，未由服务端核验或证明保存", data: result ?? null }) }], details: result };
-      },
-    })) : [];
+    const tools: ToolDefinition[] = canvas ? canvasOperations.filter(operation => allowed.has(operation.name)).map((operation): ToolDefinition => {
+      const schema = operation.name === "addNode"
+        ? canvasSchemas.addNode.extend({ type: z.enum(["remote-textNode", "remote-videoNode", "remote-videoGenerationNode"]) }) : operation.parameters;
+      const parameters = z.toJSONSchema(schema, { io: "input", target: "draft-07" });
+      // 工作区助手绑定在当前对话的画布，模型不负责填写画布 ID。
+      if (parameters.properties) delete parameters.properties.canvasId;
+      return {
+        name: operation.name, label: operation.label, description: operation.name === "addNode"
+          ? "在当前画布新增节点。文本节点 type 为 remote-textNode，视频素材节点为 remote-videoNode，视频生成节点为 remote-videoGenerationNode；这些是完整类型名，不要使用 text 或 video。"
+          : operation.name === "connectNodes" ? "连接已保存画布中的节点。仅支持视频素材 video → 文本 in、视频素材 video → 视频生成 in、文本 text → 视频生成 in。"
+            : operation.name === "getCanvas" ? "读取本次会话绑定的画布概览。直接传空对象 {} 读取首页。需要节点类型时设置 include 为 ['nodeTypes']。续页时保留原查询参数并填写上次返回的 nextCursor。"
+              : operation.description,
+        parameters,
+        executionMode: "sequential",
+        async execute(_id, params, signal) {
+          const args = schema.parse(params) as Record<string, unknown>;
+          if (args.canvasId !== undefined && args.canvasId !== canvas.id) throw new Error("只能操作本次会话绑定的画布");
+          const callArgs = operation.name === "addNode" || operation.name === "connectNodes" ? args : { ...args, canvasId: canvas.id };
+          const result = await canvas.call({ name: operation.name, args: callArgs }, signal);
+          return { content: [{ type: "text", text: JSON.stringify({ source: "客户端画布回传，未由服务端核验或证明保存", data: result ?? null }) }], details: result };
+        },
+      };
+    }) : [];
     if (question) {
       const schema = z.object({ title: z.string().trim().min(1).max(100), question: z.string().trim().min(1).max(4000), options: z.array(z.string().trim().min(1).max(300)).max(8).optional() });
       tools.push({ name: "askUser", label: "提问器", description: "向用户提问并等待回答。", parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }), executionMode: "sequential",
