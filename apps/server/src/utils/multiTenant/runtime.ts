@@ -211,7 +211,9 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
     res.locals.backgroundReadOnly = backgroundReadOnly;
     res.locals.backgroundAllowNew = backgroundBeta || backgroundProduction && productionRequested;
   }
-  if (user.role === "admin") return runWithIdentity(user, next);
+  const autoDlOperator = process.env.TOONFLOW_AUTODL_H3 === "1" && user.id === process.env.TOONFLOW_AUTODL_H3_OPERATOR_ID
+    && (path === "/api/ai/media/autodl" || path.startsWith("/api/ai/media/autodl/"));
+  if (user.role === "admin" || autoDlOperator) return runWithIdentity(user, next);
   const fileRoute = path.startsWith("/api/workspaces/") && path !== "/api/workspaces/files/reveal" && path !== mashupPromotionPath;
   const settingsRoute = path === "/api/settings/get" && req.method === "GET" || path === "/api/settings/save" && req.method === "PUT";
   const isolatedTrim = canAccessTrimRoute(path, req.method);
