@@ -1595,7 +1595,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       readStatus: 206, range: "bytes 209715199-209715199/209715200",
     });
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
-    await generating.page.setViewport({ width: 2600, height: 3000 });
+    await generating.page.setViewport({ width: 4100, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const editorButton = (label: string) => generating.page.locator(
       `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}"]`,
@@ -1874,7 +1874,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     console.log("SCRIPT_MASHUP_PRODUCT_CANVAS_E2E_VERIFIED", JSON.stringify(renderReceipt.data));
 
     allowBatchFixture = true;
-    const scriptModel = productNode + ' select[aria-label="文案 AI 模型"]';
+    const scriptModel = productNode + ' select[aria-label="混剪文案 AI 模型"]';
     await generating.page.locator(scriptModel).click();
     const modelValue = JSON.stringify(["backgroundFixture", reviewModel]);
     await generating.page.waitForFunction((selector, value) =>
@@ -1950,6 +1950,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     allowBatchFixture = false;
     console.info("SCRIPT_PRODUCT_BATCH_BROWSER_VERIFIED", JSON.stringify({ batchPaths, batchRenderRequests }));
 
+    await generating.page.setViewport({ width: 2600, height: 3000 });
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");
