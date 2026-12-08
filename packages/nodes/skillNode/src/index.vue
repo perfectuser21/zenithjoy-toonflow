@@ -58,11 +58,15 @@ import { useNode as useFlowNode, useVueFlow, type Edge, type Node } from "@vue-f
 import { ElButton, ElInput, ElOption, ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
 import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
-import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, preferredCreativeTextModel, useNode, useNodeInputs, useNodeModelSelection, z, type NodeAiModel, type NodeData, type NodeOutputs } from "@toonflow/nodes-scaffold/runtime";
+import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, preferredCreativeTextModel, useNode, useNodeInputs, useNodeModelSelection, z, type NodeAiModel, type NodeData, type NodeHandle, type NodeOutputs } from "@toonflow/nodes-scaffold/runtime";
 
 defineOptions({
   inheritAttrs: false,
   icon: IconSparkles,
+  handles: [
+    { id: "in", type: "target", dataType: "STRING", label: "文本输入" },
+    { id: "text", type: "source", dataType: "STRING", label: "文本输出" },
+  ] satisfies NodeHandle[],
 });
 
 const workspaceSkillSchema = z.object({
@@ -79,11 +83,10 @@ const workspaceSkill = computed(() => parsedSkill.value.data);
 const textPort = (index: number) => `card${index + 1}`;
 const { id, node, nodeProps, outputs, ai, files } = useNode<NodeOutputs>({
   label: "Skill",
-  handles: [
+  handles: workspaceSkill.value ? [
     { id: "in", type: "target", dataType: "STRING", label: "文本输入" },
-    ...(workspaceSkill.value?.outputTitles.map((label, index) => ({ id: textPort(index), type: "source" as const, dataType: "STRING", label }))
-      ?? [{ id: "text", type: "source" as const, dataType: "STRING", label: "文本输出" }]),
-  ],
+    ...workspaceSkill.value.outputTitles.map((label, index) => ({ id: textPort(index), type: "source" as const, dataType: "STRING", label })),
+  ] : undefined,
   outputs: workspaceSkill.value ? {} : { text: { dataType: "STRING", value: "" } },
   onModelsChanged: () => loadModels(),
 });
