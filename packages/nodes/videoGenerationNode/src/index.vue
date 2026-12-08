@@ -65,6 +65,13 @@
           <span v-if="wanReferenceDurationHint && !frameMode">视频、音频各合计最多 15 秒</span>
         </div>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
+        <div v-if="autoDlAvailable" class="referenceHint">
+          <el-button size="small" text :disabled="generating || deleting || pendingRecovery" @click="openAutoDl">
+            {{ autoDlStatus.connected ? '管理 AutoDL 连接' : '连接 AutoDL GPU' }}
+          </el-button>
+          <span v-if="autoDlStatus.connected">{{ autoDlStatus.gpu }}</span>
+          <span v-else-if="isAutoDlModel">生成前请连接已开机的实例</span>
+        </div>
         <div class="promptFooter">
           <el-select
             :modelValue="selectedModel ? data.model : ''"
@@ -108,14 +115,15 @@
               class="sendButton"
               :icon="generating ? IconPlayerStop : IconArrowUp"
               :disabled="cancelling || deleting || uploading || hasPendingTrim || (!generating && !pendingRecovery && (!generationPrompt || !selectedModel))"
-              :title="generating ? '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
-              :aria-label="generating ? '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
+              :title="generating ? isAutoDlModel ? '停止等待' : '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
+              :aria-label="generating ? isAutoDlModel ? '停止等待' : '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
               @click="generating ? generationState.cancel().catch(error => showNodeError(error, '停止生成失败')) : startGeneration().catch((error) => showNodeError(error, '视频生成失败'))" />
           </div>
         </div>
       </el-card>
     </template>
   </nodeSkeleton>
+  <autoDlConnection v-if="autoDlVisible" v-model="autoDlVisible" :connection="autoDlStatus" @change="setAutoDlConnection" />
   <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="generating || deleting || uploading || (pendingRecovery && !hasPendingTrim)" />
   <videoBackground v-if="backgroundVisible" v-model="backgroundVisible" :file="outputFile" :src="previewUrl" :disabled="generating || deleting || uploading" />
 </template>
@@ -141,6 +149,8 @@ import referenceItem from "@toonflow/node-shared/referenceItem";
 import mediaHistory from "@toonflow/node-shared/mediaHistory";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
 import generationSettings from "./components/generationSettings.vue";
+import autoDlConnection from "./components/autoDlConnection.vue";
+import { requestAutoDl, type AutoDlStatus } from "./components/autoDlRequest";
 
 defineOptions({
   inheritAttrs: false,
@@ -168,6 +178,35 @@ data.value.other ??= {};
 const { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences();
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelsLoading = ref(false);
+const autoDlAvailable = ref(false);
+const autoDlVisible = ref(false);
+const autoDlStatus = shallowRef<AutoDlStatus>({ connected: false });
+const autoDlModel: NodeMediaModel = {
+  providerId: "autoDl", providerLabel: "AutoDL", modelId: "minimaxH3Ref2va", label: "MiniMax H3 · 自租 GPU",
+  type: "video", audio: true, mode: ["singleImage"],
+  imageRatios: ["16:9", "9:16"],
+  durationResolutionMap: [{ duration: Array.from({ length: 13 }, (_, index) => index + 3), resolution: ["480P"] }],
+};
+const isAutoDlModel = computed(() => data.value.model === getNodeModelKey(autoDlModel));
+
+async function refreshAutoDl() {
+  try { autoDlStatus.value = await requestAutoDl<AutoDlStatus>("", undefined, AbortSignal.timeout(5000)); }
+  catch { return; }
+  if (disposed) return;
+  autoDlAvailable.value = true;
+  if (!models.value.some(item => item.providerId === autoDlModel.providerId)) models.value = [...models.value, autoDlModel];
+}
+
+function openAutoDl() {
+  autoDlVisible.value = true;
+  void refreshAutoDl();
+}
+
+function setAutoDlConnection(status: AutoDlStatus) {
+  autoDlStatus.value = status;
+  if (status.connected) data.value.model = getNodeModelKey(autoDlModel);
+  window.dispatchEvent(new Event("toonflow:autodl-connection-changed"));
+}
 const uploading = ref(false);
 const hasPendingTrim = computed(() => Boolean((node.data as typeof node.data & { pendingTrim?: unknown }).pendingTrim));
 const fileInput = ref<HTMLInputElement>();
@@ -332,12 +371,15 @@ const previewUrl = files.useFileUrl(
 
 onMounted(() => {
   window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
+  window.addEventListener("toonflow:autodl-connection-changed", refreshAutoDl);
+  void refreshAutoDl();
   window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
   void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
 });
 onScopeDispose(() => {
   disposed = true;
   window.removeEventListener("toonflow:plugin-installed", refreshProviderModels);
+  window.removeEventListener("toonflow:autodl-connection-changed", refreshAutoDl);
   window.removeEventListener("toonflow:provider-config-changed", refreshProviderModels);
   generationController?.abort();
 });
@@ -383,7 +425,7 @@ function loadModels() {
   modelsLoading.value = true;
   modelsRequest = ai.getMediaModels().then((items) => {
     if (disposed || generating.value || deleting.value) return;
-    models.value = items.filter((item) => item.type === "video");
+    models.value = [...items.filter((item) => item.type === "video"), ...(autoDlAvailable.value ? [autoDlModel] : [])];
     // ACT: 只给空配置选默认模型，保留暂时不可用的旧选择及其参数。
     if (!data.value.model) {
       const first = modelGroups.value[0]?.models[0];
@@ -431,6 +473,14 @@ async function startGeneration() {
     .list()
     .then(({ directory }) => {
       controller.signal.throwIfAborted();
+      if (choice.providerId === autoDlModel.providerId) {
+        const image = input.images?.[0];
+        if (!image || input.images?.length !== 1 || input.videos?.length || input.audios?.length) throw new Error("自租 GPU 版需要一张参考图");
+        return requestAutoDl<{ path: string; mimeType: string }>("/generate", {
+          directory, outputDirectory: input.outputDirectory, prompt: input.prompt, image,
+          ratio: input.ratio, duration: input.duration,
+        }, controller.signal).then(result => [result]);
+      }
       return generationState.generate("video", { ...input, directory }, controller.signal);
     })
     .then(([result]) => {
@@ -438,7 +488,7 @@ async function startGeneration() {
       if (!result) throw new Error("供应商未返回视频");
       if (hasPendingTrim.value) throw new Error("请先恢复未完成的截取；生成结果已保留");
       outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
-    }))
+    }), { transient: choice.providerId === autoDlModel.providerId })
     .catch((error) => showNodeError(error, "视频生成失败"))
     .finally(() => {
       generationController = undefined;

@@ -148,7 +148,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     catch (error) { task.applied = applied; throw error; }
   }
 
-  async function execute<T>(action: () => Promise<T>): Promise<T> {
+  async function execute<T>(action: () => Promise<T>, finishPersistedTask = true): Promise<T> {
     if (cancelling.value) throw new Error("任务正在取消，请稍后重试");
     if (generating.value) throw new Error("节点正在生成，请等待完成");
     const controller = executionController = new AbortController();
@@ -156,7 +156,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     error.value = "";
     try {
       const result = await action();
-      await finish(AbortSignal.any([lifetime.signal, controller.signal]));
+      if (finishPersistedTask) await finish(AbortSignal.any([lifetime.signal, controller.signal]));
       status.value = "succeeded";
       return result;
     } catch (failure) {
@@ -195,9 +195,9 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     return recovering;
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, options: { transient?: boolean } = {}) {
     if (needsRecovery()) return resume();
-    return execute(action);
+    return execute(action, !options.transient);
   }
 
   async function cancelGeneration(persist = true) {
