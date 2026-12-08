@@ -101,7 +101,7 @@ import axios from "axios";
 import { t } from "@toonflow/i18n/vue";
 import { ElMessage, ElTree, type InputInstance, type TreeNodeData } from "element-plus";
 import { IconChevronRight, IconDots, IconEye, IconFile, IconFolder, IconFolderOpen, IconFolderPlus, IconMusic, IconPhoto, IconSearch, IconUpload, IconVideo, IconX } from "@tabler/icons-vue";
-import type { NodeOutput } from "@toonflow/nodes-scaffold/values";
+import { isScriptNodeOutput, type NodeOutput, type ScriptNodeOutput } from "@toonflow/nodes-scaffold/values";
 import { mentionAssetType } from "@toonflow/server/agent/mentionSources";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import { startAssetDrag } from "../canvasDrop";
@@ -113,7 +113,7 @@ import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 
 type AssetEntry = { name: string; path: string; type: "file" | "directory"; children?: AssetEntry[]; draft?: boolean };
-type AssetOutput = { label: string; output: Exclude<NodeOutput, { dataType: "VIDEO_BATCH" }> };
+type AssetOutput = { label: string; output: Exclude<NodeOutput, { dataType: "VIDEO_BATCH" } | ScriptNodeOutput> };
 
 const props = defineProps<{ directory?: string; expanded?: boolean; canSelect?: (entry: AssetEntry) => boolean; selecting?: boolean }>();
 const emit = defineEmits<{ select: [entry: AssetEntry] }>();
@@ -333,7 +333,7 @@ async function createAssetFolder(parent: string, name: string) {
 }
 
 async function openSave(label: string, items: { label: string; output: NodeOutput }[]) {
-  outputs.value = items.flatMap<AssetOutput>(({ label, output }) => output.dataType === "VIDEO_BATCH"
+  outputs.value = items.flatMap<AssetOutput>(({ label, output }) => isScriptNodeOutput(output) ? [] : output.dataType === "VIDEO_BATCH"
     ? output.value.map(({ name, url, mimeType }) => ({ label: name, output: { dataType: "VIDEO", value: { url, mimeType } } }))
     : [{ label, output }]);
   selectedOutput.value = 0;

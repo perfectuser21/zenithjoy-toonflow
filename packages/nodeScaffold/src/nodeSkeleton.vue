@@ -201,7 +201,7 @@ import type { DropdownInstance } from "element-plus";
 import { validateConnection } from "./connection";
 import { useNodeEvent } from "./nodeEvent";
 import type { NodeConnectionFeedback, NodeData, NodeHandle } from "./connection";
-import type { NodeOutput } from "./values";
+import { isScriptNodeOutput, type NodeOutput } from "./values";
 import type { NodeDocumentContext } from "./nodeDocument";
 
 defineOptions({ inheritAttrs: false });
@@ -534,7 +534,7 @@ const saveNodeToAssets = inject<((label: string, outputs: { label: string; outpu
 const assetOutputs = computed(() =>
   props.handles.flatMap((handle) => {
     const output = props.outputs[handle.id];
-    if (handle.type !== "source" || !output || (output.dataType === "STRING" && !output.value.trim())) return [];
+    if (handle.type !== "source" || !output || isScriptNodeOutput(output) || (output.dataType === "STRING" && !output.value.trim())) return [];
     return [{ label: handle.label ?? handle.id, output }];
   })
 );
