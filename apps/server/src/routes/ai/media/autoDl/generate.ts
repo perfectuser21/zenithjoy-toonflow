@@ -36,13 +36,14 @@ export default Router().post("/", autoDlAccess, async (req, res) => {
   const controller = new AbortController();
   const close = () => controller.abort();
   const id = randomUUID();
+  const owner = requestIdentity(req)!.id;
   res.once("close", close);
   res.set({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
   res.flushHeaders();
   const heartbeat = setInterval(() => { if (!res.destroyed && !res.writableNeedDrain) res.write("\n"); }, 15000);
   try {
     const media = await readH3Media(root, input.mode, input, controller.signal);
-    const video = await generateAutoDl(requestIdentity(req)!.id, {
+    const video = await generateAutoDl(owner, {
       prompt: input.prompt, mode: input.mode, media, referenceOrder: input.referenceOrder,
       ratio: input.ratio, duration: input.duration, id, signal: controller.signal,
     });
@@ -57,6 +58,10 @@ export default Router().post("/", autoDlAccess, async (req, res) => {
     } finally { release(); }
     res.write(JSON.stringify(success({ path, mimeType: "video/mp4" })));
   } catch (error) {
+    const failure = error as { autoDlStep?: string; status?: number } | null;
+    if (failure?.autoDlStep) console.warn(JSON.stringify({
+      event: "autoDlH3TransportFailure", requestId: id, owner, step: failure.autoDlStep, status: failure.status,
+    }));
     if (!res.destroyed) res.write(JSON.stringify(errorFromCause(error)));
   } finally {
     clearInterval(heartbeat);
