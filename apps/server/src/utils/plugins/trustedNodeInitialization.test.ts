@@ -74,9 +74,9 @@ test("the workspace assistant lists Skills and reads the canvas bound to the con
         });
         await assert.rejects(() => workflow.execute("missing", { skillName: "another-project", sourceText: "验收样稿" }), /技能不存在|Skill does not exist/);
         const overview = tools.find(tool => tool.name === "getCanvas");
-        assert(!Object.hasOwn(overview.parameters.properties, "canvasId"));
+        assert.deepEqual(overview.parameters.properties, {});
         const result = await overview.execute("overview", {});
-        assert.deepEqual(result.details, { name: "getCanvas", args: { canvasId, limit: 30 } });
+        assert.deepEqual(result.details, { name: "getCanvas", args: { canvasId, include: ["nodeTypes"], limit: 100 } });
         await assert.rejects(() => overview.execute("other", { canvasId: "another.json" }));
       });
     `], { cwd: serverDirectory, timeout: 10000, env: { ...process.env, TOONFLOW_DATA_DIR: root } });
