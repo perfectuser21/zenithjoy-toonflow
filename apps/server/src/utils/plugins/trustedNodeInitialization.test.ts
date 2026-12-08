@@ -2091,9 +2091,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await painSkillRun.click();
     await generating.page.waitForFunction(() =>
       Reflect.get(globalThis, "document").querySelector('[data-id="painSkill"] [role="status"]')?.textContent?.includes("已保留当前内容"), { timeout: 6000 });
-    const reopenedPainCards = await openCanvas();
+    const reopenedPainCards = await newPage(undefined, "member");
+    await reopenedPainCards.page.goto(`${origin}/#/workspace`, { waitUntil: "domcontentloaded" });
     for (const card of savedCards) await reopenedPainCards.page.waitForSelector(`.vue-flow__node[data-id="${card.id}"]`, { timeout: 6000 });
     await reopenedPainCards.context.close();
+    await generating.page.locator('button[aria-label="适应视图"]').click();
 
     let normalizations = 0;
     generating.page.on("request", request => {
