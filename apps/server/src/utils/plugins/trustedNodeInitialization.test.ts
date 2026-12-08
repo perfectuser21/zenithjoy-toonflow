@@ -2836,14 +2836,15 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
           delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
-          await tenantPage.waitForFunction(() => {
+          await tenantPage.waitForFunction(`(() => {
             const player = document.querySelector('[data-id="uploadForScript"] video');
             return player instanceof HTMLVideoElement && player.readyState >= player.HAVE_CURRENT_DATA;
-          }, { timeout: 8000 });
+          })()`, { timeout: 8000 });
           expect(await tenantPage.$eval('[data-id="uploadForScript"] .scriptAction button', button => {
             const { left, top, width, height } = button.getBoundingClientRect();
             const player = button.closest(".videoContent")?.querySelector(".videoPlayer")?.getBoundingClientRect();
-            return Boolean(player && top >= player.bottom && button.contains(document.elementFromPoint(left + width / 2, top + height / 2)));
+            const hit = button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2);
+            return Boolean(player && top >= player.bottom && button.contains(hit));
           })).toBe(true);
           await extractScript.click();
           await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="alert" and contains(.,"服务器尚未配置本地语音识别")]', { timeout: 6000 });
