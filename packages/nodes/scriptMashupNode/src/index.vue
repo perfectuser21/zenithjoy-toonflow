@@ -96,7 +96,7 @@ nodeData.workspaceScoped = true;
 const inputs = useNodeInputs();
 const getPersistence = useNodePersistence();
 const voiceRuntimes = useScriptVoiceRuntimes();
-const selectNodeAsset = inject<(targetId: string, targetHandleId: string) => Promise<unknown>>("selectNodeAsset");
+const selectNodeAsset = inject<((targetId: string, targetHandleId: string) => Promise<unknown>) | undefined>("selectNodeAsset", undefined);
 const draft = computed(() => {
   const values = inputs.getTargetValues(id, "draft");
   const input = values[0];
@@ -351,7 +351,13 @@ async function renderDraft() {
   const voice = voiceRuntime.value;
   const voiceKey = batchVoiceKey.value;
   if (busy.value || !canRender.value || !current || !binding || !voiceKey) return;
-  const assignments = materialAssignments.value;
+  const timeline = current.segments.map((segment, index) => ({
+    id: segment.id, text: shots?.[index]?.text ?? segment.text.trim(),
+    videoPath: shots?.[index]?.videoPath ?? materialAssignments.value[segment.id]!,
+    videoRange: shots?.[index]?.videoRange, videoRevision: shots?.[index]?.videoRevision,
+  }));
+  const alternate = !!shots && !planMatchesDraft(shots, current.segments);
+  const currentDubbing = dubbing.value;
   const signal = new AbortController();
   controller.value = signal;
   status.value = "正在生成混剪成片";
@@ -359,18 +365,16 @@ async function renderDraft() {
   function ensureCurrent() {
     signal.signal.throwIfAborted();
     const latest = getPersistence?.();
+    const changedMaterial = !shots && timeline.some(({ id, videoPath }) => materialAssignments.value[id] !== videoPath
+      || !connectedMaterials.value.some(asset => asset.url === videoPath));
     if (latest?.directory !== binding?.directory || latest?.canvasPath !== binding?.canvasPath
       || draft.value?.revision !== current?.revision || voiceRuntime.value !== voice || batchVoiceKey.value !== voiceKey
-      || materialAssignments.value !== assignments || readyPlannedShots.value !== shots) throw new Error("当前文案、配音或素材已变化，请重新生成");
+      || readyPlannedShots.value !== shots || changedMaterial || !alternate && dubbing.value !== currentDubbing) {
+      throw new Error("当前文案、配音或素材已变化，请重新生成");
+    }
   }
   try {
-    const timeline = current.segments.map((segment, index) => ({
-      id: segment.id, text: shots?.[index]?.text ?? segment.text.trim(),
-      videoPath: shots?.[index]?.videoPath ?? assignments[segment.id]!,
-      videoRange: shots?.[index]?.videoRange, videoRevision: shots?.[index]?.videoRevision,
-    }));
-    const alternate = shots && !planMatchesDraft(shots, current.segments);
-    const audio = alternate ? await voice?.getBatchVoice()?.synthesize(timeline.map(({ id, text }) => ({ id, text })), signal.signal) : dubbing.value;
+    const audio = alternate ? await voice?.getBatchVoice()?.synthesize(timeline.map(({ id, text }) => ({ id, text })), signal.signal) : currentDubbing;
     if (!audio || timeline.some((segment, index) => audio.segments[index]?.id !== segment.id)) throw new Error("请先生成方案对应的分段配音");
     ensureCurrent();
     const output = await renderTimeline(binding.directory, timeline.map(({ id: _id, ...segment }, index) => ({
