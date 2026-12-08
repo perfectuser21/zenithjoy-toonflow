@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :modelValue="modelValue" title="连接 AutoDL GPU" width="min(480px, 92vw)" append-to-body :closeOnClickModal="!busy || undefined"
+  <el-dialog :modelValue="modelValue" title="连接 AutoDL GPU" width="min(480px, 92vw)" appendToBody :closeOnClickModal="!busy || undefined"
     :beforeClose="closeDialog" @update:modelValue="emit('update:modelValue', $event)">
     <form @submit.prevent="submit">
       <p v-if="connection.connected" class="connectionInfo">当前连接 {{ connection.host }}:{{ connection.port }} · {{ connection.gpu }}</p>
@@ -9,13 +9,13 @@
       <template v-if="fingerprint">
         <p class="connectionInfo">SSH 主机指纹 <code>{{ fingerprint }}</code></p>
         <p class="connectionInfo">核对实例地址。确认后输入本次 SSH 密码。</p>
-        <el-input v-model="password" type="password" show-password aria-label="AutoDL SSH 密码" placeholder="SSH 密码"
+        <el-input v-model="password" type="password" showPassword aria-label="AutoDL SSH 密码" placeholder="SSH 密码"
           :disabled="busy" autocomplete="new-password" />
       </template>
       <p v-if="message" role="alert" class="connectionError">{{ message }}</p>
       <div class="connectionActions">
         <el-button v-if="connection.connected" :disabled="busy" @click="disconnect">断开连接</el-button>
-        <el-button type="primary" native-type="submit" :loading="busy" :disabled="!command.trim() || !!fingerprint && !password">
+        <el-button type="primary" nativeType="submit" :loading="busy" :disabled="!command.trim() || !!fingerprint && !password">
           {{ fingerprint ? "确认并连接" : "查看 SSH 指纹" }}
         </el-button>
       </div>

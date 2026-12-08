@@ -20,7 +20,7 @@ export function autoDlError(message: string, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
-export function parseAutoDlSsh(value: string) {
+function parseAutoDlSsh(value: string) {
   const target = "(root)@(connect\\.[a-z0-9-]{1,50}\\.(?:seetacloud\\.com|autodl\\.com)|region-\\d{1,4}\\.autodl\\.com)";
   const source = value.trim();
   const first = new RegExp(`^ssh[ \\t]+-p[ \\t]+(\\d{1,5})[ \\t]+${target}$`).exec(source);
@@ -31,7 +31,7 @@ export function parseAutoDlSsh(value: string) {
   return { host, port, username: "root" };
 }
 
-export function h3Graph(prompt: string, image: string, ratio: H3Ratio, duration: number, prefix: string): Graph {
+function h3Graph(prompt: string, image: string, ratio: H3Ratio, duration: number, prefix: string): Graph {
   const [width, height] = ratios[ratio];
   const frames = Math.ceil((duration * 24 - 5) / 17) * 17 + 5;
   return {
@@ -70,7 +70,7 @@ type Session = { client: Client; url: string; endpoint: Endpoint; gpu: string; c
 const sessions = new Map<string, Session>();
 const connecting = new Set<string>();
 
-export async function openVerifiedSsh(host: string, endpoint: Endpoint, fingerprint?: string, password?: string) {
+async function openVerifiedSsh(host: string, endpoint: Endpoint, fingerprint?: string, password?: string) {
   const client = new Client();
   let seenFingerprint = "";
   const expected = fingerprint;

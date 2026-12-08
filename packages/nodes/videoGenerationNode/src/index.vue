@@ -474,8 +474,8 @@ async function startGeneration() {
     .then(({ directory }) => {
       controller.signal.throwIfAborted();
       if (choice.providerId === autoDlModel.providerId) {
-        const image = input.images?.[0] ?? input.firstFrame;
-        if (!image || mediaCounts.value.image !== 1 || mediaCounts.value.video || mediaCounts.value.audio) throw new Error("自租 GPU 版需要一张参考图");
+        const image = input.images?.[0];
+        if (!image || input.images?.length !== 1 || input.videos?.length || input.audios?.length) throw new Error("自租 GPU 版需要一张参考图");
         return requestAutoDl<{ path: string; mimeType: string }>("/generate", {
           directory, outputDirectory: input.outputDirectory, prompt: input.prompt, image,
           ratio: input.ratio, duration: input.duration,
@@ -488,7 +488,7 @@ async function startGeneration() {
       if (!result) throw new Error("供应商未返回视频");
       if (hasPendingTrim.value) throw new Error("请先恢复未完成的截取；生成结果已保留");
       outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
-    }))
+    }), { transient: choice.providerId === autoDlModel.providerId })
     .catch((error) => showNodeError(error, "视频生成失败"))
     .finally(() => {
       generationController = undefined;

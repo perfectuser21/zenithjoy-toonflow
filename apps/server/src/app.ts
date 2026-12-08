@@ -141,8 +141,6 @@ export async function createApp({
   });
   app.use("/api/desktop", desktopRequest);
 
-  const { default: autoDlH3Routes } = await import("@/utils/media/autoDlH3Routes");
-  app.use("/api/ai/media/autodl", autoDlH3Routes);
   const router = await import("@/router");
   router.default(app);
   const [{ createMcpRouter }, { getMcpTools, runInMcpRequest }, { authorizeMcp }, { skillResources }] = await Promise.all([

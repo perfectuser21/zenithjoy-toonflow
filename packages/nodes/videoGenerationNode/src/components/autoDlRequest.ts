@@ -1,7 +1,7 @@
 export type AutoDlStatus = { connected: false } | { connected: true; host: string; port: number; gpu: string; busy: boolean };
 
 export async function requestAutoDl<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const response = await fetch("/api/ai/media/autodl" + path, {
+  const response = await fetch("/api/ai/media/autoDl" + path, {
     method: body ? "POST" : "GET",
     headers: { "x-toonflow-workspace": "1", ...(body && { "Content-Type": "application/json" }) },
     body: body && JSON.stringify(body),
