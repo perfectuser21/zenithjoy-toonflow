@@ -40,20 +40,30 @@ function splitText(text: string) {
   return paragraphs;
 }
 
-export function parseSuggestedSegments(text: string) {
+export function parseSuggestedSegments(text: string, source: string) {
   let parsed: unknown;
   try { parsed = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
   catch { throw new Error("AI 未返回有效的分段 JSON，可改用手工分段"); }
   if (!Array.isArray(parsed) || !parsed.length || parsed.length > maxSegments) throw new Error("AI 分段格式无效，可改用手工分段");
-  return parsed.map(value => {
+  let offset = 0;
+  const mismatch = "AI 分段未完整保留当前文案，请重新分析或手工分段。";
+  const segments = parsed.map((value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => key !== "role" && key !== "text")) {
       throw new Error("AI 分段格式无效，可改用手工分段");
     }
-    const row = value as Record<string, unknown>;
-    const segmentText = readText(row.text, "AI 分段文本", maxSegmentLength).trim();
-    if (!segmentText) throw new Error("AI 分段格式无效，可改用手工分段");
-    return { role: readRole(row.role), text: segmentText };
+    const role = readRole("role" in value ? value.role : undefined);
+    const suggested = readText("text" in value ? value.text : undefined, "AI 分段文本", maxSegmentLength).replace(/\s/g, "");
+    if (!suggested) throw new Error("AI 分段格式无效，可改用手工分段");
+    const start = offset;
+    for (const character of suggested) {
+      while (/\s/.test(source[offset] ?? "")) offset++;
+      if (!source.startsWith(character, offset)) throw new Error(mismatch);
+      offset += character.length;
+    }
+    return { role, text: readText(source.slice(start, offset).trim(), "AI 分段文本", maxSegmentLength) };
   });
+  if (source.slice(offset).trim()) throw new Error(mismatch);
+  return segments;
 }
 
 export function createScriptDocument(

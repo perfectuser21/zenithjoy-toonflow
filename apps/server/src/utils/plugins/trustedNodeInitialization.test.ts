@@ -1315,6 +1315,17 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       startMs: index * 1000, endMs: (index + 1) * 1000,
     }));
     const batchScripts = [["红色抓眼开场", "绿色卖点一次看清"], ["从红色画面开始", "看绿色片段的细节"]];
+    const analysisSegments = [
+      { role: "hook", text: "你的阳台也总是一团乱吗？" },
+      { role: "pain", text: "扫把没有地方放。每次开门它都倒下来。" },
+      { role: "pain", text: "湿抹布一直晾不干。" },
+      { role: "pain", text: "花盆挡住了门。" },
+      { role: "pain", text: "小工具一转身就找不到。" },
+      { role: "pain", text: "下雨时地上又湿又滑。" },
+      { role: "cta", text: "现在点开收纳清单，先整理一小块。" },
+    ];
+    const analysisScript = analysisSegments.map(segment => segment.text).join(" ");
+    let analysisRequests = 0;
     gateway.get("/api/mashup/materials/productClips", (request, response, next) => {
       if (!allowBatchFixture) return next();
       expect(request.query).toMatchObject({ productId: "批量验收", directory: project.directory });
@@ -1394,6 +1405,9 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         if (payload.messages.some((message: { content: unknown }) =>
           typeof message.content === "string" && message.content.startsWith("为同一套已锁定的产品画面"))) {
           reply = batchScripts;
+        } else if (payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.includes(analysisSegments[0]!.text))) {
+          reply = ++analysisRequests === 1 ? analysisSegments : analysisSegments.slice(0, -1);
         } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
@@ -1575,8 +1589,39 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await rm(join(project.directory, "assets", "large-output-proof.mp4"));
     await generating.page.setViewport({ width: 2600, height: 3000 });
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
+    const editorButton = (label: string) => generating.page.locator(
+      `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}"]`,
+    );
+    const scriptInput = generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000);
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
-    await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
+    const analysisResult = scriptEditorNode + ' [aria-label="文案分析结果"]';
+    const analysisTitles = ["钩子", "痛点一", "痛点二", "痛点三", "痛点四", "痛点五", "CTA"];
+    await scriptInput.fill(analysisScript);
+    await editorButton("使用贴稿").click();
+    await editorButton("分析文案").click();
+    await generating.page.waitForSelector(analysisResult, { visible: true, timeout: 5000 });
+    expect(await generating.page.$$eval(analysisResult + " article", cards => cards.map(card => ({
+      title: card.querySelector("h3")?.textContent?.trim(), text: card.querySelector("p")?.textContent?.trim(),
+    })))).toEqual(analysisSegments.map((segment, index) => ({ title: analysisTitles[index], text: segment.text })));
+    expect(await generating.page.$eval(analysisResult, region => {
+      const button = region.querySelector("button");
+      const firstCard = region.querySelector("article");
+      return !!button && !!firstCard && button.getBoundingClientRect().bottom <= firstCard.getBoundingClientRect().top;
+    })).toBe(true);
+    expect(await generating.page.$eval(scriptEditorNode + " details pre", element => element.textContent)).toBe(analysisScript);
+    generating.page.once("dialog", dialog => void dialog.accept());
+    await editorButton("应用分段").click();
+    expect(await generating.page.$$eval(scriptEditorNode + " .segments li", cards => cards.map(card => ({
+      title: card.querySelector("h3")?.textContent?.trim(), text: Reflect.get(card.querySelector("textarea")!, "value"),
+    })))).toEqual(analysisSegments.map((segment, index) => ({ title: analysisTitles[index], text: segment.text })));
+    await editorButton("分析文案").click();
+    await generating.page.waitForSelector(scriptEditorNode + ' [role="alert"]', { visible: true, timeout: 5000 });
+    expect(await generating.page.$(analysisResult)).toBeNull();
+    expect(await generating.page.$$eval(scriptEditorNode + " .segments textarea", fields => fields.map(field => Reflect.get(field, "value"))))
+      .toEqual(analysisSegments.map(segment => segment.text));
+    expect(analysisRequests).toBe(2);
+
+    await scriptInput.fill(originalScript);
     const scriptBounds = () => generating.page.$eval(scriptEditorNode + " .nodeSkeleton", node => {
       const { left, right } = node.getBoundingClientRect();
       return { left, right, width: node.clientWidth, textarea: node.querySelector("textarea")?.clientWidth ?? 0 };
@@ -1603,7 +1648,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(Math.abs(leftResized.right - rightResized.right)).toBeLessThan(2);
     expect(rightResized.left - leftResized.left).toBeGreaterThan(40);
     expect(leftResized.textarea - originalBounds.textarea).toBeGreaterThan(80);
-    await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="使用贴稿"]`).click();
+    generating.page.once("dialog", dialog => void dialog.accept());
+    await editorButton("使用贴稿").click();
     await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
       { timeout: 5000 }, scriptEditorNode);
     const scriptIds = await generating.page.$$eval(scriptEditorNode + " .segments li", rows => rows.map(row => row.getAttribute("data-segment-id")));
