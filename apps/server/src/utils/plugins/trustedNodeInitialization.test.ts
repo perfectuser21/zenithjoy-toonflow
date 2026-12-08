@@ -2706,8 +2706,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.close();
           const transcriptionExecutable = join(root, "speechRecognizer");
           const transcriptionModel = join(root, "speechModel");
+          const transcriptionInvocations = join(root, "transcriptionInvocations");
           const recognizeSpeech = "test -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n";
-          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
+          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' started >> " + JSON.stringify(transcriptionInvocations)
+            + "\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
           await writeFile(transcriptionModel, "offline model fixture");
           const transcriptionVideo = join(root, "speechFixture.webm");
           ffmpeg("-i", customerVideo, "-c:v", "libvpx-vp9", "-c:a", "libopus", transcriptionVideo);
@@ -2841,31 +2843,35 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
           await tenantPage.evaluate(() => {
             const fetchOriginal = globalThis.fetch;
-            Reflect.set(globalThis, "transcriptionFixtureResult", new Promise<string>((resolve, reject) => {
-              Reflect.set(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-                const response = await fetchOriginal(...args);
-                if (new URL(response.url).pathname === "/api/workspaces/transcribe") {
-                  Reflect.set(globalThis, "fetch", fetchOriginal);
-                  void response.clone().text().then(resolve, reject);
-                }
-                return response;
-              });
-            }));
+            const droppedReplies: string[] = [];
+            const starts: string[] = [];
+            Reflect.set(globalThis, "transcriptionFixtureRequests", { droppedReplies, starts });
+            Reflect.set(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+              const response = await fetchOriginal(...args);
+              const path = new URL(response.url).pathname;
+              const start = path === "/api/workspaces/transcribe/jobs/start";
+              const status = path === "/api/workspaces/transcribe/jobs/status";
+              if (start) starts.push(JSON.parse(String(args[1]?.body)).jobId);
+              if ((start || status || path === "/api/workspaces/transcribe") && !droppedReplies.includes(path)) {
+                droppedReplies.push(path);
+                void response.body?.cancel().catch(() => {});
+                throw new TypeError("transcription transport disconnected after server accepted the request");
+              }
+              return response;
+            });
           });
-          const transcription = tenantPage.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/transcribe");
           await extractScript.click();
-          const transcriptionResponse = await transcription;
-          expect(transcriptionResponse.status()).toBe(200);
-          expect(transcriptionResponse.headers()["content-type"]).toContain("text/event-stream");
-          expect(transcriptionResponse.headers()["x-accel-buffering"]).toBe("no");
-          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 6000 });
-          const transcriptStream = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureResult") as Promise<string>);
-          expect(transcriptStream).toStartWith(": ready\n\n");
-          expect(transcriptStream).toContain(": waiting\n\n");
-          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith('data: {"result":'));
-          expect(JSON.parse(transcriptEvent?.slice(6) ?? "null")).toMatchObject({
-            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(await readFile(transcriptionVideo)).digest("hex") } },
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 9000 });
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//details/pre[normalize-space(.)="这是视频里的原文案。"]', { timeout: 18000 });
+          const reconnect = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureRequests"));
+          expect(reconnect.droppedReplies).toEqual(["/api/workspaces/transcribe/jobs/start", "/api/workspaces/transcribe/jobs/status"]);
+          expect(reconnect.starts).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), reconnect.starts[0]]);
+          expect(await readFile(transcriptionInvocations, "utf8")).toBe("started\n");
+          await waitForSaved(async () => {
+            const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
+            return saved.nodes.find((node: { type: string }) => node.type === "remote-scriptEditorNode")?.data.scriptEditor?.originalText;
           });
+          await tenantPage.reload({ waitUntil: "domcontentloaded" });
           const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
             (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
           const canceledExecutable = join(root, "cancelSpeechRecognizer");
