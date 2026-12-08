@@ -1985,6 +1985,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     console.info("SCRIPT_PRODUCT_BATCH_BROWSER_VERIFIED", JSON.stringify({ batchPaths, batchRenderRequests }));
 
     await generating.page.setViewport({ width: 2600, height: 3000 });
+    await generating.page.locator('button[aria-label="适应视图"]').click();
     const skillNode = '.vue-flow__node[data-id="skill"]';
     await generating.page.locator(skillNode + ' textarea[id$="-instructions"]').setTimeout(10000).fill("生成分镜提纲");
     await generating.page.locator(skillNode + ' textarea[id$="-input"]').fill("补充要求");
@@ -2021,7 +2022,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       await input.uploadFile(...files);
       await generating.page.waitForSelector(`xpath=//section[div/strong="${name}" and div/span="10 个片段" and ancestor::fieldset[not(@disabled)]]`, { timeout: 10000 });
     }
-    await generating.page.locator('xpath=//button[normalize-space(.)="生成成片" and not(@disabled)]').setTimeout(5000).click();
+    const generateMashup = generating.page.locator('xpath=//div[@data-id="mashup"]//button[normalize-space(.)="生成成片" and not(@disabled)]');
+    await generateMashup.setTimeout(5000).click();
     const downloadButton = 'xpath=//button[normalize-space(.)="下载 100 条成片 ZIP" and not(@disabled)]';
     const completed = await generating.page.waitForSelector(`${downloadButton} | //*[@role="alert" and ancestor::*[contains(@class,"mashupContent")]]`, { visible: true, timeout: 30000 });
     if (!completed || await completed.evaluate(element => element.tagName) !== "BUTTON") {
@@ -2078,7 +2080,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const afterDelete = await openCanvas();
     expect(await afterDelete.page.$$eval(`${resultSelector} option`, options => options.map(option => option.textContent))).toEqual(names.slice(1));
     await afterDelete.context.close();
-    await generating.page.locator('xpath=//button[normalize-space(.)="生成成片" and not(@disabled)]').click();
+    await generateMashup.click();
     await generating.page.waitForSelector(downloadButton, { visible: true, timeout: 15000 });
     clips[0] = (await savedNodeData("mashup")).mashup.batch.results[0];
     expect(clips[0]).toMatchObject({ name: firstResult.name, mimeType: "video/mp4" });
