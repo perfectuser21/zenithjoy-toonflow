@@ -1529,6 +1529,32 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const scriptEditorNode = '.vue-flow__node[data-id="scriptEditor"]';
     const originalScript = "三秒抓住注意力\n你是否也被反复返工困扰";
     await generating.page.locator(scriptEditorNode + ' textarea[id$="-paste"]').setTimeout(10000).fill(originalScript);
+    const scriptBounds = () => generating.page.$eval(scriptEditorNode + " .nodeSkeleton", node => {
+      const { left, right } = node.getBoundingClientRect();
+      return { left, right, width: node.clientWidth, textarea: node.querySelector("textarea")?.clientWidth ?? 0 };
+    });
+    await generating.page.locator(scriptEditorNode + " .titleBar").click();
+    const originalBounds = await scriptBounds();
+    const dragScriptEdge = async (label: string, distance: number) => {
+      const handle = await generating.page.waitForSelector(`${scriptEditorNode} button[aria-label="${label}"]`, { visible: true, timeout: 5000 });
+      const bounds = await handle?.boundingBox();
+      if (!bounds) throw Error(`缺少${label}拖柄`);
+      const x = bounds.x + bounds.width / 2;
+      const y = bounds.y + bounds.height / 2;
+      await generating.page.mouse.move(x, y);
+      await generating.page.mouse.down();
+      await generating.page.mouse.move(x + distance, y, { steps: 4 });
+      await generating.page.mouse.up();
+    };
+    await dragScriptEdge("从右侧调整节点宽度", 48);
+    const rightResized = await scriptBounds();
+    expect(Math.abs(rightResized.left - originalBounds.left)).toBeLessThan(2);
+    expect(rightResized.right - originalBounds.right).toBeGreaterThan(40);
+    await dragScriptEdge("从左侧调整节点宽度", -48);
+    const leftResized = await scriptBounds();
+    expect(Math.abs(leftResized.right - rightResized.right)).toBeLessThan(2);
+    expect(rightResized.left - leftResized.left).toBeGreaterThan(40);
+    expect(leftResized.textarea - originalBounds.textarea).toBeGreaterThan(80);
     await generating.page.locator(`xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="使用贴稿"]`).click();
     await generating.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelectorAll(selector + " .segments li").length === 2,
       { timeout: 5000 }, scriptEditorNode);
@@ -1686,6 +1712,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const reopenedMashup = await openCanvas();
     const renderedVideo = scriptEditorNode + ' video[aria-label="文案混剪成片"]';
     await reopenedMashup.page.waitForSelector(renderedVideo, { timeout: 10000 });
+    expect(await reopenedMashup.page.$eval(scriptEditorNode + " .nodeSkeleton", node => node.clientWidth)).toBe(leftResized.width);
     await reopenedMashup.page.$eval(renderedVideo, async video => {
       if (video.tagName !== "VIDEO") throw new Error("缺少成片播放器");
       Reflect.set(video, "muted", true);
