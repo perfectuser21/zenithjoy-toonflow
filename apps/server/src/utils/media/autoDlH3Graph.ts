@@ -9,6 +9,8 @@ export const autoDlWeights = {
 };
 
 const ratios = { "16:9": [848, 480], "9:16": [480, 848] } as const;
+// FL2VA 对首尾帧的 16 倍下采样潜变量做 2×2 分块，输入尺寸须为 32 的倍数。
+const keyframeRatios = { "16:9": [832, 480], "9:16": [480, 832] } as const;
 export type H3Ratio = keyof typeof ratios;
 export type H3Mode = "text" | "first" | "last" | "firstLast" | "reference";
 export type H3MediaRole = "first" | "last" | "image" | "video" | "audio";
@@ -24,7 +26,7 @@ type Input = Record<string, string | number | boolean | [string, number]>;
 type Graph = Record<string, { class_type: string; inputs: Input }>;
 
 export function h3Graph(prompt: string, mode: H3Mode, media: UploadedMedia[], ratio: H3Ratio, duration: number, prefix: string): Graph {
-  const [width, height] = ratios[ratio];
+  const [width, height] = (mode === "text" || mode === "reference" ? ratios : keyframeRatios)[ratio];
   const frames = Math.min(362, Math.ceil((duration * 24 - 5) / 17) * 17 + 5);
   const reference = mode === "reference";
   const conditioning: Input = { prompt, width, height, length: frames, clip: ["2", 0], vae: ["3", 0] };
