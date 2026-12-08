@@ -35,13 +35,13 @@
         </template>
       </el-dropdown>
     </template>
-    <div class="videoContent nopan" :class="{ withScriptAction: previewUrl && !exporting, withUploadError: uploadError }">
+    <div class="videoContent nopan" :class="{ withScriptAction: outputFile && !exporting, withUploadError: uploadError }">
       <p v-if="uploadError" class="uploadError" role="alert">上传失败。{{ uploadError }}</p>
       <div v-if="actions?.backgroundProgress" class="nodrag" role="status">
         {{ actions.backgroundProgress }} <el-button text @click.stop="actions.cancel()">取消截取</el-button>
       </div>
-      <div v-if="uploadProgress" class="uploadStatus nodrag nopan">
-        <span role="status">{{ uploadStatusText[uploadProgress.state] }} {{ uploadPercent }}%</span>
+      <div v-if="uploading && uploadRequest" class="uploadStatus nodrag nopan">
+        <span role="status">{{ uploadProgress ? `${uploadStatusText[uploadProgress.state]} ${uploadPercent}%` : "正在准备上传…" }}</span>
         <el-button text @click.stop="uploadRequest?.abort()">取消上传</el-button>
       </div>
       <div v-if="exporting" class="exportLoading" role="status" aria-label="视频导出中">
@@ -54,14 +54,17 @@
         :src="previewUrl"
         :getPreviewLoader="getPreviewLoader"
         @loadedmetadata="resizeVideo" />
-      <div v-if="previewUrl && !exporting" class="scriptAction nodrag nopan" @pointerdown.stop>
+      <p v-else-if="outputFile" class="previewLoadStatus" :role="previewReadError ? 'alert' : 'status'">
+        {{ previewReadError || "视频已上传，正在读取预览…" }}
+      </p>
+      <div v-if="outputFile && !exporting" class="scriptAction nodrag nopan" @pointerdown.stop>
         <el-button
           :icon="IconFileText"
           :loading="actions?.extractingScript"
           :disabled="uploading || actions?.processing"
           text
           @click.stop="actions?.openScriptEditor()">提取文案</el-button>
-        <el-button text :disabled="uploading || actions?.processing" @click.stop="productClipIndexVisible = true">识别产品素材</el-button>
+        <el-button text :disabled="!previewUrl || uploading || actions?.processing" @click.stop="productClipIndexVisible = true">识别产品素材</el-button>
       </div>
       <input ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting || hasPendingTrim" @change="uploadVideo" />
       <el-button
@@ -82,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconFileText } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
@@ -125,10 +128,11 @@ const exporting = computed(() => typeof exportProgress.value === "number");
 const videoWidth = ref(0);
 
 const outputFile = computed(() => outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value : undefined);
-const previewUrl = files.useFileUrl(
-  outputFile,
-  (error) => showError(error, "视频读取失败")
-);
+const previewReadError = ref("");
+watch(outputFile, () => { previewReadError.value = ""; });
+const previewUrl = files.useFileUrl(outputFile, error => {
+  previewReadError.value = `视频已上传，预览读取失败。${getErrorMessage(error, "请稍后重试")}`;
+});
 
 nodeEvent.on("save", (reason) => {
   if (uploading.value) throw new Error("视频处理中，请完成后再切换或刷新节点");
@@ -221,15 +225,13 @@ function getErrorMessage(error: unknown, fallback: string) {
   const parsed = responseError.safeParse(error);
   return (parsed.success && parsed.data.response.data.message) || (error instanceof Error && error.message) || fallback;
 }
-
-function showError(error: unknown, fallback: string) {
-  ElMessage.error(getErrorMessage(error, fallback));
-}
 </script>
 
 <style scoped lang="scss">
 .videoContent {
   .nodeSkeleton.resized & {
+    display: grid;
+    place-items: center;
     height: 100%;
     min-height: 0;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -244,8 +246,10 @@ function showError(error: unknown, fallback: string) {
   }
 
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   min-height: 144px;
   overflow: hidden;
   border-radius: var(--el-border-radius-base);
@@ -257,13 +261,14 @@ function showError(error: unknown, fallback: string) {
     margin: 4px 0;
   }
 
-  .uploadError {
+  .uploadError, .previewLoadStatus {
     margin: 0;
     padding: 8px;
-    color: var(--el-color-danger);
     font-size: var(--el-font-size-small);
     overflow-wrap: anywhere;
   }
+  .previewLoadStatus { color: var(--el-text-color-secondary); }
+  .uploadError, .previewLoadStatus[role="alert"] { color: var(--el-color-danger); }
 
   .exportLoading {
     display: flex;

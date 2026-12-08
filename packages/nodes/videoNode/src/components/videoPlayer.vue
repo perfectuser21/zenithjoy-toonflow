@@ -1,5 +1,5 @@
 <template>
-  <div class="videoPlayer" :aria-busy="preparingPreview">
+  <div class="videoPlayer" :aria-busy="!ready && !previewError">
     <video
       ref="video"
       class="videoPreview"
@@ -20,8 +20,8 @@
       @ended="playing = false"
       @volumechange="readVolume"
       @error="mediaError" />
-    <div v-if="preparingPreview || previewError" class="previewStatus" role="status">
-      {{ preparingPreview ? "正在生成兼容预览…" : previewError }}
+    <div v-if="!ready" class="previewStatus" :role="previewError ? 'alert' : 'status'">
+      {{ previewError || (preparingPreview ? "正在生成兼容预览…" : "正在读取视频预览…") }}
     </div>
     <div v-show="!fullscreen" class="playerControls nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop>
       <el-button class="playerButton playButton" text circle :icon="playing ? IconPlayerPause : IconPlayerPlay" :disabled="!ready" :aria-label="playing ? '暂停视频' : '播放视频'" :title="playing ? '暂停' : '播放'" @click="togglePlayback" />

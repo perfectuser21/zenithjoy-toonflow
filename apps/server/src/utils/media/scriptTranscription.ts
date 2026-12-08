@@ -24,7 +24,7 @@ const videoFormats = new Map([
 ]);
 const durationSchema = z.object({ streams: z.tuple([z.object({ codec_type: z.literal("audio") })]),
   format: z.object({ duration: z.coerce.number().finite().positive() }) });
-type TranscriptionProgress = { phase: "readingAudio" } | { phase: "recognizing"; percent: number };
+export type TranscriptionProgress = { phase: "readingAudio" } | { phase: "recognizing"; percent: number };
 
 function reject(message: string, status: number) {
   return Object.assign(new Error(message), { status });

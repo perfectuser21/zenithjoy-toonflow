@@ -55,6 +55,54 @@ test("workspace errors identify the route and reason without retaining paths or 
   expect(workspaceErrorDiagnostic("/api/workspaces/files/private-project.txt", 500, failure)).toBeUndefined();
 });
 
+test("a truncated upload logs its transfer failure and leaves its chunk safe to retry", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowUploadInterrupted"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    await mkdir(join(root, "workspaces", "upload"), { recursive: true });
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { randomUUID } from "node:crypto";
+      import { once } from "node:events";
+      import { request } from "node:http";
+      import { join } from "node:path";
+      import { createApp } from "@/app";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const app = await createApp({ webRoot: join(root, "web"), dataDirectory: root });
+      const server = app.listen(0, "127.0.0.1");
+      try {
+        await once(server, "listening");
+        const origin = "http://127.0.0.1:" + server.address().port;
+        const path = "retry.mp4";
+        const directory = join(root, "workspaces", "upload");
+        const query = new URLSearchParams({ directory, path, exclusive: "true", uploadId: randomUUID(), offset: "0", total: "4" });
+        const url = origin + "/api/workspaces/files/write?" + query;
+        const headers = { "x-toonflow-workspace": "1", "content-type": "application/octet-stream" };
+        const put = body => fetch(url, { method: "PUT", headers, body });
+        assert.equal((await put("ab")).status, 200);
+        query.set("offset", "2");
+        const incomplete = request(origin + "/api/workspaces/files/write?" + query, {
+          method: "PUT", headers: { ...headers, "content-length": "2" },
+        });
+        incomplete.on("error", () => {});
+        await new Promise(resolve => incomplete.write("c", resolve));
+        await Bun.sleep(80);
+        incomplete.destroy();
+        await Bun.sleep(80);
+        const retry = await fetch(origin + "/api/workspaces/files/write?" + query, { method: "PUT", headers, body: "cd" });
+        assert.equal(retry.status, 200);
+        const saved = await fetch(origin + "/api/workspaces/files/read?" + new URLSearchParams({ directory, path }), { headers });
+        assert.equal(await saved.text(), "abcd");
+      } finally { server.closeAllConnections(); server.close(); }
+    `], { cwd: server, encoding: "utf8", timeout: 20000,
+      env: { ...process.env, TOONFLOW_DATA_DIR: root, NODE_ENV: "production", TOONFLOW_PROJECT_QUOTA_ROOT: "" } });
+    expect(output).toContain('"event":"canvasWorkspaceError","operation":"write","status":400,"reason":"EUPLOADINTERRUPTED"');
+    expect(output).not.toContain('"path":"retry.mp4"');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("browser reports accept only a predefined canvas failure stage", () => {
   for (const stage of ["load", "render", "save"]) {
     expect(browserCanvasDiagnosticSchema.safeParse({ stage }).success).toBe(true);
@@ -2658,8 +2706,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.close();
           const transcriptionExecutable = join(root, "speechRecognizer");
           const transcriptionModel = join(root, "speechModel");
+          const transcriptionInvocations = join(root, "transcriptionInvocations");
           const recognizeSpeech = "test -s speech.wav && printf '%s\\n' '这是视频里的原文案。' > transcript.txt\n";
-          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
+          await writeFile(transcriptionExecutable, "#!/bin/sh\nprintf '%s\\n' started >> " + JSON.stringify(transcriptionInvocations)
+            + "\nprintf '%s\\n' 'whisper_print_progress_callback: progress =  42%' >&2\nsleep 11\n" + recognizeSpeech, { mode: 0o700 });
           await writeFile(transcriptionModel, "offline model fixture");
           const transcriptionVideo = join(root, "speechFixture.webm");
           ffmpeg("-i", customerVideo, "-c:v", "libvpx-vp9", "-c:a", "libopus", transcriptionVideo);
@@ -2676,6 +2726,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           let droppedCanvasWrites = 0;
           let interruptedUploadFolders = 0;
+          let onUploadFolder: (resume: () => void) => void;
+          const uploadFolder = new Promise<() => void>(resolve => { onUploadFolder = resolve; });
+          let onUploadPreview: ((resume: () => void) => void) | undefined;
+          const uploadPreview = new Promise<() => void>(resolve => { onUploadPreview = resolve; });
           const uploadedChunkAttempts: [string | null, string | null][] = [];
           let competingWrite: Promise<void> | undefined;
           const delayedNodeRequests: (() => void)[] = [];
@@ -2687,12 +2741,19 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             if (!interruptedUploadFolders && url.pathname === "/api/workspaces/files/mkdir"
               && request.postData()?.includes('"path":"assets/uploadForScript"')) {
               interruptedUploadFolders++;
-              return void request.abort("connectionreset");
+              return onUploadFolder(() => { void request.abort("connectionreset"); });
             }
             if (request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
               && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
               uploadedChunkAttempts.push([url.searchParams.get("uploadId"), url.searchParams.get("offset")]);
-              if (uploadedChunkAttempts.length === 1) return void request.abort("connectionreset");
+              if (uploadedChunkAttempts.length === 1) return void request.respond({ status: 400, contentType: "application/json",
+                body: JSON.stringify({ code: 400, data: { code: "EUPLOADINTERRUPTED" }, message: "上传连接中断" }) });
+            }
+            if (onUploadPreview && request.method() === "GET" && url.pathname === "/api/workspaces/files/read"
+              && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
+              onUploadPreview(() => { void request.continue(); });
+              onUploadPreview = undefined;
+              return;
             }
             if (url.pathname === "/api/nodes/files") {
               const name = url.searchParams.get("name");
@@ -2737,18 +2798,27 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           }));
           const uploadIds = [randomUUID(), randomUUID()];
           expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, false)).toEqual([200, 200]);
-          const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
-            && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(transcriptionVideo));
           try {
+            const resume = await uploadFolder;
+            let queuedUpload: ReturnType<typeof tenantPage.waitForResponse>;
+            try {
+              await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在准备上传")]', { timeout: 3000 });
+              queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
+                && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
+            } finally { resume(); }
             expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
             await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
           } finally {
             expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, true)).toEqual([200, 200]);
           }
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
-          await extractScript.wait();
+          const resumePreview = await uploadPreview;
+          try {
+            await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在读取") and contains(.,"预览")]', { timeout: 5000 });
+            await extractScript.wait();
+          } finally { resumePreview(); }
           expect(delayedNodeRequests.length).toBeGreaterThan(0);
           delayOptionalNode = false;
           delayedNodeRequests.forEach(release => release());
@@ -2766,6 +2836,16 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           delete process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
           delete process.env.TOONFLOW_LOCAL_ASR_MODEL;
+          await tenantPage.waitForFunction(`(() => {
+            const player = document.querySelector('[data-id="uploadForScript"] video');
+            return player instanceof HTMLVideoElement && player.readyState >= player.HAVE_CURRENT_DATA;
+          })()`, { timeout: 8000 });
+          expect(await tenantPage.$eval('[data-id="uploadForScript"] .scriptAction button', button => {
+            const { left, top, width, height } = button.getBoundingClientRect();
+            const player = button.closest(".videoContent")?.querySelector(".videoPlayer")?.getBoundingClientRect();
+            const hit = button.ownerDocument.elementFromPoint(left + width / 2, top + height / 2);
+            return Boolean(player && top >= player.bottom && button.contains(hit));
+          })).toBe(true);
           await extractScript.click();
           await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="alert" and contains(.,"服务器尚未配置本地语音识别")]', { timeout: 6000 });
           await tenantPage.locator('button[aria-label="适应视图"]').click();
@@ -2773,33 +2853,58 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
           await tenantPage.evaluate(() => {
             const fetchOriginal = globalThis.fetch;
-            Reflect.set(globalThis, "transcriptionFixtureResult", new Promise<string>((resolve, reject) => {
-              Reflect.set(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-                const response = await fetchOriginal(...args);
-                if (new URL(response.url).pathname === "/api/workspaces/transcribe") {
-                  Reflect.set(globalThis, "fetch", fetchOriginal);
-                  void response.clone().text().then(resolve, reject);
-                }
-                return response;
-              });
-            }));
+            Reflect.deleteProperty(AbortSignal, "any");
+            const droppedReplies: string[] = [];
+            const starts: string[] = [];
+            Reflect.set(globalThis, "transcriptionFixtureRequests", { droppedReplies, starts });
+            Reflect.set(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+              const response = await fetchOriginal(...args);
+              const path = new URL(response.url).pathname;
+              const start = path === "/api/workspaces/transcribe/jobs/start";
+              const status = path === "/api/workspaces/transcribe/jobs/status";
+              if (start) starts.push(JSON.parse(String(args[1]?.body)).jobId);
+              if ((start || status || path === "/api/workspaces/transcribe") && !droppedReplies.includes(path)) {
+                droppedReplies.push(path);
+                void response.body?.cancel().catch(() => {});
+                throw new TypeError("transcription transport disconnected after server accepted the request");
+              }
+              return response;
+            });
           });
-          const transcription = tenantPage.waitForResponse(response => new URL(response.url()).pathname === "/api/workspaces/transcribe");
           await extractScript.click();
-          const transcriptionResponse = await transcription;
-          expect(transcriptionResponse.status()).toBe(200);
-          expect(transcriptionResponse.headers()["content-type"]).toContain("text/event-stream");
-          expect(transcriptionResponse.headers()["x-accel-buffering"]).toBe("no");
-          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 6000 });
-          const transcriptStream = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureResult") as Promise<string>);
-          expect(transcriptStream).toStartWith(": ready\n\n");
-          expect(transcriptStream).toContain(": waiting\n\n");
-          const transcriptEvent = transcriptStream.split("\n").find(line => line.startsWith('data: {"result":'));
-          expect(JSON.parse(transcriptEvent?.slice(6) ?? "null")).toMatchObject({
-            result: { code: 200, data: { text: "这是视频里的原文案。", revision: createHash("sha256").update(await readFile(transcriptionVideo)).digest("hex") } },
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//*[@role="status" and contains(.,"42%")]', { timeout: 9000 });
+          await tenantPage.waitForSelector('xpath=//*[contains(@class,"scriptEditor")]//details/pre[normalize-space(.)="这是视频里的原文案。"]', { timeout: 18000 });
+          const reconnect = await tenantPage.evaluate(() => Reflect.get(globalThis, "transcriptionFixtureRequests"));
+          expect(reconnect.droppedReplies).toEqual(["/api/workspaces/transcribe/jobs/start", "/api/workspaces/transcribe/jobs/status"]);
+          expect(reconnect.starts).toEqual([expect.stringMatching(/^[a-f0-9-]{36}$/), reconnect.starts[0]]);
+          expect(await readFile(transcriptionInvocations, "utf8")).toBe("started\n");
+          await waitForSaved(async () => {
+            const saved = JSON.parse(await readFile(customerCanvas, "utf8"));
+            return saved.nodes.find((node: { type: string }) => node.type === "remote-scriptEditorNode")?.data.scriptEditor?.originalText;
           });
+          await tenantPage.reload({ waitUntil: "domcontentloaded" });
           const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
             (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
+          const jobAccess = await tenantPage.evaluate(async (directory, foreignDirectory, path, jobId) => {
+            const headers = { "content-type": "application/json", "x-toonflow-workspace": "1" };
+            const request = (action: string, body: object, credentials: "omit" | "same-origin" = "same-origin") =>
+              fetch("/api/workspaces/transcribe/jobs/" + action, { method: "POST", headers, credentials, body: JSON.stringify(body) });
+            const lookup = { directory, jobId };
+            const canceled = { directory, jobId: crypto.randomUUID() };
+            const foreign = await request("status", { ...lookup, directory: foreignDirectory });
+            const unauthenticated = await request("status", lookup, "omit");
+            const conflictingSource = await request("start", { ...lookup, path, revision: "0".repeat(64) });
+            const cancellation = await request("cancel", canceled);
+            const delayedStart = await request("start", { ...canceled, path });
+            return {
+              foreign: foreign.status, unauthenticated: unauthenticated.status, conflictingSource: conflictingSource.status,
+              cancellation: await cancellation.json(), delayedStart: await delayedStart.json(),
+            };
+          }, customerProject.directory, project.directory, uploaded.url, reconnect.starts[0]);
+          expect(jobAccess).toMatchObject({
+            foreign: 403, unauthenticated: 401, conflictingSource: 409,
+            cancellation: { data: { state: "canceled" } }, delayedStart: { data: { state: "canceled" } },
+          });
           const canceledExecutable = join(root, "cancelSpeechRecognizer");
           await writeFile(canceledExecutable, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = canceledExecutable;

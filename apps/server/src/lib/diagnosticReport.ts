@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 const workspaceOperations = new Set(["list", "read", "write", "mkdir"]);
-const workspaceReasons = new Set(["WORKSPACE_NOT_FOUND", "ENOENT", "ENOTDIR", "ENOSPC", "EDQUOT", "ESTALE"]);
+const workspaceReasons = new Set(["WORKSPACE_NOT_FOUND", "ENOENT", "ENOTDIR", "ENOSPC", "EDQUOT", "ESTALE", "EUPLOADINTERRUPTED"]);
 const upstreamCodePattern = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 const upstreamRequestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
