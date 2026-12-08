@@ -16,6 +16,7 @@ import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead
 
 export function useCanvasTools(options: {
   availableNodes: Ref<{ type: string; label: string }[]>;
+  ensureNodeType(type: string): Promise<void>;
   flushSave(): Promise<void>;
   reloadPlugin(type: "node" | "tool", name: string): Promise<void>;
   menu(): {
@@ -218,9 +219,8 @@ export function useCanvasTools(options: {
         const { skillName, sourceText, instructions, outputTitles } = workspaceSkillCanvasSchema.parse(request.args);
         const textType = "remote-textNode";
         const skillType = "remote-skillNode";
-        if (![textType, skillType].every(type => options.availableNodes.value.some(node => node.type === type))) {
-          throw new Error("文本或 Skill 节点尚未加载");
-        }
+        await Promise.all([textType, skillType].map(options.ensureNodeType));
+        signal.throwIfAborted();
         const sourceId = crypto.randomUUID();
         const skillId = crypto.randomUUID();
         const x = Math.max(0, ...flow.getNodes.value.map(node => node.computedPosition.x + (node.dimensions.width || 320))) + 80;
