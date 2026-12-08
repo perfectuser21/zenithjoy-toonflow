@@ -55,6 +55,54 @@ test("workspace errors identify the route and reason without retaining paths or 
   expect(workspaceErrorDiagnostic("/api/workspaces/files/private-project.txt", 500, failure)).toBeUndefined();
 });
 
+test("a truncated upload logs its transfer failure and leaves its chunk safe to retry", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowUploadInterrupted"));
+  const server = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    await mkdir(join(root, "workspaces", "upload"), { recursive: true });
+    const output = execFileSync(process.execPath, ["-e", `
+      import assert from "node:assert/strict";
+      import { randomUUID } from "node:crypto";
+      import { once } from "node:events";
+      import { request } from "node:http";
+      import { join } from "node:path";
+      import { createApp } from "@/app";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const app = await createApp({ webRoot: join(root, "web"), dataDirectory: root });
+      const server = app.listen(0, "127.0.0.1");
+      try {
+        await once(server, "listening");
+        const origin = "http://127.0.0.1:" + server.address().port;
+        const path = "retry.mp4";
+        const directory = join(root, "workspaces", "upload");
+        const query = new URLSearchParams({ directory, path, exclusive: "true", uploadId: randomUUID(), offset: "0", total: "4" });
+        const url = origin + "/api/workspaces/files/write?" + query;
+        const headers = { "x-toonflow-workspace": "1", "content-type": "application/octet-stream" };
+        const put = body => fetch(url, { method: "PUT", headers, body });
+        assert.equal((await put("ab")).status, 200);
+        query.set("offset", "2");
+        const incomplete = request(origin + "/api/workspaces/files/write?" + query, {
+          method: "PUT", headers: { ...headers, "content-length": "2" },
+        });
+        incomplete.on("error", () => {});
+        await new Promise(resolve => incomplete.write("c", resolve));
+        await Bun.sleep(80);
+        incomplete.destroy();
+        await Bun.sleep(80);
+        const retry = await fetch(origin + "/api/workspaces/files/write?" + query, { method: "PUT", headers, body: "cd" });
+        assert.equal(retry.status, 200);
+        const saved = await fetch(origin + "/api/workspaces/files/read?" + new URLSearchParams({ directory, path }), { headers });
+        assert.equal(await saved.text(), "abcd");
+      } finally { server.closeAllConnections(); server.close(); }
+    `], { cwd: server, encoding: "utf8", timeout: 20000,
+      env: { ...process.env, TOONFLOW_DATA_DIR: root, NODE_ENV: "production", TOONFLOW_PROJECT_QUOTA_ROOT: "" } });
+    expect(output).toContain('"event":"canvasWorkspaceError","operation":"write","status":400,"reason":"EUPLOADINTERRUPTED"');
+    expect(output).not.toContain('"path":"retry.mp4"');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("browser reports accept only a predefined canvas failure stage", () => {
   for (const stage of ["load", "render", "save"]) {
     expect(browserCanvasDiagnosticSchema.safeParse({ stage }).success).toBe(true);
@@ -2676,6 +2724,10 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           });
           let droppedCanvasWrites = 0;
           let interruptedUploadFolders = 0;
+          let onUploadFolder: (resume: () => void) => void;
+          const uploadFolder = new Promise<() => void>(resolve => { onUploadFolder = resolve; });
+          let onUploadPreview: ((resume: () => void) => void) | undefined;
+          const uploadPreview = new Promise<() => void>(resolve => { onUploadPreview = resolve; });
           const uploadedChunkAttempts: [string | null, string | null][] = [];
           let competingWrite: Promise<void> | undefined;
           const delayedNodeRequests: (() => void)[] = [];
@@ -2687,12 +2739,19 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
             if (!interruptedUploadFolders && url.pathname === "/api/workspaces/files/mkdir"
               && request.postData()?.includes('"path":"assets/uploadForScript"')) {
               interruptedUploadFolders++;
-              return void request.abort("connectionreset");
+              return onUploadFolder(() => { void request.abort("connectionreset"); });
             }
             if (request.method() === "PUT" && url.pathname === "/api/workspaces/files/write"
               && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
               uploadedChunkAttempts.push([url.searchParams.get("uploadId"), url.searchParams.get("offset")]);
-              if (uploadedChunkAttempts.length === 1) return void request.abort("connectionreset");
+              if (uploadedChunkAttempts.length === 1) return void request.respond({ status: 400, contentType: "application/json",
+                body: JSON.stringify({ code: 400, data: { code: "EUPLOADINTERRUPTED" }, message: "上传连接中断" }) });
+            }
+            if (onUploadPreview && request.method() === "GET" && url.pathname === "/api/workspaces/files/read"
+              && url.searchParams.get("path")?.startsWith("assets/uploadForScript/")) {
+              onUploadPreview(() => { void request.continue(); });
+              onUploadPreview = undefined;
+              return;
             }
             if (url.pathname === "/api/nodes/files") {
               const name = url.searchParams.get("name");
@@ -2737,18 +2796,27 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           }));
           const uploadIds = [randomUUID(), randomUUID()];
           expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, false)).toEqual([200, 200]);
-          const queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
-            && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
           dropUploadReceipt = true;
           await extractionInput.toElement("input").then(input => input.uploadFile(transcriptionVideo));
           try {
+            const resume = await uploadFolder;
+            let queuedUpload: ReturnType<typeof tenantPage.waitForResponse>;
+            try {
+              await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在准备上传")]', { timeout: 3000 });
+              queuedUpload = tenantPage.waitForResponse(response => response.status() === 429
+                && new URL(response.url()).searchParams.get("path")?.startsWith("assets/uploadForScript/") === true);
+            } finally { resume(); }
             expect((await (await queuedUpload).json()).data.code).toBe("EUPLOADCAPACITY");
             await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在等待其他文件上传")]', { timeout: 5000 });
           } finally {
             expect(await tenantPage.evaluate(occupyUploadSlots, customerProject.directory, uploadIds, true)).toEqual([200, 200]);
           }
           const extractScript = tenantPage.locator('xpath=//*[@data-id="uploadForScript"]//button[normalize-space(.)="提取文案" and not(@disabled)]').setTimeout(8000);
-          await extractScript.wait();
+          const resumePreview = await uploadPreview;
+          try {
+            await tenantPage.waitForSelector('xpath=//*[@data-id="uploadForScript"]//*[@role="status" and contains(.,"正在读取") and contains(.,"预览")]', { timeout: 5000 });
+            await extractScript.wait();
+          } finally { resumePreview(); }
           expect(delayedNodeRequests.length).toBeGreaterThan(0);
           delayOptionalNode = false;
           delayedNodeRequests.forEach(release => release());
