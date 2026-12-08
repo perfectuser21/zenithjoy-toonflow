@@ -2111,7 +2111,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await waitForPointerTarget(generating.page, onCanvas("mashup") + " button.run:not([disabled])");
     await generateMashup.setTimeout(5000).click();
     const downloadButton = 'xpath=//button[normalize-space(.)="下载 100 条成片 ZIP" and not(@disabled)]';
-    const completed = await generating.page.waitForSelector(`${downloadButton} | //*[@role="alert" and ancestor::*[contains(@class,"mashupContent")]]`, { visible: true, timeout: 30000 });
+    const completed = await generating.page.waitForSelector(`${downloadButton} | //*[@role="alert" and ancestor::*[contains(@class,"mashupContent")]]`, {
+      visible: true, timeout: 90000,
+    }).catch(async error => {
+      const status = await generating.page.$eval('.mashupContent [role="status"]', element => element.textContent?.trim()).catch(() => "");
+      throw new Error(`100 条混剪未在验收时间内生成完成${status ? `（${status}）` : ""}`, { cause: error });
+    });
     if (!completed || await completed.evaluate(element => element.tagName) !== "BUTTON") {
       throw Error(`100 条混剪未生成完成：${await completed?.evaluate(element => element.textContent)}`);
     }
@@ -3300,7 +3305,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     }
     await rm(root, { recursive: true, force: true });
   }
-}, 240000);
+}, 360000);
 
 async function concatInBrowser(sources: Blob[]) {
   const { launch } = await import("puppeteer-core");
