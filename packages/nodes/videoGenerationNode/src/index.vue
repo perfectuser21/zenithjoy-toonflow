@@ -52,7 +52,9 @@
           v-model="refList"
           @preview="setReferencePreview"
           @remove="removeReference" />
-        <div v-if="frameMode" class="referenceHint">
+        <div v-if="isAutoDlModel && selectedMode === 'endFrameOptional'" class="referenceHint">连接一张图片作为首帧。</div>
+        <div v-else-if="isAutoDlModel && selectedMode === 'startFrameOptional'" class="referenceHint">连接一张图片作为尾帧。</div>
+        <div v-else-if="frameMode" class="referenceHint">
           首尾帧图片 {{ mediaCounts.image }}/2 张。
           {{ selectedMode === "startFrameOptional" ? "单张作为尾帧，两张按顺序作为首帧和尾帧" : "按顺序作为首帧和尾帧" }}，不能与参考素材混用。
         </div>
@@ -61,7 +63,8 @@
           <span v-for="{ type, label, unit, limit } in referenceLimits" :key="type" :class="{ overLimit: !frameMode && mediaCounts[type] > limit }">
             {{ label }} {{ frameMode ? `最多 ${limit}` : `${mediaCounts[type]}/${limit}` }} {{ unit }}
           </span>
-          <span>合计最多 {{ referenceTotalLimit }} 个</span>
+          <span>合计最多 {{ isAutoDlModel ? 12 : referenceTotalLimit }} 个</span>
+          <span v-if="isAutoDlModel && Array.isArray(selectedMode)">视频和音频各合计最多 15 秒</span>
           <span v-if="wanReferenceDurationHint && !frameMode">视频、音频各合计最多 15 秒</span>
         </div>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
@@ -183,11 +186,12 @@ const autoDlVisible = ref(false);
 const autoDlStatus = shallowRef<AutoDlStatus>({ connected: false });
 const autoDlModel: NodeMediaModel = {
   providerId: "autoDl", providerLabel: "AutoDL", modelId: "minimaxH3Ref2va", label: "MiniMax H3 · 自租 GPU",
-  type: "video", audio: true, mode: ["singleImage"],
+  type: "video", audio: true, mode: ["text", "singleImage", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:9", "videoReference:3", "audioReference:3"]],
   imageRatios: ["16:9", "9:16"],
   durationResolutionMap: [{ duration: Array.from({ length: 13 }, (_, index) => index + 3), resolution: ["480P"] }],
 };
 const isAutoDlModel = computed(() => data.value.model === getNodeModelKey(autoDlModel));
+const autoDlModes = { text: "text", singleImage: "reference", endFrameOptional: "first", startFrameOptional: "last", startEndRequired: "firstLast" } as const;
 
 async function refreshAutoDl() {
   try { autoDlStatus.value = await requestAutoDl<AutoDlStatus>("", undefined, AbortSignal.timeout(5000)); }
@@ -244,7 +248,7 @@ const referenceTypes = [
   { type: "audio", label: "音频", unit: "段" },
 ] as const;
 const referenceLimits = computed(() => {
-  const mode = Array.isArray(selectedMode.value) ? selectedMode.value : selectedModel.value?.mode?.find(Array.isArray);
+  const mode = Array.isArray(selectedMode.value) ? selectedMode.value : isAutoDlModel.value ? undefined : selectedModel.value?.mode?.find(Array.isArray);
   if (!mode) return [];
   return referenceTypes.map(entry => ({ ...entry, limit: getReferenceLimit(mode, entry.type) }))
     .filter(({ type, limit }) => limit > 0 || (!frameMode.value && mediaCounts.value[type] > 0));
@@ -275,6 +279,7 @@ function getMatchingModes(choice?: NodeMediaModel) {
     if (video || audio) return false;
     if (mode === "singleImage") return image === 1;
     if (mode === "startEndRequired") return image === 2;
+    if (choice?.providerId === autoDlModel.providerId) return image === 1;
     return ["endFrameOptional", "startFrameOptional"].includes(mode) && image >= 1 && image <= 2;
   });
 }
@@ -290,7 +295,8 @@ function getResolutions(choice: NodeMediaModel, duration?: number) {
 }
 // ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧。
 watch([selectedModel, matchingModes, () => data.value.mode], ([choice, matches]) => {
-  if (!choice || matches.some((item) => JSON.stringify(item) === data.value.mode)) return;
+  if (!choice || matches.some((item) => JSON.stringify(item) === data.value.mode)
+    || choice.providerId === autoDlModel.providerId && choice.mode?.some(item => JSON.stringify(item) === data.value.mode)) return;
   const modes = choice.mode ?? [];
   const mode = matches.find(Array.isArray) ?? matches.find((item) => item === "singleImage")
     ?? matches.find((item) => item === "endFrameOptional") ?? matches[0]
@@ -464,6 +470,9 @@ async function startGeneration() {
     const reference = refList.value[Number(match[1]) - 1];
     if (reference?.dataType === "STRING" && !reference.value?.trim()) throw new Error(`参考 ${match[1]} 的文本为空，请补充内容或移除提示词中的引用`);
   }
+  if (choice.providerId === autoDlModel.providerId && !matchingModes.value.some(mode => JSON.stringify(mode) === data.value.mode)) {
+    throw new Error("素材与所选 H3 模式不匹配，请调整素材或生成模式");
+  }
   if (choice.mode?.length && !matchingModes.value.length) throw new Error("当前模型没有适合这些参考素材的生成模式，请更换模型或调整引用");
   const workspace = files.getWorkspaceFiles();
   const controller = new AbortController();
@@ -474,11 +483,11 @@ async function startGeneration() {
     .then(({ directory }) => {
       controller.signal.throwIfAborted();
       if (choice.providerId === autoDlModel.providerId) {
-        const image = input.images?.[0];
-        if (!image || input.images?.length !== 1 || input.videos?.length || input.audios?.length) throw new Error("自租 GPU 版需要一张参考图");
+        const mode = Array.isArray(input.mode) ? "reference" : input.mode && autoDlModes[input.mode];
         return requestAutoDl<{ path: string; mimeType: string }>("/generate", {
-          directory, outputDirectory: input.outputDirectory, prompt: input.prompt, image,
-          ratio: input.ratio, duration: input.duration,
+          directory, outputDirectory: input.outputDirectory, prompt: input.prompt, mode,
+          ratio: input.ratio, duration: input.duration, images: input.images, videos: input.videos, audios: input.audios,
+          firstFrame: input.firstFrame, lastFrame: input.lastFrame, referenceOrder: input.referenceOrder,
         }, controller.signal).then(result => [result]);
       }
       return generationState.generate("video", { ...input, directory }, controller.signal);

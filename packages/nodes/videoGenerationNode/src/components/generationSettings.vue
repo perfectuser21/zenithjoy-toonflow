@@ -3,7 +3,7 @@
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="视频生成设置">
         <span v-if="!adaptiveRatio" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ [adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
+        <span>{{ [model?.providerId === 'autoDl' ? selectedModeLabel : '', adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>
@@ -65,13 +65,15 @@ const other = defineModel<Record<string, unknown>>("other", { required: true });
 const modeLabels: Record<string, string> = {
   text: "文生视频", singleImage: "单图参考", startEndRequired: "首尾帧必填", endFrameOptional: "尾帧可选", startFrameOptional: "首帧可选",
 };
+const autoDlLabels: Record<string, string> = { endFrameOptional: "首帧生视频", startFrameOptional: "尾帧生视频", startEndRequired: "首尾帧生视频" };
 const modes = computed(() => (props.model?.mode ?? []).map(item => ({
   value: JSON.stringify(item),
-  label: Array.isArray(item) ? "混合参考" : modeLabels[item] ?? item,
+  label: Array.isArray(item) ? "混合参考" : (props.model?.providerId === "autoDl" ? autoDlLabels[item] : undefined) ?? modeLabels[item] ?? item,
 })));
+const selectedModeLabel = computed(() => modes.value.find(item => item.value === mode.value)?.label);
 const referenceSummary = computed(() => {
   const referenceMode = props.model?.mode?.find(value => Array.isArray(value) && JSON.stringify(value) === mode.value);
-  if (!Array.isArray(referenceMode)) return "";
+  if (!Array.isArray(referenceMode) || props.model?.providerId === "autoDl") return "";
   const count = (type: string) => Number(referenceMode.find(value => value.startsWith(type + "Reference:"))?.split(":")[1] ?? 0);
   return `参考上限：图片 ${count("image")} 张 · 视频 ${count("video")} 段 · 音频 ${count("audio")} 段`;
 });

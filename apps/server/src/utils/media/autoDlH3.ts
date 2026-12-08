@@ -1,20 +1,11 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import { resolve4 } from "node:dns/promises";
 import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "ssh2";
+import { autoDlWeights, h3Graph, type H3Media, type H3Mode, type H3Ratio } from "./autoDlH3Graph";
 
-const weights = {
-  diffusion: "minimax/minimax_h3_ref2va_pruned_nvfp4.safetensors",
-  encoder: "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-  videoVae: "minimax_h3_video_vae_fp16.safetensors",
-  audioVae: "minimax_h3_audio_vae_fp32.safetensors",
-};
 const comfyPort = 8190;
-const ratios = { "16:9": [848, 480], "9:16": [480, 848] } as const;
-type H3Ratio = keyof typeof ratios;
-type Input = Record<string, string | number | boolean | [string, number]>;
-type Graph = Record<string, { class_type: string; inputs: Input }>;
 
 export function autoDlError(message: string, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -29,28 +20,6 @@ function parseAutoDlSsh(value: string) {
   const host = first?.[3] ?? last?.[2];
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) throw autoDlError("请粘贴 AutoDL 控制台里的完整 SSH 命令");
   return { host, port, username: "root" };
-}
-
-function h3Graph(prompt: string, image: string, ratio: H3Ratio, duration: number, prefix: string): Graph {
-  const [width, height] = ratios[ratio];
-  const frames = Math.ceil((duration * 24 - 5) / 17) * 17 + 5;
-  return {
-    "2": { class_type: "CLIPLoader", inputs: { clip_name: weights.encoder, type: "minimax", device: "default" } },
-    "3": { class_type: "VAELoader", inputs: { vae_name: weights.videoVae } },
-    "4": { class_type: "VAELoader", inputs: { vae_name: weights.audioVae } },
-    "5": { class_type: "MiniMaxH3SigmaShift", inputs: { shift_video: 12, shift_audio: 3, model: ["24", 0] } },
-    "11": { class_type: "RandomNoise", inputs: { noise_seed: randomInt(2 ** 32) } },
-    "12": { class_type: "KSamplerSelect", inputs: { sampler_name: "res_multistep" } },
-    "14": { class_type: "BasicGuider", inputs: { model: ["5", 0], conditioning: ["108", 0] } },
-    "15": { class_type: "SamplerCustomAdvanced", inputs: { noise: ["11", 0], guider: ["14", 0], sampler: ["12", 0], sigmas: ["200", 0], latent_image: ["108", 1] } },
-    "16": { class_type: "VAEDecode", inputs: { samples: ["15", 0], vae: ["3", 0] } },
-    "17": { class_type: "VAEDecodeAudio", inputs: { samples: ["15", 0], vae: ["4", 0] } },
-    "24": { class_type: "DiffusionModelLoaderKJ", inputs: { model_name: weights.diffusion, weight_dtype: "default", compute_dtype: "default", patch_cublaslinear: false, sage_attention: "auto", enable_fp16_accumulation: true } },
-    "104": { class_type: "LoadImage", inputs: { image } },
-    "108": { class_type: "MiniMaxH3ReferenceToVideo", inputs: { prompt, width, height, length: frames, ref_image_size: "match", clip: ["2", 0], vae: ["3", 0], audio_vae: ["4", 0], "ref_images.ref_image_0": ["104", 0] } },
-    "124": { class_type: "VHS_VideoCombine", inputs: { frame_rate: 24, loop_count: 0, filename_prefix: prefix, format: "video/h264-mp4", pix_fmt: "yuv420p", crf: 16, save_metadata: false, trim_to_audio: false, pingpong: false, save_output: true, images: ["16", 0], audio: ["17", 0] } },
-    "200": { class_type: "BasicScheduler", inputs: { scheduler: "simple", steps: 20, denoise: 1, model: ["5", 0] } },
-  };
 }
 
 async function publicAddress(host: string) {
@@ -178,18 +147,25 @@ async function startComfy(client: Client) {
   });
 }
 
-async function validateH3(session: Session) {
+async function validateH3(session: Session, mode?: H3Mode, media: H3Media[] = []) {
   type NodeSpec = { input?: { required?: Record<string, unknown[]> } };
   const required = new Map<string, [string, string][]>([
-    ["DiffusionModelLoaderKJ", [["model_name", weights.diffusion]]],
-    ["CLIPLoader", [["clip_name", weights.encoder]]],
-    ["VAELoader", [["vae_name", weights.videoVae], ["vae_name", weights.audioVae]]],
+    ["CLIPLoader", [["clip_name", autoDlWeights.encoder]]],
+    ["VAELoader", [["vae_name", autoDlWeights.videoVae], ["vae_name", autoDlWeights.audioVae]]],
   ]);
-  const classes = new Set(Object.values(h3Graph("检查", "sample.png", "16:9", 5, "check")).map(node => node.class_type));
+  const condition = mode === "reference" ? "reference" : "text";
+  const samples = media.map(item => ({ ...item, name: "check" }));
+  const classes = new Set(Object.values(h3Graph("检查", condition, samples, "16:9", 5, "check")).map(node => node.class_type));
+  if (!mode) classes.delete("MiniMaxH3ImageToVideo");
   await Promise.all([...classes].map(async name => {
     const payload = await comfyJson<Record<string, NodeSpec>>(session, `/object_info/${name}`);
     const spec = payload[name];
     if (!spec) throw autoDlError(`缺少 ComfyUI 节点 ${name}`, 422);
+    if (name === "DiffusionModelLoaderKJ") {
+      const values = spec.input?.required?.model_name?.[0];
+      const accepted = mode === "reference" ? [autoDlWeights.reference] : mode ? [autoDlWeights.keyframe] : [autoDlWeights.reference, autoDlWeights.keyframe];
+      if (!Array.isArray(values) || !accepted.some(weight => values.includes(weight))) throw autoDlError("GPU 缺少这个模式需要的 H3 权重", 422);
+    }
     for (const [input, weight] of required.get(name) ?? []) {
       const choices = spec.input?.required?.[input];
       const values = choices?.[0];
@@ -255,7 +231,9 @@ export async function connectAutoDl(owner: string, command: string, fingerprint:
 }
 
 export async function generateAutoDl(owner: string, options: {
-  prompt: string; image: Blob; ratio: H3Ratio; duration: number; id: string; signal: AbortSignal;
+  prompt: string;
+  referenceOrder?: ({ type: "image" | "video" | "audio"; index: number } | { type: "firstFrame" | "lastFrame" | "text" })[];
+  mode: H3Mode; media: (H3Media & { blob: Blob; extension: string })[]; ratio: H3Ratio; duration: number; id: string; signal: AbortSignal;
 }) {
   const session = sessions.get(owner);
   if (!session) throw autoDlError("请先连接 AutoDL GPU", 409);
@@ -264,11 +242,45 @@ export async function generateAutoDl(owner: string, options: {
   const signal = AbortSignal.any([options.signal, AbortSignal.timeout(18 * 60 * 1000)]);
   const prefix = `toonflow-${options.id}`;
   try {
-    const form = new FormData();
-    form.append("image", options.image, `${prefix}.${options.image.type.split("/")[1]}`);
-    const { name } = await comfyJson<{ name: string }>(session, "/upload/image", { method: "POST", body: form }, signal);
-    if (!/^toonflow-[a-f0-9-]{36}\.(png|jpeg|webp)$/.test(name) || !name.startsWith(prefix + ".")) throw autoDlError("远端返回了无效的参考图名称", 502);
-    const data = h3Graph(options.prompt, name, options.ratio, options.duration, prefix);
+    await validateH3(session, options.mode, options.media);
+    if (options.mode !== "reference") {
+      await new Promise<void>((resolve, reject) => {
+        const fail = () => reject(autoDlError("GPU 上的 FL2VA 权重尚未就绪，文生视频和首尾帧需要这个权重", 422));
+        const timer = setTimeout(fail, 5000);
+        const path = autoDlWeights.keyframe;
+        const command = `test -s '/root/ComfyUI/models/diffusion_models/${path}' || test -s '/root/autodl-tmp/models/diffusion_models/${path}'`;
+        session.client.exec(command, (error, stream) => {
+          if (error) { clearTimeout(timer); fail(); return; }
+          stream.resume();
+          stream.stderr.resume();
+          stream.on("error", () => { clearTimeout(timer); fail(); });
+          stream.once("close", (code: number) => { clearTimeout(timer); if (code === 0) resolve(); else fail(); });
+        });
+      });
+    }
+    const assets: (H3Media & { name: string })[] = [];
+    for (const [index, { blob, extension, ...item }] of options.media.entries()) {
+      const form = new FormData();
+      const filename = `${prefix}-ref${index}.${extension}`;
+      form.append("image", blob, filename);
+      const { name, subfolder, type } = await comfyJson<{ name: string; subfolder: string; type: string }>(session, "/upload/image", { method: "POST", body: form }, signal);
+      if (name !== filename || subfolder || type !== "input") throw autoDlError("远端返回了无效的参考素材地址", 502);
+      assets.push({ ...item, name });
+    }
+    const attachedVideoAudio = assets.filter(item => item.role === "video" && item.sound).length;
+    const prompt = options.prompt.replace(/\{\{ref (\d+)\}\}/g, (_marker, number: string) => {
+      const input = options.referenceOrder?.[Number(number) - 1];
+      if (input?.type === "firstFrame") return "首帧";
+      if (input?.type === "lastFrame") return "尾帧";
+      if (input?.type === "text") return `参考 ${number}`;
+      if (input && "index" in input && assets.filter(item => item.role === input.type)[input.index]) {
+        if (input.type === "image") return `<Picture ${input.index + 1}>`;
+        if (input.type === "video") return `<Video ${input.index + 1}>`;
+        return `<Audio ${attachedVideoAudio + input.index + 1}>`;
+      }
+      throw autoDlError(`无法识别提示词中的参考 ${number}`);
+    });
+    const data = h3Graph(prompt, options.mode, assets, options.ratio, options.duration, prefix);
     const { prompt_id: promptId } = await comfyJson<{ prompt_id: string }>(session, "/prompt",
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: data }) }, signal);
     if (!/^[a-f0-9-]{36}$/.test(promptId)) throw autoDlError("ComfyUI 返回了无效的生成任务", 502);
