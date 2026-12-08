@@ -170,6 +170,17 @@ export function requestIdentity(req: Request): AuthIdentity | undefined {
   return req.res?.locals.multiTenantUser;
 }
 
+export function canUseAutoDl(user: AuthIdentity | undefined): boolean {
+  if (!user || process.env.TOONFLOW_AUTODL_H3 !== "1") return false;
+  if (user.role === "admin") return true;
+  const operators = process.env.TOONFLOW_AUTODL_H3_OPERATOR_IDS;
+  if (operators === undefined) return user.id === process.env.TOONFLOW_AUTODL_H3_OPERATOR_ID;
+  return operators.split(",").some(entry => {
+    const id = entry.trim();
+    return id !== "" && id === user.id;
+  });
+}
+
 export async function multiTenantAccess(req: Request, res: Response, next: NextFunction) {
   const path = accessPath(req);
   if (path === null) return next();
@@ -211,8 +222,7 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
     res.locals.backgroundReadOnly = backgroundReadOnly;
     res.locals.backgroundAllowNew = backgroundBeta || backgroundProduction && productionRequested;
   }
-  const autoDlOperator = process.env.TOONFLOW_AUTODL_H3 === "1" && user.id === process.env.TOONFLOW_AUTODL_H3_OPERATOR_ID
-    && (path === "/api/ai/media/autodl" || path.startsWith("/api/ai/media/autodl/"));
+  const autoDlOperator = (path === "/api/ai/media/autodl" || path.startsWith("/api/ai/media/autodl/")) && canUseAutoDl(user);
   if (user.role === "admin" || autoDlOperator) return runWithIdentity(user, next);
   const fileRoute = path.startsWith("/api/workspaces/") && path !== "/api/workspaces/files/reveal" && path !== mashupPromotionPath;
   const settingsRoute = path === "/api/settings/get" && req.method === "GET" || path === "/api/settings/save" && req.method === "PUT";
