@@ -1616,6 +1616,15 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       return { segments, voice: voice[0]!, mashup: mashup[0]!, edges: graph.edges };
     }, 15000);
     const onCanvas = (nodeId: string) => `.vue-flow__node[data-id=${JSON.stringify(nodeId)}]`;
+    async function waitForPointerTarget(page: Awaited<ReturnType<typeof openCanvas>>["page"], selector: string) {
+      await page.waitForFunction(selector => {
+        const document = Reflect.get(globalThis, "document");
+        const target = document.querySelector(selector);
+        if (!target) return false;
+        const { x, y, width, height } = target.getBoundingClientRect();
+        return width > 0 && height > 0 && target.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }, { timeout: 10000 }, selector);
+    }
     const segmentInput = (nodeId: string) => onCanvas(nodeId) + ' textarea[aria-label="段落文案"]';
     await scriptInput.fill(analysisScript);
     await editorButton("使用贴稿").click();
@@ -1839,6 +1848,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       await generating.page.locator(`xpath=//div[@data-id="${two.mashup.id}"]//button[normalize-space(.)="从素材库选视频"]`).setTimeout(10000).click();
       const asset = `.referenceAssetDialog button[aria-label=${JSON.stringify("引用素材 " + name)}]:not([disabled])`;
       try {
+        await waitForPointerTarget(generating.page, asset);
         const [assetRead] = await Promise.all([
           generating.page.waitForResponse(response => {
             const request = response.request();
@@ -1850,7 +1860,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         await generating.page.waitForSelector(".referenceAssetDialog", { hidden: true, timeout: 15000 });
       } catch (error) {
         const messages = await generating.page.evaluate(() => Reflect.get(globalThis, "materialImportNotices"));
-        throw new Error(`选择混剪素材失败，界面消息 ${JSON.stringify(messages)}`, { cause: error });
+        throw new Error(`选择混剪素材「${name}」失败，界面消息 ${JSON.stringify(messages)}`, { cause: error });
       }
     }
     const firstMaterial = productNode + ' select[aria-label="第 1 段画面"]';
@@ -2023,6 +2033,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       await generating.page.waitForSelector(`xpath=//section[div/strong="${name}" and div/span="10 个片段" and ancestor::fieldset[not(@disabled)]]`, { timeout: 10000 });
     }
     const generateMashup = generating.page.locator('xpath=//div[@data-id="mashup"]//button[normalize-space(.)="生成成片" and not(@disabled)]');
+    await waitForPointerTarget(generating.page, onCanvas("mashup") + " button.run:not([disabled])");
     await generateMashup.setTimeout(5000).click();
     const downloadButton = 'xpath=//button[normalize-space(.)="下载 100 条成片 ZIP" and not(@disabled)]';
     const completed = await generating.page.waitForSelector(`${downloadButton} | //*[@role="alert" and ancestor::*[contains(@class,"mashupContent")]]`, { visible: true, timeout: 30000 });
@@ -2338,13 +2349,29 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect((await readFile(join(project.directory, clips[0]!.url))).equals(originals.get(clips[0]!.name)!)).toBe(true);
     expect((await readFile(join(project.directory, clips[1]!.url))).equals(originals.get(clips[1]!.name)!)).toBe(true);
 
-    await page.locator(onCanvas(painNode.id) + " .titleBar").click({ button: "right" });
-    await page.locator('::-p-aria([name="创建副本"][role="menuitem"])').setTimeout(5000).click();
+    await page.locator('button[aria-label="适应视图"]').click();
+    const painTitle = onCanvas(painNode.id) + " .titleBar";
+    const textBeforeCopy = (await savedNodeData(painNode.id)).scriptSegment.text;
+    await waitForPointerTarget(page, painTitle);
+    await page.locator(painTitle).click({ button: "right" });
+    const duplicatePosition = await page.waitForFunction(() => {
+      const document = Reflect.get(globalThis, "document");
+      for (const item of document.querySelectorAll('[role="menuitem"]')) {
+        if (item.textContent.trim() !== "创建副本") continue;
+        const rect = item.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        if (rect.width && rect.height && item.contains(document.elementFromPoint(x, y))) return { x, y };
+      }
+      return false;
+    }, { timeout: 8000 });
+    const duplicatePoint = await duplicatePosition.jsonValue();
+    if (!duplicatePoint) throw Error("看不到创建副本菜单");
+    await page.mouse.click(duplicatePoint.x, duplicatePoint.y);
     const copy = (await stages(3)).segments.find(segment => segment.id !== painNode.id && segment.id !== hookNode.id)!;
     expect(copy.data.scriptSegment?.id).not.toBe(painNode.data.scriptSegment.id);
     await page.locator(segmentInput(copy.id)).fill("副本里的独立文案");
     await waitForSaved(async () => (await savedNodeData(copy.id))?.scriptSegment?.text === "副本里的独立文案" ? true : undefined);
-    expect((await savedNodeData(painNode.id)).scriptSegment.text).toBe("别再把时间浪费在反复返工上");
+    expect((await savedNodeData(painNode.id)).scriptSegment.text).toBe(textBeforeCopy);
 
     const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
     const { default: conf } = await import("../conf");
