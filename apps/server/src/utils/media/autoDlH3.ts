@@ -267,7 +267,6 @@ export async function generateAutoDl(owner: string, options: {
       if (name !== filename || subfolder || type !== "input") throw autoDlError("远端返回了无效的参考素材地址", 502);
       assets.push({ ...item, name });
     }
-    const attachedVideoAudio = assets.filter(item => item.role === "video" && item.sound).length;
     const prompt = options.prompt.replace(/\{\{ref (\d+)\}\}/g, (_marker, number: string) => {
       const input = options.referenceOrder?.[Number(number) - 1];
       if (input?.type === "firstFrame") return "首帧";
@@ -276,7 +275,7 @@ export async function generateAutoDl(owner: string, options: {
       if (input && "index" in input && assets.filter(item => item.role === input.type)[input.index]) {
         if (input.type === "image") return `<Picture ${input.index + 1}>`;
         if (input.type === "video") return `<Video ${input.index + 1}>`;
-        return `<Audio ${attachedVideoAudio + input.index + 1}>`;
+        return `<Audio ${input.index + 1}>`;
       }
       throw autoDlError(`无法识别提示词中的参考 ${number}`);
     });
