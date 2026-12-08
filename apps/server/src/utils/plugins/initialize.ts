@@ -16,6 +16,9 @@ export const trustedNodeNames: Readonly<Record<string, string>> = {
   qianchuanUploadNode: "千川素材上传",
   videoConcatNode: "合成成片",
   scriptEditorNode: "文案编辑",
+  scriptSegmentNode: "文案段落",
+  scriptVoiceNode: "文案配音",
+  scriptMashupNode: "产品混剪",
 };
 
 export async function initializeTrustedNodes(targetDirectory: string, sourceDirectory: string) {
@@ -25,7 +28,7 @@ export async function initializeTrustedNodes(targetDirectory: string, sourceDire
 
 export async function initializeHostedSharedCanvasNodes(targetDirectory: string, sourceDirectory: string) {
   await syncBundledNodes(targetDirectory, sourceDirectory, [
-    "frameAnalysisNode.umd.js", "videoNode.umd.js", "ipCardNode.umd.js", "ipWorkflowNode.umd.js", "skillNode.umd.js", "videoGenerationNode.umd.js", "mashupNode.umd.js", "videoConcatNode.umd.js", "scriptEditorNode.umd.js",
+    "frameAnalysisNode.umd.js", "videoNode.umd.js", "ipCardNode.umd.js", "ipWorkflowNode.umd.js", "skillNode.umd.js", "videoGenerationNode.umd.js", "mashupNode.umd.js", "videoConcatNode.umd.js", "scriptEditorNode.umd.js", "scriptSegmentNode.umd.js", "scriptVoiceNode.umd.js", "scriptMashupNode.umd.js",
   ], "hostedSharedNodesRevision");
 }
 

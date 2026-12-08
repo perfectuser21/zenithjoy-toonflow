@@ -4,9 +4,9 @@ export const scriptSegmentNodeType = "remote-scriptSegmentNode";
 export const scriptVoiceNodeType = "remote-scriptVoiceNode";
 export const scriptMashupNodeType = "remote-scriptMashupNode";
 
-export function readOrderedScriptSegments(segments: readonly { order: number; segment: ScriptSegmentValue }[]) {
-  const ordered = [...segments].sort((left, right) => left.order - right.order);
-  return [...new Map(ordered.map(({ segment }) => [segment.id, segment])).values()];
+export function orderScriptCards<Card extends { order: number; value: ScriptSegmentValue }>(cards: readonly Card[]) {
+  const ordered = [...cards].sort((left, right) => left.order - right.order);
+  return [...new Map(ordered.map(card => [card.value.id, card])).values()];
 }
 
 export function scriptDraftRevision(segments: readonly ScriptSegmentValue[]) {

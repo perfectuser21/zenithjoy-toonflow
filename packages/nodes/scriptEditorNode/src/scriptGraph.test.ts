@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { isNodeOutput } from "@toonflow/nodes-scaffold/values";
-import { reconcileScriptSegments, readOrderedScriptSegments, scriptDraftRevision } from "./scriptGraph";
+import { reconcileScriptSegments, orderScriptCards, scriptDraftRevision } from "./scriptGraph";
 
 test("each analyzed paragraph is a separately linked value with stable identity", () => {
   const source = [
@@ -17,11 +17,11 @@ test("each analyzed paragraph is a separately linked value with stable identity"
   expect(next).toBe(4);
   const edited = [...first.slice(0, 1), { ...first[1]!, text: "只改第一段痛点", revision: 1 }, ...first.slice(2)];
   expect(scriptDraftRevision(first)).not.toBe(scriptDraftRevision(edited));
-  expect(readOrderedScriptSegments([
-    { order: 2, segment: edited[2]! }, { order: 0, segment: edited[0]! },
-    { order: 3, segment: edited[3]! }, { order: 1, segment: edited[1]! },
-  ])).toEqual(edited);
+  expect(orderScriptCards([
+    { order: 2, value: edited[2]! }, { order: 0, value: edited[0]! },
+    { order: 3, value: edited[3]! }, { order: 1, value: edited[1]! },
+  ]).map(card => card.value)).toEqual(edited);
   expect(isNodeOutput({ dataType: "SCRIPT_SEGMENT", value: edited[1] })).toBe(true);
-  expect(isNodeOutput({ dataType: "SCRIPT_DRAFT", value: { segments: edited, revision: scriptDraftRevision(edited) } })).toBe(true);
-  expect(isNodeOutput({ dataType: "SCRIPT_DRAFT", value: { segments: [edited[0], edited[0]], revision: "duplicate" } })).toBe(false);
+  expect(isNodeOutput({ dataType: "SCRIPT_DRAFT", value: { segments: edited, revision: "a".repeat(64) } })).toBe(true);
+  expect(isNodeOutput({ dataType: "SCRIPT_DRAFT", value: { segments: [edited[0], edited[0]], revision: "a".repeat(64) } })).toBe(false);
 });

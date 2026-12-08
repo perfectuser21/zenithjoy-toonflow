@@ -250,6 +250,7 @@ const remoteNodeTypes = computed(() => [
 const priorityNodeTypes = computed(() => new Set([
   ...remoteNodeTypes.value,
   "remote-textNode", "remote-imageNode", "remote-audioNode", "remote-videoNode", "remote-scriptEditorNode",
+  "remote-scriptSegmentNode", "remote-scriptVoiceNode", "remote-scriptMashupNode",
 ]));
 let loadRequest = 0;
 const snapEnabled = ref(false);

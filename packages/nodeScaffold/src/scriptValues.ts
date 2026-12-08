@@ -6,7 +6,7 @@ export const scriptRoleLabels = {
 } satisfies Record<typeof scriptSegmentRoles[number], string>;
 
 const idSchema = z.string().min(1).max(100);
-const revisionSchema = z.string().min(1).max(200000);
+const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const contentRevisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
 function uniqueSegments(segments: { id: string }[]) {
   return new Set(segments.map(segment => segment.id)).size === segments.length;
