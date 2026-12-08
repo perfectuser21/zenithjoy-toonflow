@@ -559,7 +559,7 @@ async function handleCommand(command: string) {
   if (command === "copy" || command === "duplicate") {
     let data: NodeData;
     try {
-      const patch = await nodeEvent.emit("copy");
+      const patch = await nodeEvent.emit("copy", "singleNode");
       data = JSON.parse(JSON.stringify({ ...node.data, ...patch }));
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : "节点复制失败");

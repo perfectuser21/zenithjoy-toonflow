@@ -41,7 +41,7 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 
-const { node, nodeProps, outputs, ai } = useNode<{
+const { node, nodeProps, outputs, nodeEvent, ai } = useNode<{
   segment?: { dataType: "SCRIPT_SEGMENT"; value: ScriptSegmentValue };
   text?: { dataType: "STRING"; value: string };
 }>({ label: "文案段落" });
@@ -54,6 +54,15 @@ const segment = computed(() => savedSchema.safeParse(data.scriptSegment).data);
 const error = ref(segment.value ? "" : "保存的文案段落无效");
 const pending = shallowRef<AbortController>();
 const getPersistence = useNodePersistence();
+nodeEvent.on("copy", destination => {
+  const current = segment.value;
+  if (destination !== "singleNode" || !current) return {};
+  const copy = { ...current, id: crypto.randomUUID() };
+  return {
+    scriptSegment: copy,
+    outputs: { ...outputs.value, segment: { dataType: "SCRIPT_SEGMENT", value: scriptSegmentSchema.parse(copy) } },
+  };
+});
 watch(segment, current => {
   outputs.value.segment = current
     ? { dataType: "SCRIPT_SEGMENT", value: scriptSegmentSchema.parse(current) } : undefined;

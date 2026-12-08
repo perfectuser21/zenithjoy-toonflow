@@ -2339,7 +2339,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect((await readFile(join(project.directory, clips[1]!.url))).equals(originals.get(clips[1]!.name)!)).toBe(true);
 
     await page.locator(onCanvas(painNode.id) + " .titleBar").click({ button: "right" });
-    await page.locator('xpath=//*[@role="menuitem" and normalize-space(.)="创建副本"]').click();
+    await page.locator('::-p-aria([name="创建副本"][role="menuitem"])').setTimeout(5000).click();
     const copy = (await stages(3)).segments.find(segment => segment.id !== painNode.id && segment.id !== hookNode.id)!;
     expect(copy.data.scriptSegment?.id).not.toBe(painNode.data.scriptSegment.id);
     await page.locator(segmentInput(copy.id)).fill("副本里的独立文案");
