@@ -2437,10 +2437,33 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           const reportResult = analysisSnapshot.extend({
             backgroundReview: z.object({ assignments: z.array(z.object({ referenceShot: z.number().nullable() })) }),
           });
+          await waitForSaved(async () => {
+            const result = z.object({ lastResult: analysisSnapshot }).safeParse((await readCustomerAnalysis())?.frameAnalysis);
+            return result.success && result.data.lastResult.scenes.length === 3 ? result.data.lastResult : undefined;
+          });
           await tenantPage.locator('xpath=//div[@data-id="customerAnalysis"]//button[normalize-space(.)="查看结果" and not(@disabled)]').setTimeout(5000).click();
-          await tenantPage.locator('[role="dialog"] button[aria-label="查看镜头 S02"]').setTimeout(5000).click();
-          await tenantPage.locator('xpath=//button[normalize-space(.)="与上一镜头合并" and not(@disabled)]').setTimeout(5000).click();
-          await tenantPage.waitForFunction(() => Reflect.get(globalThis, "document").querySelectorAll('[role="dialog"] .sceneItem').length === 2);
+          await tenantPage.locator('.analysisReport button[aria-label="查看镜头 S02"]').setTimeout(5000).click();
+          await tenantPage.waitForSelector('.analysisReport button[aria-label="查看镜头 S02"][aria-pressed="true"]', { timeout: 5000 });
+          const mergeShot = await tenantPage.waitForSelector(
+            'xpath=//div[contains(@class,"analysisReport")]//button[normalize-space(.)="与上一镜头合并" and not(@disabled)]',
+            { visible: true, timeout: 5000 });
+          if (!mergeShot) throw Error("缺少合并镜头按钮");
+          await mergeShot.focus();
+          const [mergeResponse] = await Promise.all([
+            tenantPage.waitForResponse(response => {
+              const url = new URL(response.url());
+              return response.request().method() === "PUT" && url.pathname === "/api/workspaces/files/write"
+                && /\/analysisEdit[\da-f]+\.json$/.test(url.searchParams.get("path") ?? "");
+            }, { timeout: 10000 }),
+            tenantPage.keyboard.press("Enter"),
+          ]);
+          expect(mergeResponse.status()).toBe(200);
+          await waitForSaved(async () => {
+            const result = z.object({ lastResult: analysisSnapshot }).safeParse((await readCustomerAnalysis())?.frameAnalysis);
+            return result.success && result.data.lastResult.scenes.length === 2 ? result.data.lastResult : undefined;
+          });
+          await tenantPage.waitForFunction(() => Reflect.get(globalThis, "document").querySelectorAll('.analysisReport .sceneItem').length === 2,
+            { timeout: 5000 });
           await tenantPage.locator('[role="dialog"] button[aria-label="查看镜头 S01"]').setTimeout(5000).click();
           await tenantPage.select('[role="dialog"] select[aria-label="修改镜头背景组"]', "1");
           await waitForSaved(async () => {
