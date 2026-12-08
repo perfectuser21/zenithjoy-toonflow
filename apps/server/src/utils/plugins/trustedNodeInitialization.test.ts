@@ -44,44 +44,43 @@ test("workspace Agent admits only named pilot accounts with the shared beta disa
 });
 
 test("the workspace assistant lists Skills and reads the canvas bound to the conversation", async () => {
-  const { createAgentTools } = await import("../../agent/tools");
-  const { runWithIdentity } = await import("../multiTenant/context");
   const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowWorkspaceAgent"));
-  const pilot = { id: randomUUID(), userName: "pilot", role: "user" as const };
-  const prior = process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS;
-  const canvasId = "当前画布.json";
+  const serverDirectory = fileURLToPath(new URL("../../../", import.meta.url));
   try {
-    process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = pilot.id;
-    await new Promise<void>((resolve, reject) => runWithIdentity(pilot, () => {
-      (async () => {
-        const tools = await createAgentTools(root, {
-          id: canvasId, tools: [], async call(request) { return request; },
-        });
-        const skill = tools.find(tool => tool.name === "skillOperator")!;
-        const listed = await skill.execute("list", { action: "list", name: "canvas", path: "SKILL.md", content: " " }, undefined, undefined, undefined!);
-        expect(listed.details).toEqual([]);
-        const content = "---\nname: pain-points\ndescription: Split into pain points.\nmetadata:\n  canvasOutputCards: [痛点一, 痛点二, 痛点三]\n---\nRead the source text.";
-        await skill.execute("create", { action: "create", name: "pain-points", content }, undefined, undefined, undefined!);
-        const read = await skill.execute("read", { action: "read", name: "pain-points", content: " " }, undefined, undefined, undefined!);
-        expect(read.details).toMatchObject({ name: "pain-points", content });
-        const addSkillWorkflow = tools.find(tool => tool.name === "addSkillWorkflow")!;
-        const workflow = await addSkillWorkflow.execute("workflow", { skillName: "pain-points", sourceText: "验收样稿" }, undefined, undefined, undefined!);
-        expect(workflow.details).toEqual({
+    execFileSync(process.execPath, ["-e", String.raw`
+      import assert from "node:assert/strict";
+      import { createAgentTools } from "@/agent/tools";
+      import { runWithIdentity } from "@/utils/multiTenant/context";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const pilot = { id: crypto.randomUUID(), userName: "pilot", role: "user" };
+      process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = pilot.id;
+      const canvasId = "当前画布.json";
+      await runWithIdentity(pilot, async () => {
+        const tools = await createAgentTools(root, { id: canvasId, tools: [], async call(request) { return request; } });
+        const skill = tools.find(tool => tool.name === "skillOperator");
+        const listed = await skill.execute("list", { action: "list", name: "canvas", path: "SKILL.md", content: " " });
+        assert.deepEqual(listed.details, []);
+        const content = ["---", "name: pain-points", "description: Split into pain points.", "metadata:",
+          "  canvasOutputCards: [痛点一, 痛点二, 痛点三]", "---", "Read the source text."].join("\n");
+        await skill.execute("create", { action: "create", name: "pain-points", content });
+        const read = await skill.execute("read", { action: "read", name: "pain-points", content: " " });
+        assert.equal(read.details.content, content);
+        await assert.rejects(() => skill.execute("create", { action: "create", name: "absent" }));
+        const workflow = tools.find(tool => tool.name === "addSkillWorkflow");
+        const loaded = await workflow.execute("workflow", { skillName: "pain-points", sourceText: "验收样稿" });
+        assert.deepEqual(loaded.details, {
           name: "addSkillWorkflow", args: { skillName: "pain-points", sourceText: "验收样稿",
             instructions: "Read the source text.", outputTitles: ["痛点一", "痛点二", "痛点三"] },
         });
-        await expect(addSkillWorkflow.execute("missing", { skillName: "another-project", sourceText: "验收样稿" }, undefined, undefined, undefined!)).rejects.toThrow(/技能不存在|Skill does not exist/);
-        await expect(skill.execute("create", { action: "create", name: "absent" }, undefined, undefined, undefined!)).rejects.toThrow();
-        const overview = tools.find(tool => tool.name === "getCanvas")!;
-        expect(overview.parameters).not.toHaveProperty("properties.canvasId");
-        const result = await overview.execute("overview", {}, undefined, undefined, undefined!);
-        expect(result.details).toEqual({ name: "getCanvas", args: { canvasId, limit: 30 } });
-        await expect(overview.execute("other", { canvasId: "another.json" }, undefined, undefined, undefined!)).rejects.toThrow();
-      })().then(resolve, reject);
-    }));
+        await assert.rejects(() => workflow.execute("missing", { skillName: "another-project", sourceText: "验收样稿" }), /技能不存在|Skill does not exist/);
+        const overview = tools.find(tool => tool.name === "getCanvas");
+        assert(!Object.hasOwn(overview.parameters.properties, "canvasId"));
+        const result = await overview.execute("overview", {});
+        assert.deepEqual(result.details, { name: "getCanvas", args: { canvasId, limit: 30 } });
+        await assert.rejects(() => overview.execute("other", { canvasId: "another.json" }));
+      });
+    `], { cwd: serverDirectory, timeout: 10000, env: { ...process.env, TOONFLOW_DATA_DIR: root } });
   } finally {
-    if (prior === undefined) delete process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS;
-    else process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = prior;
     await rm(root, { recursive: true, force: true });
   }
 });
