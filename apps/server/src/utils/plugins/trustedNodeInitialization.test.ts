@@ -43,6 +43,42 @@ test("workspace Agent admits only named pilot accounts with the shared beta disa
   }
 });
 
+test("the workspace assistant lists Skills and reads the canvas bound to the conversation", async () => {
+  const { createAgentTools } = await import("../../agent/tools");
+  const { runWithIdentity } = await import("../multiTenant/context");
+  const root = await mkdtemp(join(await realpath(tmpdir()), "toonflowWorkspaceAgent"));
+  const pilot = { id: randomUUID(), userName: "pilot", role: "user" as const };
+  const prior = process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS;
+  const canvasId = "当前画布.json";
+  try {
+    process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = pilot.id;
+    await new Promise<void>((resolve, reject) => runWithIdentity(pilot, () => {
+      (async () => {
+        const tools = await createAgentTools(root, {
+          id: canvasId, tools: [], async call(request) { return request; },
+        });
+        const skill = tools.find(tool => tool.name === "skillOperator")!;
+        const listed = await skill.execute("list", { action: "list", name: "canvas", path: "SKILL.md", content: " " }, undefined, undefined, undefined!);
+        expect(listed.details).toEqual([]);
+        const content = "---\nname: pain-points\ndescription: Split into pain points.\n---\nRead the source text.";
+        await skill.execute("create", { action: "create", name: "pain-points", content }, undefined, undefined, undefined!);
+        const read = await skill.execute("read", { action: "read", name: "pain-points", content: " " }, undefined, undefined, undefined!);
+        expect(read.details).toMatchObject({ name: "pain-points", content });
+        await expect(skill.execute("create", { action: "create", name: "absent" }, undefined, undefined, undefined!)).rejects.toThrow();
+        const overview = tools.find(tool => tool.name === "getCanvas")!;
+        expect(overview.parameters).not.toHaveProperty("properties.canvasId");
+        const result = await overview.execute("overview", {}, undefined, undefined, undefined!);
+        expect(result.details).toEqual({ name: "getCanvas", args: { canvasId, limit: 30 } });
+        await expect(overview.execute("other", { canvasId: "another.json" }, undefined, undefined, undefined!)).rejects.toThrow();
+      })().then(resolve, reject);
+    }));
+  } finally {
+    if (prior === undefined) delete process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS;
+    else process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = prior;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("workspace errors identify the route and reason without retaining paths or error messages", () => {
   const failure = Object.assign(new Error("user-project.txt"), { code: "WORKSPACE_NOT_FOUND" });
   expect(workspaceErrorDiagnostic("/api/workspaces/files/list", 404, failure)).toEqual({
@@ -223,7 +259,7 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     await writeFile(join(source, "frameAnalysisNode.umd.js"), "candidate:frameAnalysis");
     await writeFile(join(target, "frameAnalysisNode.umd.js"), "old:frameAnalysis");
     await writeFile(join(target, "videoNode.umd.js"), "old:video");
-    const updatedNodes = ["videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode"];
+    const updatedNodes = ["textNode", "videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode"];
     for (const node of updatedNodes) await writeFile(join(target, node + ".umd.js"), "old");
     await initializeHostedSharedCanvasNodes(target, source);
     for (const node of updatedNodes) expect(await readFile(join(target, node + ".umd.js"), "utf8")).toBe(`candidate:${node}.umd.js`);
