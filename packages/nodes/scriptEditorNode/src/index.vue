@@ -31,6 +31,7 @@
         </section>
 
         <section v-if="structure" class="structurePreview" aria-label="文案分析结果">
+          <button type="button" :disabled="busy" @click="applyStructure">应用分段</button>
           <ol class="structureCards">
             <li v-for="(segment, index) in structure" :key="index">
               <article class="analysisCard">
@@ -39,7 +40,6 @@
               </article>
             </li>
           </ol>
-          <button type="button" :disabled="busy" @click="applyStructure">应用分段</button>
         </section>
 
         <details open>

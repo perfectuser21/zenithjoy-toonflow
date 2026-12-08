@@ -1603,6 +1603,11 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     expect(await generating.page.$$eval(analysisResult + " article", cards => cards.map(card => ({
       title: card.querySelector("h3")?.textContent?.trim(), text: card.querySelector("p")?.textContent?.trim(),
     })))).toEqual(analysisSegments.map((segment, index) => ({ title: analysisTitles[index], text: segment.text })));
+    expect(await generating.page.$eval(analysisResult, region => {
+      const button = region.querySelector("button");
+      const firstCard = region.querySelector("article");
+      return !!button && !!firstCard && button.getBoundingClientRect().bottom <= firstCard.getBoundingClientRect().top;
+    })).toBe(true);
     expect(await generating.page.$eval(scriptEditorNode + " details pre", element => element.textContent)).toBe(analysisScript);
     generating.page.once("dialog", dialog => void dialog.accept());
     await editorButton("应用分段").click();
