@@ -1741,11 +1741,27 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await generating.page.select(voiceMode, "preset");
     await createVoicePreview();
     const beforeBatchVoice = voiceRequests.length;
+    await generating.page.locator('button[aria-label="适应视图"]').click();
     const planner = scriptEditorNode + " .mashupPlanner";
     await generating.page.locator(planner + " summary").click();
     await generating.page.locator(planner + ' input[aria-label="混剪产品编号"]').fill("批量验收");
     const scriptButton = (label: string) => `xpath=//div[@data-id="scriptEditor"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
-    await generating.page.locator(scriptButton("读取已标注片段")).click();
+    const readClipsButton = scriptButton("读取已标注片段");
+    const clipsLoaded = generating.page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/api/mashup/materials/productClips", { timeout: 10000 });
+    await generating.page.locator(readClipsButton).click();
+    try {
+      expect((await clipsLoaded).status()).toBe(200);
+    } catch (error) {
+      const plannerState = await generating.page.$eval(planner, element => {
+        const doc = element.ownerDocument;
+        const button = [...element.querySelectorAll("button")].find(item => item.textContent?.trim() === "读取已标注片段");
+        const rect = button?.getBoundingClientRect();
+        const hit = rect && doc.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        return { disabled: button?.disabled, hit: hit?.className, error: element.querySelector('[role="alert"]')?.textContent };
+      });
+      throw new Error(`未观察到读取混剪素材成功。状态 ${JSON.stringify(plannerState)}`, { cause: error });
+    }
     await generating.page.locator(planner + ' input[aria-label="候选数量"]').fill("2");
     await generating.page.waitForFunction(selector =>
       Reflect.get(globalThis, "document").querySelectorAll(selector + " .clipChoice input:checked").length === 3,
