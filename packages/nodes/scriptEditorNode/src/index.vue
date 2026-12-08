@@ -36,7 +36,9 @@
           </select>
           <button type="button" :disabled="busy || !selectedModel || !draftText.trim()" @click="suggestStructure">分析文案</button>
           <button v-if="hasSegmentGraph" type="button" :disabled="busy" @click="addSegment">增加段落</button>
-          <button v-else-if="document.segments.length && legacyDraft" type="button" :disabled="busy" @click="migrateSegments">将已有段落拆成节点</button>
+          <button v-else type="button" :disabled="busy || !rawDraft.trim()" @click="migrateSegments">
+            {{ document.segments.length && legacyDraft ? "将已有段落拆成节点" : "按换行拆分" }}
+          </button>
           <button type="button" :disabled="busy" @click="save">保存画布</button>
           <small v-if="!loadingModels && !models.length">暂无可用的文案 AI 模型。可以先改稿，配置模型后再分析。</small>
         </section>
@@ -124,7 +126,7 @@ type ScriptEditorData = {
   scriptEditor?: unknown; scriptEditorModel?: unknown; scriptRawDraft?: unknown; scriptGraphSplit?: boolean;
   scriptMaterialAssignments?: unknown; scriptMashupCaptions?: unknown; scriptPlannedShots?: unknown; scriptMashupBatches?: unknown;
 };
-type SegmentNodeData = { scriptSegment?: unknown; scriptSegmentOrder?: unknown; scriptEditorModel?: unknown };
+type SegmentNodeData = { scriptSegment?: unknown; scriptSegmentOrder?: unknown; scriptEditorModel?: unknown; scriptGeneratedSegment?: boolean };
 const nodeData = node.data as typeof node.data & ScriptEditorData;
 const { addNodes, addEdges, findNode, fitView, getEdges, getNodes, removeEdges, removeNodes } = useVueFlow();
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
@@ -173,7 +175,7 @@ const orderedCards = computed(() => {
   return orderScriptCards(cards);
 });
 const hasSegmentGraph = computed(() => nodeData.scriptGraphSplit === true || orderedCards.value.length > 0);
-const draftText = computed(() => hasSegmentGraph.value
+const draftText = computed(() => orderedCards.value.length
   ? orderedCards.value.map(card => card.value.text).join("\n\n") : rawDraft.value);
 const structure = shallowRef<ReturnType<typeof parseSuggestedSegments>>();
 const structureTitles = computed(() => scriptSegmentTitles(structure.value ?? []));
@@ -297,7 +299,7 @@ async function confirmReplacement() {
 
 async function startSource(source: ScriptSource, text: string) {
   if (!await confirmReplacement()) return;
-  replaceSource(createScriptDocument(source, text));
+  replaceSource(createScriptDocument(source, text, undefined, []));
   errorMessage.value = "";
 }
 
@@ -314,7 +316,7 @@ async function transcribeVideo() {
       if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
       return () => {
         validatedVideoRevision.value = revision;
-        replaceSource(createScriptDocument({ kind: "video", path: source.url, revision }, text));
+        replaceSource(createScriptDocument({ kind: "video", path: source.url, revision }, text, undefined, []));
       };
     } finally { transcribing.value = false; }
   });
@@ -389,7 +391,9 @@ function removeCardConnections(sources: Set<string>) {
   const edges = connectedCards().filter(edge => sources.has(edge.source));
   removeEdges(edges);
   for (const cardId of sources) {
-    if (!getEdges.value.some(edge => edge.source === cardId || edge.target === cardId)) {
+    const card = findNode(cardId);
+    if (card && segmentData(card).scriptGeneratedSegment
+      && !getEdges.value.some(edge => edge.source === cardId || edge.target === cardId)) {
       removeNodes(cardId, false, false);
     }
   }
@@ -464,6 +468,18 @@ async function writeSegmentGraph(segments: readonly ScriptSegment[]) {
       const used = new Set<string>();
       const created: Node[] = [];
       const edges: Edge[] = [];
+      function freeY(columnX: number, top: number, width: number, height: number) {
+        const occupied = [...getNodes.value].sort((a, b) => a.computedPosition.y - b.computedPosition.y);
+        for (const item of occupied) {
+          const { x, y } = item.computedPosition;
+          if (x < columnX + width && x + (item.dimensions.width || 340) > columnX
+            && y < top + height && y + (item.dimensions.height || 230) > top) {
+            top = y + (item.dimensions.height || 230) + 40;
+          }
+        }
+        return top;
+      }
+      let segmentY = y;
       segments.forEach((segment, index) => {
         const previous = existing.get(segment.id);
         const nodeId = previous?.id ?? crypto.randomUUID();
@@ -472,7 +488,9 @@ async function writeSegmentGraph(segments: readonly ScriptSegment[]) {
         const data = { label: titles[index], scriptSegment: segment, scriptSegmentOrder: index, scriptEditorModel: model.value };
         if (previous) Object.assign(previous.data, data);
         else {
-          created.push({ id: nodeId, type: scriptSegmentNodeType, position: { x: baseX, y: y + index * 170 }, data });
+          segmentY = freeY(baseX, segmentY, 340, 170);
+          created.push({ id: nodeId, type: scriptSegmentNodeType, position: { x: baseX, y: segmentY }, data: { ...data, scriptGeneratedSegment: true } });
+          segmentY += 170;
           edges.push(edge(nodeId, "segment", id, "segments"));
         }
       });
@@ -483,7 +501,7 @@ async function writeSegmentGraph(segments: readonly ScriptSegment[]) {
         const card = findNode(cardId);
         return (card?.computedPosition.x ?? baseX) + (card?.dimensions.width || 340) + 80;
       }));
-      focus.push(...setLinkedStages(stageX, y));
+      focus.push(...setLinkedStages(stageX, freeY(stageX, y, 940, 320)));
       nodeData.scriptGraphSplit = true;
       legacyDraft.value = false;
       structure.value = undefined;
