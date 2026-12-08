@@ -30,23 +30,26 @@
           <small v-if="!loadingModels && !models.length">暂无可用的文案 AI 模型。可以先改稿，配置模型后再分析。</small>
         </section>
 
-        <details open>
-          <summary>原稿对照</summary>
-          <pre>{{ document.originalText }}</pre>
-        </details>
-
         <section v-if="structure" class="structurePreview" aria-label="文案分析结果">
-          <ol>
+          <ol class="structureCards">
             <li v-for="(segment, index) in structure" :key="index">
-              <strong>{{ roleOptions.find(role => role.value === segment.role)?.label }}</strong>
-              {{ segment.text }}
+              <article class="analysisCard">
+                <h3>{{ structureTitles[index] }}</h3>
+                <p>{{ segment.text }}</p>
+              </article>
             </li>
           </ol>
           <button type="button" :disabled="busy" @click="applyStructure">应用分段</button>
         </section>
 
+        <details open>
+          <summary>原稿对照</summary>
+          <pre>{{ document.originalText }}</pre>
+        </details>
+
         <ol class="segments">
           <li v-for="(segment, index) in document.segments" :key="segment.id" :data-segment-id="segment.id">
+            <h3>{{ segmentTitles[index] }}</h3>
             <div class="segmentHeader">
               <select :value="segment.role" :disabled="busy" aria-label="段落角色" @change="changeRole(segment.id, $event)">
                 <option v-for="role in roleOptions" :key="role.value" :value="role.value">{{ role.label }}</option>
@@ -166,13 +169,34 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 
-const roleOptions: { value: ScriptRole; label: string }[] = [
-  { value: "hook", label: "钩子" },
-  { value: "pain", label: "痛点" },
-  { value: "product", label: "产品" },
-  { value: "evidence", label: "证据" },
-  { value: "cta", label: "行动号召" },
-];
+const roleLabels: Record<ScriptRole, string> = {
+  hook: "钩子",
+  pain: "痛点",
+  product: "产品",
+  evidence: "证据",
+  cta: "行动号召",
+};
+const roleOptions = scriptRoles.map(value => ({ value, label: roleLabels[value] }));
+const chineseDigits = "零一二三四五六七八九";
+
+function segmentOrdinal(count: number) {
+  if (count < 10) return chineseDigits[count];
+  if (count === 100) return "一百";
+  const tens = Math.floor(count / 10);
+  const units = count % 10;
+  return `${tens > 1 ? chineseDigits[tens] : ""}十${units ? chineseDigits[units] : ""}`;
+}
+
+function roleTitles(segments: { role: ScriptRole }[]) {
+  const counts = new Map<ScriptRole, number>();
+  return segments.map(({ role }) => {
+    const count = (counts.get(role) ?? 0) + 1;
+    counts.set(role, count);
+    const label = role === "cta" ? "CTA" : roleLabels[role];
+    return role === "pain" || count > 1 ? `${label}${segmentOrdinal(count)}` : label;
+  });
+}
+
 const { id, node, nodeProps, outputs, ai, asr, files } = useNode<{
   script: { dataType: "STRING"; value: string };
   result?: { dataType: "VIDEO"; value: NodeMediaValue };
@@ -204,6 +228,8 @@ const selectNodeAsset = inject<((targetId: string, targetHandleId: string) => Pr
 const voicePreview = shallowRef<ScriptVoicePreview>();
 const draftText = computed(() => document.value?.segments.map(segment => segment.text).join("\n\n") ?? "");
 const structure = shallowRef<ReturnType<typeof parseSuggestedSegments>>();
+const structureTitles = computed(() => roleTitles(structure.value ?? []));
+const segmentTitles = computed(() => roleTitles(document.value?.segments ?? []));
 watch([document, draftText], () => { structure.value = undefined; });
 const voicePanel = ref<InstanceType<typeof scriptVoicePanel>>();
 const batchVoiceKey = computed(() => voicePanel.value?.voiceSelectionKey());
@@ -418,12 +444,17 @@ async function suggestStructure() {
   const text = draftText.value;
   if (!choice || !current || !text.trim()) return;
   await runBound("正在分析文案", async signal => {
+    structure.value = undefined;
     const response = await ai.generate({
       ...getNodeModelIdentity(choice), signal,
-      systemPrompt: "你是中文广告文案编辑。只输出 JSON 数组。每项严格且仅含 role 和 text；role 只能是 hook、pain、product、evidence、cta。角色允许重复或缺项，不增加稿件没有的事实。最多100段，单段最多2000字。",
+      systemPrompt: [
+        "按表达作用拆解中文广告文案。每段是完整的表达片段，可以包含多句话。每个不同的痛点各拆成一段，按稿件实际内容确定段数。",
+        "按原顺序覆盖整份文案。每段逐字摘录原文和标点，不改写、概括、增删、重复或调整顺序。",
+        "只输出 JSON 数组。每项严格且仅含 role 和 text。role 只能是 hook（钩子）、pain（痛点）、product（产品）、evidence（证据）、cta（行动号召）。角色允许重复或缺项。最多100段，单段最多2000字。",
+      ].join("\n"),
       prompt: `对以下当前文案分段并建议角色：\n${text}`,
     });
-    const suggested = parseSuggestedSegments(response.text);
+    const suggested = parseSuggestedSegments(response.text, text);
     return () => {
       if (document.value !== current || draftText.value !== text) throw new Error("当前稿已变化，请重新分析");
       structure.value = suggested;
@@ -668,7 +699,7 @@ onMounted(loadModels);
   font-size: 13px;
   section, .modelSection, .segmentHeader, .actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .sourceSection, .structurePreview, .renderSection, .batchResults { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .structurePreview ol { margin-block: 0; padding-inline-start: 24px; }
+  .structurePreview { gap: 10px; }
   .renderSection label { display: flex; align-items: center; gap: 8px; }
   .renderSection select { max-width: 75%; }
   .renderedVideo { width: 100%; max-height: 320px; }
@@ -677,8 +708,13 @@ onMounted(loadModels);
   button, select { padding: 5px 8px; color: inherit; background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 5px; }
   button:disabled { opacity: 0.5; }
   pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .segments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-  .segments li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
+  .structureCards, .segments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .analysisCard, .segments li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--el-border-color); border-radius: 7px; }
+  .analysisCard {
+    background: var(--el-fill-color-light);
+    p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  }
+  h3 { margin: 0; font-size: 13px; }
   .suggestionArea { display: grid; gap: 5px; }
   .suggestionArea p, [role="status"], [role="alert"] { margin: 0; }
   [role="alert"] { color: var(--el-color-danger); }
