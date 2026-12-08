@@ -156,20 +156,25 @@
           <component :is="isHandleConnected(item) ? IconCircleDot : IconCircleDashed" class="handleIcon" :size="18" aria-hidden="true" />
         </handle>
       </template>
-      <button
-        v-if="!readOnly && !loading && !documentTarget"
-        class="resizeCorner nodrag nopan"
-        type="button"
-        aria-label="调整节点大小（方向键微调）"
-        @pointerdown.stop.prevent="startResize"
-        @pointermove.stop="moveResize"
-        @pointerup.stop="finishResize"
-        @pointercancel="finishResize"
-        @lostpointercapture="finishResize"
-        @keydown.stop="resizeWithKeyboard"
-        @mousedown.stop
-        @click.stop
-        @dblclick.stop />
+      <template v-if="!readOnly && !loading && !documentTarget">
+        <button
+          v-for="control in resizeControls"
+          :key="control.edge"
+          :class="control.className"
+          class="nodrag nopan"
+          type="button"
+          :aria-label="control.label"
+          :title="control.label"
+          @pointerdown.stop.prevent="startResize($event, control.edge)"
+          @pointermove.stop="moveResize"
+          @pointerup.stop="finishResize"
+          @pointercancel="finishResize"
+          @lostpointercapture="finishResize"
+          @keydown.stop="resizeWithKeyboard($event, control.edge)"
+          @mousedown.stop
+          @click.stop
+          @dblclick.stop />
+      </template>
     </div>
   </div>
   </teleport>
@@ -217,6 +222,7 @@ const props = withDefaults(
       downloadUrl?: string;
       downloadName?: string;
       fullscreenVisible?: boolean;
+      resizeHorizontally?: boolean;
     }
   >(),
   {
@@ -314,6 +320,13 @@ const {
   onSelectionStart,
 } = useVueFlow();
 const batchHistory = inject<((action: () => Promise<void>) => Promise<void>) | undefined>("batchCanvasHistory", undefined);
+const resizeHandles = [
+  { edge: "corner", className: "resizeCorner", label: "调整节点大小（方向键微调）" },
+  { edge: "left", className: "resizeEdge resizeLeft", label: "从左侧调整节点宽度" },
+  { edge: "right", className: "resizeEdge resizeRight", label: "从右侧调整节点宽度" },
+] as const;
+const resizeControls = computed(() => props.resizeHorizontally ? resizeHandles : resizeHandles.slice(0, 1));
+type ResizeEdge = (typeof resizeHandles)[number]["edge"];
 const resizedStyle = computed(() => {
   const style = typeof node.style === "function" ? node.style(node) : node.style;
   return props.readOnly || documentTarget.value ? {} : {
@@ -324,20 +337,22 @@ const resizedStyle = computed(() => {
 const resize = shallowRef<{
   element: HTMLElement;
   pointerId: number;
+  edge: ResizeEdge;
+  left: number;
   point: { x: number; y: number };
   width: number;
   height: number;
   resolve: () => void;
 }>();
 
-function startResize(event: PointerEvent) {
+function startResize(event: PointerEvent, edge: ResizeEdge) {
   if (props.readOnly || props.loading || documentTarget.value || event.button !== 0 || resize.value) return;
-  const element = event.currentTarget as HTMLElement;
+  const element = event.currentTarget;
   const skeleton = skeletonElement.value;
-  if (!skeleton) return;
+  if (!skeleton || !(element instanceof HTMLButtonElement)) return;
   const action = () => new Promise<void>(resolve => {
     resize.value = {
-      element, pointerId: event.pointerId,
+      element, pointerId: event.pointerId, edge, left: node.position.x,
       point: screenToFlowCoordinate({ x: event.clientX, y: event.clientY }),
       width: skeleton.offsetWidth, height: skeleton.offsetHeight, resolve,
     };
@@ -350,10 +365,16 @@ function startResize(event: PointerEvent) {
   });
 }
 
-function setNodeSize(width: number, height: number) {
-  const titleHeight = skeletonElement.value?.querySelector<HTMLElement>(".titleBar")?.offsetHeight ?? 32;
+function setNodeSize(width: number, height?: number, rightEdge?: number) {
+  const nextWidth = Math.max(props.resizeHorizontally ? 320 : 160, width);
   const style = typeof node.style === "function" ? node.style(node) : node.style;
-  node.style = { ...style, width: `${Math.max(160, width)}px`, height: `${Math.max(cardHeight.value + titleHeight, height)}px` };
+  const nextStyle = { ...style, width: `${nextWidth}px` };
+  if (height !== undefined) {
+    const titleHeight = skeletonElement.value?.querySelector<HTMLElement>(".titleBar")?.offsetHeight ?? 32;
+    nextStyle.height = `${Math.max(cardHeight.value + titleHeight, height)}px`;
+  }
+  if (rightEdge !== undefined) node.position = { ...node.position, x: rightEdge - nextWidth };
+  node.style = nextStyle;
 }
 
 function moveResize(event: PointerEvent) {
@@ -361,7 +382,9 @@ function moveResize(event: PointerEvent) {
   if (!state || event.pointerId !== state.pointerId) return;
   if (props.readOnly || props.loading || documentTarget.value || findNode(nodeId) !== node) return finishResize();
   const point = screenToFlowCoordinate({ x: event.clientX, y: event.clientY });
-  setNodeSize(state.width + point.x - state.point.x, state.height + point.y - state.point.y);
+  const dx = point.x - state.point.x;
+  if (state.edge === "left") setNodeSize(state.width - dx, undefined, state.left + state.width);
+  else setNodeSize(state.width + dx, state.edge === "corner" ? state.height + point.y - state.point.y : undefined);
 }
 
 function finishResize(event?: PointerEvent) {
@@ -373,14 +396,16 @@ function finishResize(event?: PointerEvent) {
   state.resolve();
 }
 
-function resizeWithKeyboard(event: KeyboardEvent) {
+function resizeWithKeyboard(event: KeyboardEvent, edge: ResizeEdge) {
   if (props.readOnly || props.loading || documentTarget.value || resize.value) return;
   const skeleton = skeletonElement.value;
   if (!skeleton || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-  event.preventDefault();
   const dx = event.key === "ArrowLeft" ? -10 : event.key === "ArrowRight" ? 10 : 0;
+  if (edge !== "corner" && dx === 0) return;
+  event.preventDefault();
   const dy = event.key === "ArrowUp" ? -10 : event.key === "ArrowDown" ? 10 : 0;
-  setNodeSize(skeleton.offsetWidth + dx, skeleton.offsetHeight + dy);
+  if (edge === "left") setNodeSize(skeleton.offsetWidth - dx, undefined, node.position.x + skeleton.offsetWidth);
+  else setNodeSize(skeleton.offsetWidth + dx, edge === "corner" ? skeleton.offsetHeight + dy : undefined);
 }
 
 onScopeDispose(() => finishResize());
@@ -832,6 +857,25 @@ watch(
       }
 
       &:focus-visible { opacity: 1; }
+    }
+
+    .resizeEdge {
+      position: absolute;
+      top: 10px;
+      z-index: 1;
+      width: 8px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid var(--el-border-color-dark);
+      border-radius: 4px;
+      background: var(--el-bg-color);
+      cursor: ew-resize;
+      touch-action: none;
+
+      &:hover, &:focus-visible { border-color: var(--el-color-primary); }
+      &::before { content: ""; position: absolute; inset: 0 -4px; }
+      &.resizeLeft { left: 0; transform: translateX(-50%); }
+      &.resizeRight { right: 0; transform: translateX(50%); }
     }
 
     .contentCard.selected {
