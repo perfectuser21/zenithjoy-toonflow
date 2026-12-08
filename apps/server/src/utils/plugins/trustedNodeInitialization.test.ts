@@ -1710,7 +1710,12 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     });
     expect(savedScript.scriptEditor.originalText).toBe(originalScript);
     expect(savedScript.outputs.draft.value.segments.map((segment: { id: string }) => segment.id)).toEqual(scriptIds);
-    const reopenedScript = await openCanvas();
+    async function openStagesCanvas() {
+      const session = await openCanvas();
+      await session.page.setViewport({ width: 4100, height: 3000 });
+      return session;
+    }
+    const reopenedScript = await openStagesCanvas();
     await reopenedScript.page.waitForSelector(segmentInput(painNode.id), { visible: true, timeout: 5000 });
     expect(await reopenedScript.page.$eval(segmentInput(painNode.id), node => Reflect.get(node, "value"))).toBe("别再把时间浪费在反复返工上");
     expect(await reopenedScript.page.$eval(segmentInput(hookNode.id), node => Reflect.get(node, "value"))).toBe(shortAnalysis[0]!.text);
@@ -1851,7 +1856,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const subtitles = (await readFile(join(project.directory, renderReceipt.data.captionsPath), "utf8"));
     expect(subtitles).toContain("修改后再配音");
     expect(subtitles).toContain("三秒抓住注意力");
-    const reopenedMashup = await openCanvas();
+    const reopenedMashup = await openStagesCanvas();
     const renderedVideo = productNode + ' video[aria-label="文案混剪成片"]';
     await reopenedMashup.page.waitForSelector(renderedVideo, { timeout: 10000 });
     expect(await reopenedMashup.page.$eval(scriptEditorNode + " .nodeSkeleton", node => node.clientWidth)).toBe(leftResized.width);
@@ -1942,7 +1947,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     const batchPaths = [...fixedScriptBatch.variants, ...finalBatch.variants].map(variant => variant.output.path);
     expect(new Set(batchPaths).size).toBe(4);
     for (const path of batchPaths) expect((await stat(join(project.directory, path))).size).toBeGreaterThan(1000);
-    const reopenedBatch = await openCanvas();
+    const reopenedBatch = await openStagesCanvas();
     await reopenedBatch.page.waitForSelector(productNode + ' .batchResults button', { timeout: 10000 });
     expect(await reopenedBatch.page.$$eval(productNode + " .batchResults button", buttons => buttons.length)).toBe(4);
     await reopenedBatch.context.close();
