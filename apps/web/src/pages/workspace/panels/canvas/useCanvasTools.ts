@@ -1,7 +1,7 @@
 import { inject, nextTick, watch, type Ref } from "vue";
 import { useVueFlow, type XYPosition } from "@vue-flow/core";
 import { useNodeEvent, useNodeToolsContext, validateConnection } from "@toonflow/nodes-scaffold/runtime";
-import { canvasSchemas, isNodeToolAllowed, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
+import { canvasSchemas, isNodeToolAllowed, workspaceSkillCanvasSchema, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
 import { pluginDevelopmentSchema, type PluginInstallPreview, type PluginUploadDraft } from "@toonflow/server/pluginDevelopment";
 import { isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@toonflow/asr";
@@ -213,6 +213,28 @@ export function useCanvasTools(options: {
         await nextTick();
         signal.throwIfAborted();
         return nodeInfo(id);
+      }
+      case "addSkillWorkflow": {
+        const { skillName, sourceText, instructions, outputTitles } = workspaceSkillCanvasSchema.parse(request.args);
+        const textType = "remote-textNode";
+        const skillType = "remote-skillNode";
+        if (![textType, skillType].every(type => options.availableNodes.value.some(node => node.type === type))) {
+          throw new Error("文本或 Skill 节点尚未加载");
+        }
+        const sourceId = crypto.randomUUID();
+        const skillId = crypto.randomUUID();
+        const x = Math.max(0, ...flow.getNodes.value.map(node => node.computedPosition.x + (node.dimensions.width || 320))) + 80;
+        flow.addNodes([
+          { id: sourceId, type: textType, position: nodePosition({ x, y: 160 }), data: { label: "样稿", textSnapshot: sourceText } },
+          { id: skillId, type: skillType, position: nodePosition({ x: x + 460, y: 160 }), data: {
+            label: `Skill · ${skillName}`, instructions, workspaceSkill: { name: skillName, outputTitles },
+          } },
+        ]);
+        flow.addEdges([{ id: crypto.randomUUID(), source: sourceId, sourceHandle: "text", target: skillId, targetHandle: "in" }]);
+        await nextTick();
+        signal.throwIfAborted();
+        await flow.fitView({ nodes: [sourceId, skillId], maxZoom: 1 });
+        return { sourceId, skillId, skillName, outputTitles };
       }
       case "deleteNodes": {
         const { nodeIds } = canvasSchemas.deleteNodes.parse(request.args);

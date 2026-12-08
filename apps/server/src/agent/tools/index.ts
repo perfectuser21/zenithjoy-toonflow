@@ -4,7 +4,7 @@ import { listMediaModels, generateMedia } from "@/utils/media/generation";
 import { createWorkspaceFfmpeg, executeWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { createBrowserContext } from "@/utils/browser";
 import { createSandboxContext } from "@toonflow/tool-sandbox/host";
-import { canvasOperations, canvasSchemas, isNodeToolAllowed, nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
+import { canvasOperations, canvasSchemas, isNodeToolAllowed, nodeToolPermissionsSchema, workspaceSkillCanvasSchema } from "@toonflow/tool-canvas/runtime";
 import { z } from "zod";
 import { getRuntimePlatform } from "@/lib/platform";
 import { importImage } from "@/utils/workspace/chatImages";
@@ -12,7 +12,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { access, constants, copyFile, createReadStream, mkdir, readFile, readdir, stat, withFileAccess } from "@toonflow/file";
 import {
   defineTool, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, createLsToolDefinition,
-  detectSupportedImageMimeTypeFromFile, type ToolDefinition,
+  detectSupportedImageMimeTypeFromFile, parseFrontmatter, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles, MediaGenerationRequest } from "@toonflow/tools-scaffold/runtime";
 import { minimaxH3ProviderId } from "@toonflow/providers/media/minimaxH3";
@@ -211,6 +211,28 @@ function createWorkspaceSkillTool(cwd: string): ToolDefinition {
   };
 }
 
+function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDefinition {
+  const schema = workspaceSkillCanvasSchema.pick({ skillName: true, sourceText: true });
+  const skills = createSkillContext(cwd);
+  return {
+    name: "addSkillWorkflow",
+    label: "将项目 Skill 加载为两张画布卡",
+    description: "当用户要求在画布上创建样稿并加载 Skill 时，将 sourceText 写入样稿卡，并连接到导入指定项目 Skill 的卡。先用 skillOperator 创建或检查该 Skill。SKILL.md 的 YAML frontmatter 必须含 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]，正文写运行指令。用户在画布点击运行 Skill 后才会生成输出卡。",
+    parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }),
+    executionMode: "sequential",
+    async execute(_id, params, signal) {
+      const request = schema.parse(params);
+      const skill = await skills.read({ name: request.skillName, scope: "workspace" }, signal);
+      const { frontmatter, body } = parseFrontmatter(skill.content);
+      const metadata = z.object({ canvasOutputCards: workspaceSkillCanvasSchema.shape.outputTitles }).safeParse(frontmatter.metadata);
+      if (!metadata.success) throw new Error("这个 Skill 的 SKILL.md 需要在 metadata.canvasOutputCards 中声明 1 到 12 个互不重复的输出卡标题");
+      const args = workspaceSkillCanvasSchema.parse({ ...request, instructions: body, outputTitles: metadata.data.canvasOutputCards });
+      const result = await canvas.call({ name: "addSkillWorkflow", args }, signal);
+      return { content: [{ type: "text", text: JSON.stringify({ source: "客户端画布回传，未由服务端核验或证明保存", data: result ?? null }) }], details: result };
+    },
+  };
+}
+
 export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true): Promise<ToolDefinition[]> {
   if (currentIdentity()?.role === "user") {
     const allowed = new Set(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "addNode", "connectNodes"]);
@@ -242,7 +264,10 @@ export async function createAgentTools(cwd: string, canvas?: CanvasContext, ques
       tools.push({ name: "askUser", label: "提问器", description: "向用户提问并等待回答。", parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }), executionMode: "sequential",
         async execute(id, params, signal) { const result = await question.ask(id, schema.parse(params), signal); return { content: [{ type: "text", text: JSON.stringify(result) }], details: result }; } });
     }
-    if (canManageWorkspaceSkills(currentIdentity())) tools.push(createWorkspaceSkillTool(cwd));
+    if (canManageWorkspaceSkills(currentIdentity())) {
+      tools.push(createWorkspaceSkillTool(cwd));
+      if (canvas) tools.push(createAddSkillWorkflowTool(cwd, canvas));
+    }
     return tools;
   }
   const tools = createPluginMarketTools(question);

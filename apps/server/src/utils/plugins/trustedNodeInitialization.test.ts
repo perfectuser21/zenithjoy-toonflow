@@ -60,10 +60,17 @@ test("the workspace assistant lists Skills and reads the canvas bound to the con
         const skill = tools.find(tool => tool.name === "skillOperator")!;
         const listed = await skill.execute("list", { action: "list", name: "canvas", path: "SKILL.md", content: " " }, undefined, undefined, undefined!);
         expect(listed.details).toEqual([]);
-        const content = "---\nname: pain-points\ndescription: Split into pain points.\n---\nRead the source text.";
+        const content = "---\nname: pain-points\ndescription: Split into pain points.\nmetadata:\n  canvasOutputCards: [痛点一, 痛点二, 痛点三]\n---\nRead the source text.";
         await skill.execute("create", { action: "create", name: "pain-points", content }, undefined, undefined, undefined!);
         const read = await skill.execute("read", { action: "read", name: "pain-points", content: " " }, undefined, undefined, undefined!);
         expect(read.details).toMatchObject({ name: "pain-points", content });
+        const addSkillWorkflow = tools.find(tool => tool.name === "addSkillWorkflow")!;
+        const workflow = await addSkillWorkflow.execute("workflow", { skillName: "pain-points", sourceText: "验收样稿" }, undefined, undefined, undefined!);
+        expect(workflow.details).toEqual({
+          name: "addSkillWorkflow", args: { skillName: "pain-points", sourceText: "验收样稿",
+            instructions: "Read the source text.", outputTitles: ["痛点一", "痛点二", "痛点三"] },
+        });
+        await expect(addSkillWorkflow.execute("missing", { skillName: "another-project", sourceText: "验收样稿" }, undefined, undefined, undefined!)).rejects.toThrow(/技能不存在|Skill does not exist/);
         await expect(skill.execute("create", { action: "create", name: "absent" }, undefined, undefined, undefined!)).rejects.toThrow();
         const overview = tools.find(tool => tool.name === "getCanvas")!;
         expect(overview.parameters).not.toHaveProperty("properties.canvasId");
@@ -1169,6 +1176,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await writeFile(join(project.directory, skillSourcePath), "上游素材");
     const canvas = join(project.directory, "画布.json");
     const skillModelIds = ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol"];
+    const outputTitles = ["痛点一", "痛点二", "痛点三"];
+    const painPoints = ["油污反复刷", "清洁气味刺鼻", "清洁后还有残留"];
     await writeFile(canvas, JSON.stringify({
       toonflowCanvas: true,
       nodes: [
@@ -1180,6 +1189,8 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         { id: "skillSource", type: "remote-textNode", position: { x: 30, y: 1300 },
           data: { textPath: skillSourcePath } },
         { id: "skill", type: "remote-skillNode", position: { x: 1970, y: 110 }, data: {} },
+        { id: "painSkill", type: "remote-skillNode", position: { x: 2390, y: 110 },
+          data: { instructions: "按样稿提取痛点", workspaceSkill: { name: "pain-points", outputTitles } } },
         { id: "scriptEditor", type: "remote-scriptEditorNode", position: { x: 1970, y: 620 }, data: {} },
         ...referenceImages.map((id, index) => ({
           id, type: "remote-imageNode", position: { x: 1550 + 200 * index, y: 650 },
@@ -1199,6 +1210,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
       ],
       edges: [
         { id: "skillInput", source: "skillSource", sourceHandle: "text", target: "skill", targetHandle: "in" },
+        { id: "painSkillInput", source: "skillSource", sourceHandle: "text", target: "painSkill", targetHandle: "in" },
         { id: "batch", source: "mashup", sourceHandle: "videos", target: "qianchuan", targetHandle: "videos" },
         { id: "analysisInput", source: "backgroundSource", sourceHandle: "video", target: "analysis", targetHandle: "in" },
         { id: "scriptVoiceReference", source: "backgroundSource", sourceHandle: "video", target: "scriptEditor", targetHandle: "video" },
@@ -1452,6 +1464,13 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
         } else if (payload.messages.some((message: { content: unknown }) =>
           typeof message.content === "string" && message.content.includes(shortAnalysis[0]!.text))) {
           reply = shortAnalysis;
+        } else if (skillModelIds.includes(payload.model) && payload.messages.some((message: { content: unknown }) =>
+          typeof message.content === "string" && message.content.startsWith("按样稿提取痛点"))) {
+          expect(payload.messages).toEqual(expect.arrayContaining([
+            expect.objectContaining({ role: "system", content: expect.stringContaining(JSON.stringify(outputTitles)) }),
+            expect.objectContaining({ role: "user", content: "上游素材" }),
+          ]));
+          reply = painPoints;
         } else if (skillModelIds.includes(payload.model)) {
           expect(payload.messages).toEqual(expect.arrayContaining([
             expect.objectContaining({ role: "system", content: "生成分镜提纲" }),
@@ -2057,6 +2076,25 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
     await reopenedSkill.page.waitForFunction(selector => Reflect.get(globalThis, "document").querySelector(selector)?.textContent.includes("gpt-6.1-terra"),
       { timeout: 5000 }, skillNode + " .el-select");
     await reopenedSkill.context.close();
+    const painSkillRun = generating.page.locator('xpath=//div[@data-id="painSkill"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]');
+    await painSkillRun.setTimeout(6000).click();
+    await generating.page.waitForFunction(() =>
+      Reflect.get(globalThis, "document").querySelector('[data-id="painSkill"] [role="status"]')?.textContent?.includes("已生成 3 张输出卡"), { timeout: 12000 });
+    const savedCards = await waitForSaved(async () => {
+      const graph = JSON.parse(await readFile(canvas, "utf8")) as { nodes: { id: string; type: string; data: { label?: string; textPath?: string } }[]; edges: { source: string; target: string }[] };
+      const targets = graph.edges.filter(edge => edge.source === "painSkill").map(edge => edge.target);
+      const cards = graph.nodes.filter(node => targets.includes(node.id));
+      if (cards.length === 3) return cards;
+    });
+    expect(savedCards.map(card => card.type)).toEqual(Array(3).fill("remote-textNode"));
+    expect(savedCards.map(card => card.data.label)).toEqual(outputTitles);
+    expect(await Promise.all(savedCards.map(card => readFile(join(project.directory, card.data.textPath!), "utf8")))).toEqual(painPoints);
+    await painSkillRun.click();
+    await generating.page.waitForFunction(() =>
+      Reflect.get(globalThis, "document").querySelector('[data-id="painSkill"] [role="status"]')?.textContent?.includes("已保留当前内容"), { timeout: 6000 });
+    const reopenedPainCards = await openCanvas();
+    for (const card of savedCards) await reopenedPainCards.page.waitForSelector(`.vue-flow__node[data-id="${card.id}"]`, { timeout: 6000 });
+    await reopenedPainCards.context.close();
 
     let normalizations = 0;
     generating.page.on("request", request => {

@@ -25,6 +25,14 @@ const canvasId = nodeId.optional();
 const cursor = z.string().min(1).max(4096).optional();
 const nodeIds = z.array(nodeId).min(1).max(20);
 
+export const workspaceSkillCanvasSchema = z.strictObject({
+  skillName: z.string().trim().min(1).max(64),
+  sourceText: z.string().trim().min(1).max(16000),
+  instructions: z.string().trim().min(1).max(16000),
+  outputTitles: z.array(z.string().trim().min(1).max(120)).min(1).max(12)
+    .refine(titles => new Set(titles).size === titles.length, "画布输出卡名称不能重复"),
+});
+
 export const canvasSchemas = {
   getCanvas: z.strictObject({
     canvasId,
