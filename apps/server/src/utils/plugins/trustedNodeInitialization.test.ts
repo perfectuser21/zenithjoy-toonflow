@@ -2843,6 +2843,7 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           process.env.TOONFLOW_LOCAL_ASR_MODEL = transcriptionModel;
           await tenantPage.evaluate(() => {
             const fetchOriginal = globalThis.fetch;
+            Reflect.deleteProperty(AbortSignal, "any");
             const droppedReplies: string[] = [];
             const starts: string[] = [];
             Reflect.set(globalThis, "transcriptionFixtureRequests", { droppedReplies, starts });
@@ -2874,6 +2875,26 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           await tenantPage.reload({ waitUntil: "domcontentloaded" });
           const uploaded = JSON.parse(await readFile(customerCanvas, "utf8")).nodes.find(
             (node: { id: string }) => node.id === "uploadForScript").data.outputs.video.value;
+          const jobAccess = await tenantPage.evaluate(async (directory, foreignDirectory, path, jobId) => {
+            const headers = { "content-type": "application/json", "x-toonflow-workspace": "1" };
+            const request = (action: string, body: object, credentials: "omit" | "same-origin" = "same-origin") =>
+              fetch("/api/workspaces/transcribe/jobs/" + action, { method: "POST", headers, credentials, body: JSON.stringify(body) });
+            const lookup = { directory, jobId };
+            const canceled = { directory, jobId: crypto.randomUUID() };
+            const foreign = await request("status", { ...lookup, directory: foreignDirectory });
+            const unauthenticated = await request("status", lookup, "omit");
+            const conflictingSource = await request("start", { ...lookup, path, revision: "0".repeat(64) });
+            const cancellation = await request("cancel", canceled);
+            const delayedStart = await request("start", { ...canceled, path });
+            return {
+              foreign: foreign.status, unauthenticated: unauthenticated.status, conflictingSource: conflictingSource.status,
+              cancellation: await cancellation.json(), delayedStart: await delayedStart.json(),
+            };
+          }, customerProject.directory, project.directory, uploaded.url, reconnect.starts[0]);
+          expect(jobAccess).toMatchObject({
+            foreign: 403, unauthenticated: 401, conflictingSource: 409,
+            cancellation: { data: { state: "canceled" } }, delayedStart: { data: { state: "canceled" } },
+          });
           const canceledExecutable = join(root, "cancelSpeechRecognizer");
           await writeFile(canceledExecutable, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
           process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE = canceledExecutable;

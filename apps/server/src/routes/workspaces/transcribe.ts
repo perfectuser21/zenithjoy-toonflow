@@ -1,30 +1,68 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
+import { z } from "zod";
 import { validationOptions } from "@/lib/i18n";
 import { errorFromCause, success } from "@/lib/responseFormat";
 import { scriptTranscriptionSchema, transcribeWorkspaceVideo } from "@/utils/media/scriptTranscription";
+import { cancelScriptTranscription, scriptTranscriptionStatus, startScriptTranscription } from "@/utils/media/scriptTranscriptionJobs";
 import { assertAppRequest } from "@/utils/mcp/control";
 import { authenticateWeb } from "@/utils/multiTenant";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
 import { resolveWorkspace } from "@/utils/workspace";
 
-export default Router().post("/", async (req, res) => {
-  assertAppRequest(req);
-  const input = scriptTranscriptionSchema.parse(req.body, validationOptions());
-  const cwd = await resolveWorkspace(req, input.directory);
-  if (res.locals.multiTenantWeb !== true) res.set("X-Toonflow-Browser-ASR", "allow");
+const router = Router();
+const jobRequest = scriptTranscriptionSchema.pick({ directory: true }).extend({ jobId: z.uuid() });
+const jobStart = scriptTranscriptionSchema.extend(jobRequest.shape);
+
+router.use((req, _res, next) => { assertAppRequest(req); next(); });
+
+async function transcriptionAccess(req: Request, res: Response, directory: string) {
+  const cwd = await resolveWorkspace(req, directory);
+  const publicWeb = res.locals.multiTenantWeb === true;
+  if (!publicWeb) res.set("X-Toonflow-Browser-ASR", "allow");
   const owner = requestIdentity(req);
+  if (publicWeb && !owner) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
+  const authorize = async () => {
+    const current = publicWeb ? await authenticateWeb(req) : owner;
+    if (current?.id !== owner?.id || current?.role !== owner?.role || await resolveWorkspace(req, directory) !== cwd) {
+      throw Object.assign(new Error("账号或工作区权限已变化"), { status: 403 });
+    }
+  };
+  return { cwd, authorize, owner };
+}
+
+function jobKey(owner: ReturnType<typeof requestIdentity>, jobId: string) {
+  return JSON.stringify([owner?.role, owner?.id, jobId]);
+}
+
+router.post("/jobs/start", async (req, res) => {
+  const { directory, jobId, path, revision } = jobStart.parse(req.body, validationOptions());
+  const { cwd, authorize, owner } = await transcriptionAccess(req, res, directory);
+  res.set("Cache-Control", "no-store").json(success(startScriptTranscription({
+    key: jobKey(owner, jobId), jobId, directory: cwd, source: { path, revision }, authorize,
+  })));
+});
+
+router.post("/jobs/status", async (req, res) => {
+  const { directory, jobId } = jobRequest.parse(req.body, validationOptions());
+  const { cwd, owner } = await transcriptionAccess(req, res, directory);
+  res.set("Cache-Control", "no-store").json(success(scriptTranscriptionStatus(jobKey(owner, jobId), cwd)));
+});
+
+router.post("/jobs/cancel", async (req, res) => {
+  const { directory, jobId } = jobRequest.parse(req.body, validationOptions());
+  const { cwd, owner } = await transcriptionAccess(req, res, directory);
+  res.set("Cache-Control", "no-store").json(success(cancelScriptTranscription(jobKey(owner, jobId), cwd)));
+});
+
+router.post("/", async (req, res) => {
+  const input = scriptTranscriptionSchema.parse(req.body, validationOptions());
+  const { cwd, authorize } = await transcriptionAccess(req, res, input.directory);
   const controller = new AbortController();
   const stream = req.accepts(["json", "text/event-stream"]) === "text/event-stream";
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   const cancel = () => { clearInterval(heartbeat); controller.abort(); };
   const write = (text: string) => {
     if (!res.destroyed && !res.writableEnded) res.write(text);
-  };
-  const authorize = async () => {
-    const current = owner && res.locals.multiTenantWeb ? await authenticateWeb(req) : owner;
-    if (current?.id !== owner?.id || current?.role !== owner?.role || await resolveWorkspace(req, input.directory) !== cwd) {
-      throw Object.assign(new Error("账号或工作区权限已变化"), { status: 403 });
-    }
   };
   res.once("close", cancel);
   req.once("aborted", cancel);
@@ -56,3 +94,5 @@ export default Router().post("/", async (req, res) => {
     if (stream && res.headersSent && !res.destroyed) res.end();
   }
 });
+
+export default router;
