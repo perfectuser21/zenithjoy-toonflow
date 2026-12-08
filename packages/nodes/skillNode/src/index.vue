@@ -53,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, ref } from "vue";
+import { computed, inject, nextTick, onMounted, onScopeDispose, ref } from "vue";
 import { useNode as useFlowNode, useVueFlow, type Edge, type Node } from "@vue-flow/core";
 import { ElButton, ElInput, ElOption, ElSelect } from "element-plus";
 import { IconSparkles } from "@tabler/icons-vue";
@@ -77,7 +77,7 @@ const data = computed(() => flowNode.data);
 const parsedSkill = computed(() => workspaceSkillSchema.safeParse(data.value.workspaceSkill));
 const workspaceSkill = computed(() => parsedSkill.value.data);
 const textPort = (index: number) => `card${index + 1}`;
-const { id, node, nodeProps, outputs, ai } = useNode<NodeOutputs>({
+const { id, node, nodeProps, outputs, ai, files } = useNode<NodeOutputs>({
   label: "Skill",
   handles: [
     { id: "in", type: "target", dataType: "STRING", label: "文本输入" },
@@ -108,6 +108,8 @@ const cardStatus = ref("");
 const flow = useVueFlow();
 const getPersistence = useNodePersistence();
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
+const lifetime = new AbortController();
+onScopeDispose(() => lifetime.abort());
 const selectedModel = useNodeModelSelection(models, model);
 const { getTargetValues } = useNodeInputs();
 const connected = computed(() => getTargetValues(id, "in"));
@@ -144,12 +146,16 @@ function existingCards(skill: WorkspaceSkill) {
 }
 
 async function publishCards(skill: WorkspaceSkill, texts: string[], persistence: NodePersistenceContext) {
-  const current = getPersistence?.();
-  if (current?.directory !== persistence.directory || current.canvasPath !== persistence.canvasPath || flow.findNode(id) !== node) {
-    throw new Error("画布已切换，未创建输出卡。");
+  function verifyCanvas() {
+    lifetime.signal.throwIfAborted();
+    const current = getPersistence?.();
+    if (current?.directory !== persistence.directory || current.canvasPath !== persistence.canvasPath || flow.findNode(id) !== node) {
+      throw new Error("画布已切换，未创建输出卡。");
+    }
   }
+  verifyCanvas();
   const cards = existingCards(skill);
-  const created: Node[] = [];
+  const created: { card: Node; textPath: string; text: string }[] = [];
   const edges: Edge[] = [];
   const publishedValues: NodeOutputs = {};
   const occupied = [...flow.getNodes.value].sort((a, b) => a.computedPosition.y - b.computedPosition.y);
@@ -169,10 +175,14 @@ async function publishCards(skill: WorkspaceSkill, texts: string[], persistence:
       }
       cardId = crypto.randomUUID();
       const text = texts[index];
+      const textPath = `assets/${cardId}/content.md`;
       publishedValues[sourceHandle] = { dataType: "STRING", value: text };
       created.push({
-        id: cardId, type: "remote-textNode", position: { x, y },
-        data: { label: title, textSnapshot: text, skillOutputSlot: { sourceId: id, title, cardId } },
+        card: {
+          id: cardId, type: "remote-textNode", position: { x, y },
+          data: { label: title, textPath, skillOutputSlot: { sourceId: id, title, cardId } },
+        },
+        textPath, text,
       });
       cards.set(title, cardId);
       y += 360;
@@ -181,12 +191,23 @@ async function publishCards(skill: WorkspaceSkill, texts: string[], persistence:
       edges.push({ id: crypto.randomUUID(), source: id, sourceHandle, target: cardId, targetHandle: "in" });
     }
   });
+  if (created.length) {
+    const workspace = files.getWorkspaceFiles();
+    await workspace.mkdir("assets", lifetime.signal).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
+      if (error.response?.data?.data?.code !== "EEXIST") throw error;
+    });
+    for (const { card, textPath, text } of created) {
+      await workspace.mkdir(`assets/${card.id}`, lifetime.signal);
+      await workspace.write(textPath, text, true, lifetime.signal);
+    }
+  }
+  verifyCanvas();
   await batchHistory(async () => {
     Object.assign(outputs.value, publishedValues);
-    flow.addNodes(created);
+    flow.addNodes(created.map(({ card }) => card));
     flow.addEdges(edges);
     await nextTick();
-    await persistence.save();
+    await persistence.save(lifetime.signal);
   });
   await flow.fitView({ nodes: [id, ...cards.values()], padding: 0.12, maxZoom: 1 });
   cardStatus.value = created.length ? `已生成 ${created.length} 张输出卡` : "输出卡已存在，已保留当前内容。";
