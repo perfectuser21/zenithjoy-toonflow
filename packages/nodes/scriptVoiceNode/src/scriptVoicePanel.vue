@@ -5,6 +5,7 @@
         配音方式
         <select v-model="mode" aria-label="配音方式" :disabled="generating">
           <option value="preset">预设音色</option>
+          <option value="design">描述创建音色</option>
           <option value="clone">授权克隆音色</option>
         </select>
       </label>
@@ -25,6 +26,23 @@
             <option v-for="choice in voices" :key="choice.voice" :value="choice.voice">{{ choice.title }}</option>
           </select>
         </label>
+      </template>
+      <template v-else-if="mode === 'design'">
+        <label>
+          配音模型
+          <select v-model="modelKey" aria-label="音色设计模型" :disabled="generating || designing">
+            <option value="">选择阿里云配音模型</option>
+            <option v-for="choice in designModels" :key="getNodeModelKey(choice)" :value="getNodeModelKey(choice)">
+              {{ choice.label }} · {{ choice.providerLabel }}
+            </option>
+          </select>
+        </label>
+        <label>
+          音色描述
+          <textarea v-model="designDescription" aria-label="音色描述" maxlength="500" :disabled="generating || designing" />
+        </label>
+        <button type="button" :disabled="generating || designing || !canDesignVoice" @click="createDesignedVoice">{{ designing ? "正在创建…" : "创建并保存音色" }}</button>
+        <span v-if="designVoiceId" role="status">音色已保存，可在改稿后复用。</span>
       </template>
       <label v-else>
         授权克隆音色
@@ -95,10 +113,15 @@ const files = useNodeFiles();
 const ai = useNodeAi({ onModelsChanged: loadModels });
 const models = shallowRef<NodeMediaModel[]>([]);
 const loadingModels = ref(true);
-const modelKey = computed({ get: () => selection.value.modelKey, set: modelKey => { selection.value = { ...selection.value, modelKey }; } });
+const modelKey = computed({ get: () => selection.value.modelKey, set: modelKey => {
+  selection.value = { ...selection.value, modelKey, ...(selection.value.mode === "design" ? { designVoiceId: "" } : {}) };
+} });
 const voiceId = computed({ get: () => selection.value.voiceId, set: voiceId => { selection.value = { ...selection.value, voiceId }; } });
 const mode = computed({ get: () => selection.value.mode, set: mode => { selection.value = { ...selection.value, mode }; } });
 const profileId = computed({ get: () => selection.value.profileId, set: profileId => { selection.value = { ...selection.value, profileId }; } });
+const designDescription = computed({ get: () => selection.value.designDescription, set: designDescription => { selection.value = { ...selection.value, designDescription, designVoiceId: "" }; } });
+const designVoiceId = computed({ get: () => selection.value.designVoiceId, set: designVoiceId => { selection.value = { ...selection.value, designVoiceId }; } });
+const designing = ref(false);
 const profileSchema = z.object({ id: z.uuid(), name: z.string().min(1), revision: z.number().int().positive() });
 const enrollmentSchema = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["available", "unavailable"]), id: z.never().optional() }),
@@ -131,6 +154,10 @@ const error = ref("");
 const selectedSegmentId = ref(preview.value?.segments[0]?.id ?? "");
 const model = useNodeModelSelection(models, modelKey);
 const voices = computed(() => model.value?.voices ?? []);
+const designModels = computed(() => models.value.filter(choice =>
+  ["qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash"].includes(choice.modelId)));
+const canDesignVoice = computed(() => !!model.value && designModels.value.includes(model.value)
+  && designDescription.value.trim().length > 0 && designDescription.value.trim().length <= 500);
 const source = computed<ScriptVoicePreviewSource | undefined>(() => {
   const choice = model.value;
   const { draft } = props;
@@ -143,6 +170,14 @@ const source = computed<ScriptVoicePreviewSource | undefined>(() => {
     return {
       scriptVersion: JSON.stringify([...version, profile.id, profile.revision]),
       voice: { type: "clone", voice: profile.id, authorized: true },
+      segments,
+    };
+  }
+  if (mode.value === "design") {
+    if (!choice || !designModels.value.includes(choice) || !designVoiceId.value.startsWith(`${choice.modelId}-vd-`)) return;
+    return {
+      scriptVersion: JSON.stringify([...version, getNodeModelKey(choice), designVoiceId.value]),
+      voice: { type: "preset", voice: designVoiceId.value },
       segments,
     };
   }
@@ -176,6 +211,32 @@ watch(mode, kind => {
   if (kind === "clone") void loadProfiles();
   else profileRequest.value?.abort();
 });
+
+async function createDesignedVoice() {
+  const choice = model.value;
+  const binding = getPersistence?.();
+  if (!choice || !canDesignVoice.value || designing.value) return;
+  if (!binding) return showError(new Error("请先打开一个已保存的工作区画布"));
+  const previewText = props.draft.segments.map(segment => segment.text.trim()).filter(Boolean).join(" ").slice(0, 200);
+  if (previewText.length < 15) return showError(new Error("用于创建音色的文案至少需要 15 个字符"));
+  designing.value = true;
+  error.value = "";
+  try {
+    const response = await fetch("/api/ai/media/voiceDesign/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ directory: binding.directory, providerId: choice.providerId, modelId: choice.modelId,
+        description: designDescription.value.trim(), previewText }),
+    });
+    const envelope = z.object({ data: z.object({ voiceId: z.string().min(1) }).optional(), message: z.string().optional() }).safeParse(await response.json());
+    if (!response.ok || !envelope.success || !envelope.data.data) throw new Error(envelope.success && envelope.data.message || "无法创建描述音色");
+    designVoiceId.value = envelope.data.data.voiceId;
+  } catch (value) {
+    showError(value);
+  } finally {
+    designing.value = false;
+  }
+}
 watch([mode, reference], ([kind, current]) => {
   enrollmentRequest.value?.abort();
   enrollmentRequest.value = undefined;
@@ -398,6 +459,7 @@ onScopeDispose(() => {
     }
 
     select,
+    textarea,
     audio {
       max-width: 100%;
     }
