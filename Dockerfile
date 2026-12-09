@@ -24,10 +24,15 @@ COPY . .
 RUN bun install --frozen-lockfile
 RUN bun run build:server
 
-FROM base
-COPY . .
-# 插件运行时从工作区解析依赖，保留服务端生产依赖并把构建依赖留在构建阶段。
+FROM base AS productiondeps
+# 依赖层只读取清单、锁文件和补丁，业务源码变化时复用同一层。
+COPY package.json bun.lock ./
+COPY patches ./patches
+COPY --parents apps/*/package.json packages/*/package.json packages/*/*/package.json ./
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --production --filter '@toonflow/server'
+
+FROM productiondeps
+COPY . .
 COPY --from=build --chown=bun:bun /app/build /app/build
 COPY --from=asr /opt/toonflow-asr /opt/toonflow-asr
 RUN ln -s /app/apps/server/node_modules/@xenova /app/build/server/node_modules/@xenova \
