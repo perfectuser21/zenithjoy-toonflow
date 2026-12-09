@@ -430,13 +430,15 @@ async function selectAsset(entry: { name: string; path: string; type: string }) 
     if (assetSelection.value === selection) assetSelecting.value = false;
   }
 }
+async function ensureNodeType(type: string) {
+  if (!nodeOptions.value.some(option => option.type === type)) throw new Error("节点类型未启用");
+  const name = type.slice("remote-".length);
+  await loadNode(name, `/api/nodes/files?name=${name}`);
+}
+provide("ensureCanvasNodeType", ensureNodeType);
 const { createCanvasContext, getNodeRevision } = useCanvasTools({
   availableNodes,
-  async ensureNodeType(type) {
-    if (!nodeOptions.value.some(option => option.type === type)) throw new Error("节点类型未启用");
-    const name = type.slice("remote-".length);
-    await loadNode(name, `/api/nodes/files?name=${name}`);
-  },
+  ensureNodeType,
   flushSave: flushCanvasSave,
   async reloadPlugin(type, name) {
     const event = new CustomEvent("toonflow:plugin-installed", { detail: { type, name } });

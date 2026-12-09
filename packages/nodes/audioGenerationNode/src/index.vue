@@ -99,7 +99,7 @@ defineOptions({
 const vLoading = ElLoading.directive;
 const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals } = useNode({ label: "音频生成", onModelsChanged: () => void refreshProviderModels() });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; language: string; sampleRate: number; format: string; other: Record<string, unknown> });
+const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; language: string; sampleRate: number; format: string; other: Record<string, unknown>; readConnectedText?: boolean });
 data.value.prompt ??= "";
 data.value.promptModel ??= [];
 data.value.model ??= "";
@@ -132,8 +132,15 @@ watch(busy, value => { if (!value && modelsRefreshPending) void refreshProviderM
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
 useModelForm(data, selectedModel);
 const modelGroups = computed(() => groupNodeModels(models.value));
-const generationPrompt = computed(() => [data.value.prompt.trim(), ...refList.value.flatMap((item, index) =>
-  item.dataType === "STRING" && item.value?.trim() ? [`参考 ${index + 1}：\n${item.value.trim()}`] : [])].filter(Boolean).join("\n\n"));
+const generationPrompt = computed(() => {
+  const prompt = data.value.prompt.trim();
+  const speech = data.value.readConnectedText && !prompt;
+  const texts = refList.value.flatMap((item, index) => {
+    if (item.dataType !== "STRING" || !item.value?.trim()) return [];
+    return [speech ? item.value.trim() : `参考 ${index + 1}：\n${item.value.trim()}`];
+  });
+  return [prompt, ...texts].filter(Boolean).join("\n\n");
+});
 const generationInput = computed<Omit<NodeAudioRequest, "directory"> | undefined>(() => {
   const choice = selectedModel.value;
   if (!choice) return;
@@ -200,7 +207,8 @@ function loadModels() {
     models.value = items.filter(item => item.type === "audio");
     // ACT: 仅空配置选择默认模型，临时不可用的模型保持原选择，避免静默换供应商。
     if (!data.value.model) {
-      const first = modelGroups.value[0]?.models[0];
+      const speech = data.value.readConnectedText ? models.value.find(item => item.voices?.length) : undefined;
+      const first = speech ?? modelGroups.value[0]?.models[0];
       data.value.model = first ? getNodeModelKey(first) : "";
     }
   }).finally(() => {

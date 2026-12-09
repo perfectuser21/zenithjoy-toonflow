@@ -217,7 +217,7 @@ function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDef
   return {
     name: "addSkillWorkflow",
     label: "将项目 Skill 和样稿加载到画布",
-    description: "先用 skillOperator 创建或检查项目 Skill，再把指令和 sourceText 分别加载为 Skill 文本卡及样稿卡，并连接运行 Skill 卡。SKILL.md 的 YAML frontmatter 必须含 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]。直接出图时设置 metadata.canvasOutputKind: image 并给出一个输出卡标题。正文写运行指令。用户在画布点击运行 Skill 后生成输出。",
+    description: "先用 skillOperator 创建或检查项目 Skill。SKILL.md 正文写运行指令。需要按输入动态生成文本、图片或音频时，请设置 metadata.canvasOutputKind: auto，不声明输出标题。该模式加载为输入卡和运行 Skill 卡。固定文本输出用 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]。固定直接出图时设置 metadata.canvasOutputKind: image 并给出一个输出标题。用户点击运行 Skill 后生成输出。",
     promptGuidelines: ["用户明确要求用样稿和项目 Skill 新建相连的卡片时，创建或确认该 Skill 后直接调用 addSkillWorkflow。它自动绑定当前画布，无需先查询 getCanvas 或已有节点。"],
     parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
@@ -225,7 +225,7 @@ function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDef
       const request = schema.parse(params);
       const skill = await skills.read({ name: request.skillName, scope: "workspace" }, signal);
       const { frontmatter, body } = parseFrontmatter(skill.content);
-      const metadata = z.object({ canvasOutputCards: z.unknown(), canvasOutputKind: z.unknown().optional() }).safeParse(frontmatter.metadata);
+      const metadata = z.object({ canvasOutputCards: z.unknown().optional(), canvasOutputKind: z.unknown().optional() }).safeParse(frontmatter.metadata);
       const { canvasOutputCards, canvasOutputKind } = metadata.data ?? {};
       const args = workspaceSkillCanvasSchema.parse({
         ...request, instructions: body, outputTitles: canvasOutputCards,
