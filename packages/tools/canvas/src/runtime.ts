@@ -33,6 +33,14 @@ export const workspaceSkillCanvasSchema = z.strictObject({
     .refine(titles => new Set(titles).size === titles.length, "画布输出卡名称不能重复"),
 });
 
+export const librarySkillCanvasSchema = workspaceSkillCanvasSchema.omit({ skillName: true, sourceText: true }).extend({
+  id: z.string().min(1).max(512),
+  version: z.string().min(1).max(128),
+  name: workspaceSkillCanvasSchema.shape.skillName,
+  sourceText: workspaceSkillCanvasSchema.shape.sourceText.optional(),
+});
+export type LibrarySkillCanvas = z.input<typeof librarySkillCanvasSchema>;
+
 export const canvasSchemas = {
   getCanvas: z.strictObject({
     canvasId,

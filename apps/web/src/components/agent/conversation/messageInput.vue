@@ -42,7 +42,7 @@
       <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked || running" @change="selectAttachments" />
       <el-button text circle :disabled="locked || running" aria-label="添加附件" :title="running ? '生成期间仅支持发送文字' : '添加附件'" @click="attachmentInput?.click()"><icon-paperclip :size="16" /></el-button>
       <mentionMenu ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
-      <skillMenu ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
+      <skillMenu ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="skillQuery" :editor="senderElement" :canvas-id="createCanvasContext?.()?.id" :load-into-canvas="loadLibrarySkill" @select="selectSkill" @dismiss="skillQuery = undefined" />
       <el-button class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
       <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
       <el-button v-if="running" class="stopButton" text circle :disabled="stopping" aria-label="停止生成" title="停止生成" @click="emit('stop')"><icon-player-stop-filled :size="14" /></el-button>
@@ -58,7 +58,7 @@ import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFi
 import { ElMessage } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@toonflow/server/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@toonflow/server/agent/types";
-import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
+import type { CanvasContext, LibrarySkillCanvas } from "@toonflow/tool-canvas/runtime";
 import modelPopover from "@/components/modelPopover.vue";
 import skillMenu from "../skillMenu.vue";
 import mentionMenu from "../mentionMenu.vue";
@@ -222,6 +222,13 @@ async function insertMentions(mentions: AgentMention[]) {
 
 async function removeDraftMention(id: string) {
   if (!locked.value) await sender?.removeMention([id]);
+}
+
+async function loadLibrarySkill(skill: LibrarySkillCanvas, target: { directory: string; canvasId: string }) {
+  const canvas = createCanvasContext?.();
+  if (target.directory !== props.directory || canvas?.id !== target.canvasId) throw new Error("画布已切换，请重新加载 Skill");
+  await canvas.call({ name: "loadLibrarySkill", args: skill, guard: { canvasId: target.canvasId } });
+  ElMessage.success("Skill 已加入画布");
 }
 
 async function selectSkill(name: string) {

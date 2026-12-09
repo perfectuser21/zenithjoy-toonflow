@@ -1,7 +1,7 @@
 <template>
   <nodeSkeleton v-bind="nodeProps">
     <div class="skillContent nodrag nopan nowheel">
-      <small v-if="workspaceSkill">项目 Skill · {{ workspaceSkill.name }} · {{ workspaceSkill.outputTitles.length }} 张输出卡</small>
+      <small v-if="workspaceSkill">{{ workspaceSkill.version ? "技能库 Skill" : "项目 Skill" }} · {{ workspaceSkill.name }} · {{ workspaceSkill.outputTitles.length }} 张输出卡</small>
       <label :for="id + '-instructions'">Skill 指令</label>
       <el-input
         :id="id + '-instructions'"
@@ -70,6 +70,7 @@ defineOptions({
 });
 
 const workspaceSkillSchema = z.object({
+  version: z.string().optional(),
   name: z.string().trim().min(1).max(64),
   outputTitles: z.array(z.string().trim().min(1).max(120)).min(1).max(12)
     .refine(titles => new Set(titles).size === titles.length),

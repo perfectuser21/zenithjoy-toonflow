@@ -1,7 +1,7 @@
 import { inject, nextTick, watch, type Ref } from "vue";
 import { useVueFlow, type XYPosition } from "@vue-flow/core";
 import { useNodeEvent, useNodeToolsContext, validateConnection } from "@toonflow/nodes-scaffold/runtime";
-import { canvasSchemas, isNodeToolAllowed, workspaceSkillCanvasSchema, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
+import { canvasSchemas, isNodeToolAllowed, librarySkillCanvasSchema, workspaceSkillCanvasSchema, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
 import { pluginDevelopmentSchema, type PluginInstallPreview, type PluginUploadDraft } from "@toonflow/server/pluginDevelopment";
 import { isBrowserAudioAsrSupported, transcribeBrowserAudio } from "@toonflow/asr";
@@ -215,25 +215,32 @@ export function useCanvasTools(options: {
         signal.throwIfAborted();
         return nodeInfo(id);
       }
-      case "addSkillWorkflow": {
-        const { skillName, sourceText, instructions, outputTitles } = workspaceSkillCanvasSchema.parse(request.args);
+      case "addSkillWorkflow":
+      case "loadLibrarySkill": {
+        const parsed = request.name === "addSkillWorkflow"
+          ? workspaceSkillCanvasSchema.parse(request.args)
+          : librarySkillCanvasSchema.parse(request.args);
+        const { sourceText, instructions, outputTitles } = parsed;
+        const skillName = "skillName" in parsed ? parsed.skillName : parsed.name;
+        const snapshot = "id" in parsed ? { id: parsed.id, version: parsed.version } : {};
         const textType = "remote-textNode";
         const skillType = "remote-skillNode";
-        await Promise.all([textType, skillType].map(options.ensureNodeType));
+        await Promise.all((sourceText ? [textType, skillType] : [skillType]).map(options.ensureNodeType));
         signal.throwIfAborted();
-        const sourceId = crypto.randomUUID();
+        const sourceId = sourceText ? crypto.randomUUID() : undefined;
         const skillId = crypto.randomUUID();
-        const x = Math.max(0, ...flow.getNodes.value.map(node => node.computedPosition.x + (node.dimensions.width || 320))) + 80;
+        const x = flow.getNodes.value.reduce((right, node) => Math.max(right, node.computedPosition.x + (node.dimensions.width || 320)), 0) + 80;
+        const source = sourceId ? [{ id: sourceId, type: textType, position: nodePosition({ x, y: 160 }), data: { label: "样稿", textSnapshot: sourceText } }] : [];
         flow.addNodes([
-          { id: sourceId, type: textType, position: nodePosition({ x, y: 160 }), data: { label: "样稿", textSnapshot: sourceText } },
-          { id: skillId, type: skillType, position: nodePosition({ x: x + 460, y: 160 }), data: {
-            label: `Skill · ${skillName}`, instructions, workspaceSkill: { name: skillName, outputTitles },
+          ...source,
+          { id: skillId, type: skillType, position: nodePosition({ x: sourceId ? x + 460 : x, y: 160 }), data: {
+            label: `Skill · ${skillName}`, instructions, workspaceSkill: { name: skillName, outputTitles, ...snapshot },
           } },
         ]);
-        flow.addEdges([{ id: crypto.randomUUID(), source: sourceId, sourceHandle: "text", target: skillId, targetHandle: "in" }]);
+        if (sourceId) flow.addEdges([{ id: crypto.randomUUID(), source: sourceId, sourceHandle: "text", target: skillId, targetHandle: "in" }]);
         await nextTick();
         signal.throwIfAborted();
-        await flow.fitView({ nodes: [sourceId, skillId], maxZoom: 1 });
+        await flow.fitView({ nodes: sourceId ? [sourceId, skillId] : [skillId], maxZoom: 1 });
         return { sourceId, skillId, skillName, outputTitles };
       }
       case "deleteNodes": {
