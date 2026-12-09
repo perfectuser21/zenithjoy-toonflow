@@ -26,6 +26,13 @@ import { isAuthorizedVoiceCloneRoute, requireAuthorizedProfile } from "@/utils/v
 import { verifyEnrolledVoiceBeforeSynthesis } from "@/utils/voiceCloneEnrollment";
 
 const maxMediaSize = 100 * 1024 * 1024;
+const qwenImage2kSizes = new Map([
+  ["16:9", "2688*1536"],
+  ["9:16", "1536*2688"],
+  ["1:1", "2048*2048"],
+  ["4:3", "2368*1728"],
+  ["3:4", "1728*2368"],
+]);
 let activeVideoInspections = 0;
 export type MediaGenerationCheckpoint = {
   providerData?: ProviderTaskData;
@@ -284,7 +291,16 @@ async function prepareRequest<T>(directory: string | undefined, mediaType: "imag
     images, audios: await references(request.audios, "audio"), other: request.other,
     voice: authorizedVoiceClone?.speakerId ?? request.voice, speed: request.speed, volume: request.volume, pitch: request.pitch, language: request.language, format: request.format, sampleRate: request.sampleRate,
   };
-  if (mediaType === "image") return { type: "image" as const, model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size: request.size, other: request.other };
+  if (mediaType === "image") {
+    let size = request.size;
+    // 平台可能保存了既有供应商源码，统一在解析实际路由后转换千问图像的画布规格。
+    if (size === "2K" && request.providerId === "aliyun"
+      && ["qwen-image-3.0-pro", "qwen-image-3.0", "qwen-image-2.1-pro", "qwen-image-2.1-turbo"].includes(request.modelId)) {
+      size = qwenImage2kSizes.get(request.ratio ?? "16:9");
+      if (!size) invalid("千问图像 2K 支持 16:9、9:16、1:1、4:3 和 3:4，其他比例请指定像素尺寸");
+    }
+    return { type: "image" as const, model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size, other: request.other };
+  }
   return {
     type: "video" as const, model: request.modelId, prompt: request.prompt, images, other: request.other,
     ...(referenceOrder ? { referenceOrder } : {}),

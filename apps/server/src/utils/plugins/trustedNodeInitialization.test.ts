@@ -3884,8 +3884,12 @@ test("team members load a published Skill into an empty canvas and retain its ou
         const initial = await readGraph(canvasPath);
         const runner = initial.nodes.find(node => node.data.workspaceSkill?.id === adaptiveItem.id)!;
         const input = initial.nodes.find(node => node.data.label === "输入")!;
-        expect(initial.nodes.map(node => node.type)).toEqual(["remote-textNode", "remote-skillNode"]);
-        expect(initial.edges).toEqual([{ source: input.id, sourceHandle: "text", target: runner.id, targetHandle: "in" }]);
+        const instructions = initial.nodes.find(node => node.data.label === "Skill 文本")!;
+        expect(initial.nodes.map(node => node.type)).toEqual(["remote-textNode", "remote-textNode", "remote-skillNode"]);
+        expect(initial.edges).toEqual([
+          { source: instructions.id, sourceHandle: "text", target: runner.id, targetHandle: "instructions" },
+          { source: input.id, sourceHandle: "text", target: runner.id, targetHandle: "in" },
+        ]);
         await page.locator('[data-id="' + input.id + '"] button.editButton:not([disabled])').click();
         await page.locator('button[aria-label="切换到原文"]').click();
         await page.locator('textarea[aria-label="编辑文本内容"]').fill(scenario.input);
@@ -3903,7 +3907,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
           const error = await page.$eval('[data-id="' + runner.id + '"]', node => node.querySelector('[role="alert"]')?.textContent?.trim());
           if (error) throw new Error(error);
           const graph = await readGraph(canvasPath);
-          const cards = graph.nodes.filter(node => node.id !== runner.id && node.id !== input.id);
+          const cards = graph.nodes.filter(node => node.id !== runner.id && node.id !== input.id && node.id !== instructions.id);
           if (cards.length !== scenario.plan.length) return;
           for (const step of scenario.plan) {
             const card = cards.find(node => node.data.label === step.title);
