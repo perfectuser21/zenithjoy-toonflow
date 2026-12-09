@@ -26,7 +26,7 @@ export const imageGenerationSchema = z.strictObject({
 });
 export const videoGenerationSchema = z.strictObject({
   ...sharedFields,
-  prompt: sharedFields.prompt.min(0),
+  prompt: z.string().trim().max(100000),
   referenceOrder: z.array(z.union([
     z.strictObject({ type: z.enum(["image", "video", "audio"]), index: z.number().int().min(0).max(63) }),
     z.strictObject({ type: z.enum(["firstFrame", "lastFrame", "text"]) }),
