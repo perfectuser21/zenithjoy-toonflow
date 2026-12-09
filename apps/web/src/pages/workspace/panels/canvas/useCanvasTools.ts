@@ -230,23 +230,22 @@ export function useCanvasTools(options: {
         signal.throwIfAborted();
         const auto = canvasOutputKind === "auto";
         const sourceId = sourceText || auto ? crypto.randomUUID() : undefined;
-        const instructionsId = auto ? undefined : crypto.randomUUID();
+        const instructionsId = crypto.randomUUID();
         const skillId = crypto.randomUUID();
         const x = flow.getNodes.value.reduce((right, node) => Math.max(right, node.computedPosition.x + (node.dimensions.width || 320)), 0) + 80;
         const runnerX = sourceId ? x + 380 : x;
         const source = sourceId ? [{ id: sourceId, type: textType, position: nodePosition({ x, y: 410 }), data: { label: auto ? "输入" : "样稿", textSnapshot: sourceText ?? "", ...(auto ? { skillInput: true } : {}) } }] : [];
         flow.addNodes([
           ...source,
-          ...(instructionsId ? [{ id: instructionsId, type: textType, position: nodePosition({ x: runnerX, y: 120 }), style: { width: "390px", height: "215px" }, data: {
+          { id: instructionsId, type: textType, position: nodePosition({ x: runnerX, y: 120 }), style: { width: "390px", height: "215px" }, data: {
             label: "Skill 文本", textSnapshot: instructions, skillInstruction: true,
-          } }] : []),
+          } },
           { id: skillId, type: skillType, position: nodePosition({ x: runnerX, y: 410 }), data: {
             label: "运行 Skill",
-            ...(auto ? { instructions } : {}),
-            workspaceSkill: { name: skillName, outputTitles: outputTitles ?? [], linkedInstructions: !auto, canvasOutputKind, ...snapshot },
+            workspaceSkill: { name: skillName, outputTitles: outputTitles ?? [], linkedInstructions: true, canvasOutputKind, ...snapshot },
           } },
         ]);
-        if (instructionsId) flow.addEdges([{ id: crypto.randomUUID(), source: instructionsId, sourceHandle: "text", target: skillId, targetHandle: "instructions" }]);
+        flow.addEdges([{ id: crypto.randomUUID(), source: instructionsId, sourceHandle: "text", target: skillId, targetHandle: "instructions" }]);
         if (sourceId) flow.addEdges([{ id: crypto.randomUUID(), source: sourceId, sourceHandle: "text", target: skillId, targetHandle: "in" }]);
         await nextTick();
         signal.throwIfAborted();
