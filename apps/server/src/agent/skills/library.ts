@@ -3,7 +3,7 @@ import { dirname, join, relative } from "node:path";
 import { lstat, mkdir, readFile, readdir, rename } from "@toonflow/file";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { openDatabase, type SkillLibraryRecord } from "@toonflow/multi-tenant-db";
-import { workspaceSkillCanvasSchema } from "@toonflow/tool-canvas/runtime";
+import { canvasSkillResultSchema } from "@toonflow/tool-canvas/runtime";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { listOrganizationSkillMemberships } from "@/utils/multiTenant/qianchuanOrganizations";
@@ -52,10 +52,9 @@ type LibraryDocument = {
     canvasCompatible: boolean;
   };
   content: string;
-  canvas: z.infer<typeof canvasSkillSchema> | undefined;
+  canvas: z.infer<typeof canvasSkillResultSchema> | undefined;
 };
 
-const canvasSkillSchema = workspaceSkillCanvasSchema.pick({ instructions: true, outputTitles: true });
 let database: ReturnType<typeof openDatabase> | undefined;
 
 async function getDatabase() {
@@ -100,9 +99,11 @@ function skillContent(content: string) {
   if (typeof name !== "string" || !isWorkspaceSkillName(name) || typeof description !== "string" || !description.trim()) {
     fail("SKILL.md 需要有效的 name 和非空 description", 400);
   }
-  const parsedMetadata = z.object({ canvasOutputCards: z.unknown() }).safeParse(metadata);
-  const canvas = canvasSkillSchema.safeParse({
+  const parsedMetadata = z.object({ canvasOutputCards: z.unknown(), canvasOutputKind: z.unknown().optional() }).safeParse(metadata);
+  const canvasOutputKind = parsedMetadata.data?.canvasOutputKind;
+  const canvas = canvasSkillResultSchema.safeParse({
     instructions: body, outputTitles: parsedMetadata.data?.canvasOutputCards,
+    ...(canvasOutputKind === undefined ? {} : { canvasOutputKind }),
   });
   return { name, description, canvas: canvas.data };
 }
@@ -332,7 +333,7 @@ export async function skillLibraryForWorkspace(cwd: string, userId: string, canM
       const { item, canvas } = await readSkill(id);
       if (item.archived) missing();
       if (version !== undefined) checkVersion(item.version, version);
-      if (!canvas) fail("此 Skill 需要提供运行指令，并在 metadata.canvasOutputCards 声明 1 到 12 个互不重复的输出卡标题", 422);
+      if (!canvas) fail("此 Skill 需要提供运行指令和输出卡标题。文本可声明 1 到 12 个互不重复的标题，直接出图需要一个标题", 422);
       return { skill: { id, name: item.name, version: item.version, ...canvas } };
     },
   };

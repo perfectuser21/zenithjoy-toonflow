@@ -220,28 +220,36 @@ export function useCanvasTools(options: {
         const parsed = request.name === "addSkillWorkflow"
           ? workspaceSkillCanvasSchema.parse(request.args)
           : librarySkillCanvasSchema.parse(request.args);
-        const { sourceText, instructions, outputTitles } = parsed;
+        const { sourceText, instructions, outputTitles, canvasOutputKind } = parsed;
         const skillName = "skillName" in parsed ? parsed.skillName : parsed.name;
         const snapshot = "id" in parsed ? { id: parsed.id, version: parsed.version } : {};
         const textType = "remote-textNode";
         const skillType = "remote-skillNode";
-        await Promise.all([textType, skillType].map(options.ensureNodeType));
+        const types = canvasOutputKind === "image" ? [textType, skillType, "remote-imageGenerationNode"] : [textType, skillType];
+        await Promise.all(types.map(options.ensureNodeType));
         signal.throwIfAborted();
         const sourceId = sourceText ? crypto.randomUUID() : undefined;
+        const instructionsId = crypto.randomUUID();
         const skillId = crypto.randomUUID();
         const x = flow.getNodes.value.reduce((right, node) => Math.max(right, node.computedPosition.x + (node.dimensions.width || 320)), 0) + 80;
-        const source = sourceId ? [{ id: sourceId, type: textType, position: nodePosition({ x, y: 160 }), data: { label: "样稿", textSnapshot: sourceText } }] : [];
+        const runnerX = sourceId ? x + 380 : x;
+        const source = sourceId ? [{ id: sourceId, type: textType, position: nodePosition({ x, y: 410 }), data: { label: "样稿", textSnapshot: sourceText } }] : [];
         flow.addNodes([
           ...source,
-          { id: skillId, type: skillType, position: nodePosition({ x: sourceId ? x + 460 : x, y: 160 }), data: {
-            label: `Skill · ${skillName}`, instructions, workspaceSkill: { name: skillName, outputTitles, ...snapshot },
+          { id: instructionsId, type: textType, position: nodePosition({ x: runnerX, y: 120 }), style: { width: "390px", height: "215px" }, data: {
+            label: "Skill 文本", textSnapshot: instructions, skillInstruction: true,
+          } },
+          { id: skillId, type: skillType, position: nodePosition({ x: runnerX, y: 410 }), data: {
+            label: "运行 Skill",
+            workspaceSkill: { name: skillName, outputTitles, linkedInstructions: true, canvasOutputKind, ...snapshot },
           } },
         ]);
+        flow.addEdges([{ id: crypto.randomUUID(), source: instructionsId, sourceHandle: "text", target: skillId, targetHandle: "instructions" }]);
         if (sourceId) flow.addEdges([{ id: crypto.randomUUID(), source: sourceId, sourceHandle: "text", target: skillId, targetHandle: "in" }]);
         await nextTick();
         signal.throwIfAborted();
-        await flow.fitView({ nodes: sourceId ? [sourceId, skillId] : [skillId], maxZoom: 1 });
-        return { sourceId, skillId, skillName, outputTitles };
+        await flow.fitView({ nodes: sourceId ? [sourceId, instructionsId, skillId] : [instructionsId, skillId], maxZoom: 1 });
+        return { sourceId, instructionsId, skillId, skillName, outputTitles };
       }
       case "deleteNodes": {
         const { nodeIds } = canvasSchemas.deleteNodes.parse(request.args);

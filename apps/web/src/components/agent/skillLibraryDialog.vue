@@ -47,8 +47,15 @@
             <el-form-item label="指令">
               <el-input v-model="draft.instructions" type="textarea" :rows="7" aria-label="指令" />
             </el-form-item>
-            <el-form-item label="画布输出卡片（可选，每行一个标题）">
-              <el-input v-model="draft.outputTitles" type="textarea" :rows="3" placeholder="痛点一&#10;痛点二&#10;痛点三" aria-label="画布输出卡片" />
+            <el-form-item label="运行结果">
+              <select v-model="draft.outputKind" class="outputKind" :disabled="busy" aria-label="运行结果">
+                <option value="text">文本卡片</option>
+                <option value="image">直接出图</option>
+              </select>
+            </el-form-item>
+            <el-form-item :label="draft.outputKind === 'image' ? '图片卡片标题' : '画布输出卡片（每行一个标题）'">
+              <el-input v-model="draft.outputTitles" type="textarea" :rows="draft.outputKind === 'image' ? 1 : 3"
+                :placeholder="draft.outputKind === 'image' ? '生成图片' : '文本结果'" aria-label="画布输出卡片" />
             </el-form-item>
           </el-form>
           <label v-else class="markdownLabel">
@@ -111,7 +118,7 @@ type LibraryItem = {
 type PublishTarget = { scope: "team" | "organization"; organizationId: string; teamId?: string; label: string };
 type LibraryDetail = { item: LibraryItem; content: string };
 type Draft =
-  | { mode: "create"; scope: EditableScope; name: string; description: string; instructions: string; outputTitles: string }
+  | { mode: "create"; scope: EditableScope; name: string; description: string; instructions: string; outputTitles: string; outputKind: NonNullable<LibrarySkillCanvas["canvasOutputKind"]> }
   | { mode: "import"; scope: EditableScope; content: string }
   | { mode: "edit"; scope: Scope; id: string; version: string; content: string; original: string };
 type LibraryApi = {
@@ -155,7 +162,12 @@ const scopeItems = computed(() => items.value.filter(item => item.scope === acti
 const canCreate = computed(() => activeScope.value === "personal" || (activeScope.value === "project" && canManageProject.value));
 const canPublish = computed(() => detail.value?.item.scope === "personal" && detail.value.item.editable && !detail.value.item.archived && targets.value.length > 0);
 const canLoad = computed(() => props.canvasId && props.loadIntoCanvas && detail.value?.item.canvasCompatible && !detail.value.item.archived);
-const outputTitles = computed(() => draft.value?.mode === "create" ? draft.value.outputTitles.split("\n").map(title => title.trim()).filter(Boolean) : []);
+const outputTitles = computed(() => {
+  if (draft.value?.mode !== "create") return [];
+  const titles = draft.value.outputTitles.split("\n").map(title => title.trim()).filter(Boolean);
+  if (titles.length) return titles;
+  return [draft.value.outputKind === "image" ? "生成图片" : "文本结果"];
+});
 const draftContent = computed(() => {
   const value = draft.value;
   if (!value) return "";
@@ -163,7 +175,8 @@ const draftContent = computed(() => {
   const { name, description, instructions } = value;
   if (!name.trim() || !description.trim() || !instructions.trim()) return "";
   const titles = outputTitles.value;
-  const metadata = titles.length ? `\nmetadata:\n  canvasOutputCards: ${JSON.stringify(titles)}` : "";
+  const kind = value.outputKind === "image" ? "\n  canvasOutputKind: image" : "";
+  const metadata = titles.length ? `\nmetadata:\n  canvasOutputCards: ${JSON.stringify(titles)}${kind}` : "";
   return `---\nname: ${JSON.stringify(name.trim())}\ndescription: ${JSON.stringify(description.trim())}${metadata}\n---\n\n${instructions.trim()}`;
 });
 const dirty = computed(() => {
@@ -171,7 +184,7 @@ const dirty = computed(() => {
   if (!value) return false;
   if (value.mode === "edit") return value.content !== value.original;
   if (value.mode === "import") return Boolean(value.content);
-  return Boolean(value.name || value.description || value.instructions || value.outputTitles);
+  return Boolean(value.name || value.description || value.instructions || value.outputTitles || value.outputKind === "image");
 });
 
 onBeforeUnmount(() => session.abort());
@@ -261,7 +274,7 @@ async function startDraft(content?: string) {
   if ((scope !== "personal" && scope !== "project") || !canCreate.value || !await confirmDiscard()) return;
   clearSelection();
   draft.value = content === undefined
-    ? { mode: "create", scope, name: "", description: "", instructions: "", outputTitles: "" }
+    ? { mode: "create", scope, name: "", description: "", instructions: "", outputTitles: "", outputKind: "text" }
     : { mode: "import", scope, content };
 }
 
@@ -325,6 +338,10 @@ async function save() {
     return;
   }
   const titles = outputTitles.value;
+  if (value.mode === "create" && value.outputKind === "image" && titles.length !== 1) {
+    error.value = "直接出图需要一个图片卡片标题";
+    return;
+  }
   if (titles.length > 12 || titles.some(title => title.length > 120) || new Set(titles).size !== titles.length) {
     error.value = "画布输出卡片最多 12 张，每个标题最多 120 个字符，且标题不能重复";
     return;
@@ -403,6 +420,16 @@ async function loadCanvas() {
 </script>
 
 <style lang="scss" scoped>
+.outputKind {
+  min-height: 32px;
+  width: 100%;
+  padding: 0 10px;
+  color: var(--el-text-color-regular);
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+}
+
 .library {
   display: grid;
   grid-template-columns: minmax(180px, 245px) minmax(0, 1fr);

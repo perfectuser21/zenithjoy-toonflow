@@ -4,7 +4,7 @@ import { listMediaModels, generateMedia } from "@/utils/media/generation";
 import { createWorkspaceFfmpeg, executeWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { createBrowserContext } from "@/utils/browser";
 import { createSandboxContext } from "@toonflow/tool-sandbox/host";
-import { canvasOperations, canvasSchemas, isNodeToolAllowed, nodeToolPermissionsSchema, workspaceSkillCanvasSchema } from "@toonflow/tool-canvas/runtime";
+import { canvasOperations, canvasSchemas, isNodeToolAllowed, nodeToolPermissionsSchema, workspaceSkillCanvasSchema, workspaceSkillRequestSchema } from "@toonflow/tool-canvas/runtime";
 import { z } from "zod";
 import { getRuntimePlatform } from "@/lib/platform";
 import { importImage } from "@/utils/workspace/chatImages";
@@ -212,12 +212,12 @@ function createWorkspaceSkillTool(cwd: string): ToolDefinition {
 }
 
 function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDefinition {
-  const schema = workspaceSkillCanvasSchema.pick({ skillName: true, sourceText: true });
+  const schema = workspaceSkillRequestSchema;
   const skills = createSkillContext(cwd);
   return {
     name: "addSkillWorkflow",
-    label: "将项目 Skill 加载为两张画布卡",
-    description: "当用户要求在画布上创建样稿并加载 Skill 时，将 sourceText 写入样稿卡，并连接到导入指定项目 Skill 的卡。先用 skillOperator 创建或检查该 Skill。SKILL.md 的 YAML frontmatter 必须含 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]，正文写运行指令。用户在画布点击运行 Skill 后才会生成输出卡。",
+    label: "将项目 Skill 和样稿加载到画布",
+    description: "先用 skillOperator 创建或检查项目 Skill，再把指令和 sourceText 分别加载为 Skill 文本卡及样稿卡，并连接运行 Skill 卡。SKILL.md 的 YAML frontmatter 必须含 metadata.canvasOutputCards，例如 [痛点一, 痛点二, 痛点三]。直接出图时设置 metadata.canvasOutputKind: image 并给出一个输出卡标题。正文写运行指令。用户在画布点击运行 Skill 后生成输出。",
     promptGuidelines: ["用户明确要求用样稿和项目 Skill 新建相连的卡片时，创建或确认该 Skill 后直接调用 addSkillWorkflow。它自动绑定当前画布，无需先查询 getCanvas 或已有节点。"],
     parameters: z.toJSONSchema(schema, { io: "input", target: "draft-07" }),
     executionMode: "sequential",
@@ -225,9 +225,12 @@ function createAddSkillWorkflowTool(cwd: string, canvas: CanvasContext): ToolDef
       const request = schema.parse(params);
       const skill = await skills.read({ name: request.skillName, scope: "workspace" }, signal);
       const { frontmatter, body } = parseFrontmatter(skill.content);
-      const metadata = z.object({ canvasOutputCards: workspaceSkillCanvasSchema.shape.outputTitles }).safeParse(frontmatter.metadata);
-      if (!metadata.success) throw new Error("这个 Skill 的 SKILL.md 需要在 metadata.canvasOutputCards 中声明 1 到 12 个互不重复的输出卡标题");
-      const args = workspaceSkillCanvasSchema.parse({ ...request, instructions: body, outputTitles: metadata.data.canvasOutputCards });
+      const metadata = z.object({ canvasOutputCards: z.unknown(), canvasOutputKind: z.unknown().optional() }).safeParse(frontmatter.metadata);
+      const { canvasOutputCards, canvasOutputKind } = metadata.data ?? {};
+      const args = workspaceSkillCanvasSchema.parse({
+        ...request, instructions: body, outputTitles: canvasOutputCards,
+        ...(canvasOutputKind === undefined ? {} : { canvasOutputKind }),
+      });
       const result = await canvas.call({ name: "addSkillWorkflow", args }, signal);
       return { content: [{ type: "text", text: JSON.stringify({ source: "客户端画布回传，未由服务端核验或证明保存", data: result ?? null }) }], details: result };
     },
