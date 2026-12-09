@@ -7,7 +7,7 @@ from releasePolicy import requireQuotaVolume
 from verifyBusiness import newPublicClient, rootJson, validateBusinessConfig, verifyApplicationDataMount
 from verifyGeneration import studioGenerationCase, validateGenerationConfig, verifyPointsBudget
 from runtimeReadiness import verifyRuntimeReadiness
-from volumeSnapshot import scanVolume, requireSpace, capsuleSize, reserve, requireCapsuleFilesystem, requireRestoreOverlay
+from volumeSnapshot import backupCapacity, requireSpace, requireCapsuleFilesystem, requireRestoreOverlay
 import subprocess
 import sys
 
@@ -76,9 +76,8 @@ def main():
         raise RuntimeError('backup directory missing')
     requireCapsuleFilesystem(backup)
     requireRestoreOverlay()
-    estimate = scanVolume(volume, timeout=180)
-    capacity = capsuleSize(config, estimate['estimatedPayloadBytes'])
-    requireSpace(backup, capacity + reserve)
+    storage = backupCapacity(config)
+    requireSpace(backup, storage['requiredBytes'])
     # 确认所有外部实际验收入口已安装；不以文件存在代替业务验收通过。
     for name in ('restoreVerifier','businessVerifier','switchCommand'):
         path=Path(config[name])

@@ -305,11 +305,17 @@ jobs:
               def test_backup_failure_resolves_without_switching(self):
                   self.assertEqual(self.release(candidate_passes=True, backupFails=True), ('old', ['verified']))
 
-              def release(self, candidate_passes, preflight=False, backupFails=False):
-                  with tempfile.TemporaryDirectory() as state:
-                      return self.drive_release(Path(state), candidate_passes, preflight, backupFails)
+              def test_insufficient_backup_space_blocks_image_import(self):
+                  for preflight in (False, True):
+                      with self.subTest(preflight=preflight):
+                          self.assertEqual(self.release(candidate_passes=False, preflight=preflight,
+                                                        storageFits=False), ('old', []))
 
-              def drive_release(self, state, candidate_passes, preflight, backupFails):
+              def release(self, candidate_passes, preflight=False, backupFails=False, storageFits=True):
+                  with tempfile.TemporaryDirectory() as state:
+                      return self.drive_release(Path(state), candidate_passes, preflight, backupFails, storageFits)
+
+              def drive_release(self, state, candidate_passes, preflight, backupFails, storageFits):
                   (state / 'identity.json').write_text('{"environment":"production"}')
                   (state / 'quotaHelper').write_bytes(b'')
                   config = {
@@ -331,6 +337,7 @@ jobs:
                       request['operation'] = 'preflight'
                   public = 'old'
                   verification = []
+                  imageImports = []
 
                   def candidate(*_):
                       if not candidate_passes:
@@ -367,7 +374,8 @@ jobs:
                       rootFile=lambda path, executable=False: path, rootJson=lambda *_a, **_k: business,
                       validateBusinessConfig=lambda *_: None, validateGenerationConfig=lambda *_: None,
                       validateCosTransfer=lambda *_: None, validateCosIdentity=lambda *_: None,
-                      validateReceipt=lambda *_: None, ensureImage=lambda *_: None,
+                      validateReceipt=lambda *_: None, ensureImage=lambda *_: imageImports.append('import'),
+                      backupCapacity=lambda *_: {'remainingBytes': 1 if storageFits else -1},
                       inspect=lambda *_: {'Id': public, 'Image': public, 'Config': {'Image': public},
                                          'State': {'Running': True}}, imageId=lambda *_: 'candidate',
                   ), patch.object(releaseHost, 'verifyProductionCandidate', candidate, create=True), patch.object(
@@ -377,13 +385,18 @@ jobs:
                   ) as output:
                       try:
                           releaseHost.main()
-                      except RuntimeError:
-                          if backupFails:
+                      except RuntimeError as error:
+                          if not storageFits:
+                              self.assertEqual(str(error), '备份空间不足')
+                          elif backupFails:
                               self.assertTrue(releaseHost.resolvedTransaction(state, state / '42-1.json', 'production'))
                           elif candidate_passes or preflight:
                               raise
-                      if preflight:
+                      else:
+                          self.assertTrue(storageFits)
+                      if preflight and storageFits:
                           self.assertTrue(json.loads(output.getvalue())['productionCandidateGate'])
+                  self.assertEqual(imageImports, ['import'] if storageFits and not preflight else [])
                   self.assertEqual((state / '42-1.json').exists(), candidate_passes)
                   return public, verification
 
@@ -805,6 +818,7 @@ jobs:
 
           unittest.main()
           PY
+          python3 -B -m unittest discover -s deploy/delivery/tests -p 'testRelease*py'
           bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts packages/multiTenant/auth/namedPlatformAdmin.test.ts
       - name: Test simultaneous clip previews
         run: bun test apps/server/src/utils/media/trimReadQueue.test.ts
