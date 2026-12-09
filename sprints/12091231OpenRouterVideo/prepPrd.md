@@ -23,7 +23,7 @@
 ## 架构选择
 
 - 以 `packages/providers/src/media/openRouterVideo.ts` 的类型化模型 registry 作为目录与能力单一所有者，服务端只做边界适配，不在路由、节点和任务层分别散落模型条件分支。
-- 临时素材使用进程内 token 到单素材映射、HTTPS origin 白名单、5 分钟 TTL、一次读取后删除和容量上限；不写 OSS、不开放目录、不以不可猜 token 代替工作区授权。
+- 临时素材使用进程内 token 到单素材映射、HTTPS origin 白名单、30 分钟 TTL、只读 GET/Range 和容量上限；不写 OSS、不开放目录、不以不可猜 token 代替工作区授权。
 - OpenRouter 与 MiniMax H3 共用持久任务入口；提交状态 unknown 保持可恢复或人工核对，不视为明确失败并重发。
 
 ## 约束
@@ -52,7 +52,7 @@
 
 - OpenRouter 视频目录精确为 32 项，既有万相、MiniMax H3、AutoDL 保留；26 个标准生成加 6 个数字人、编辑和超分模式。
 - 各模型的提示词、参考图片、视频、音频、首尾帧、比例、分辨率、时长及特殊任务参数模拟验收通过。
-- 私有素材只可通过难猜、限时、只读、HTTPS、单素材链接交付；入口不可列举，过期、重复、无效 token 返回 404，并有内存与单素材大小上限。
+- 私有素材只可通过难猜、限时、只读、HTTPS、单素材链接交付；入口不可列举，过期、无效 token 返回 404，并有内存与单素材大小上限。
 - OpenRouter 接单后持久化并可恢复；提交结果 unknown 不自动重发，任务 ID、状态、下载来源均校验。
 - server、providers、toolScaffold、videoGenerationNode 等受影响包类型检查通过；server build 通过；原有 MiniMax 回归通过。
 - 仓库和日志不含 OpenRouter 凭据；公开模型或任务 DTO 不泄漏私有供应商配置或素材内容。
