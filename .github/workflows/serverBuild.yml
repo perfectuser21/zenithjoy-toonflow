@@ -33,6 +33,54 @@ jobs:
         run: bun run --cwd apps/web typecheck
       - name: Typecheck mashup node
         run: bun run --cwd packages/nodes/mashupNode typecheck
+      - name: Test OpenRouter H3 video input modes
+        run: |
+          bun - <<'BUN'
+          import provider from "./packages/providers/src/media/openRouterVideo";
+
+          const h3 = provider.models.find(model => model.id === "minimax/hailuo-3");
+          const h3Max = provider.models.find(model => model.id === "minimax/hailuo-3-max");
+          if (!h3 || !h3Max || !h3.mode.some(mode => Array.isArray(mode) && mode.includes("imageReference:9"))
+            || h3Max.mode.some(Array.isArray)) throw new Error("H3 参考模式声明错误");
+
+          const image = { type: "base64", data: "YQ==", mimeType: "image/png" };
+          async function submission(request) {
+            let body;
+            const context = {
+              config: { apiKey: "ci-placeholder" }, models: provider.models, saveTaskData() {},
+              tool: {
+                errorMessage() { return "stop after capture"; },
+                async fetch(_url, options) {
+                  body = JSON.parse(options.body);
+                  return new Response(JSON.stringify({ error: { code: 400, message: "stop after capture" } }), {
+                    status: 400, headers: { "Content-Type": "application/json" },
+                  });
+                },
+              },
+            };
+            await provider.generateVideo.call(context, request).catch(error => {
+              if (!body || error.status !== 400) throw error;
+            });
+            return body;
+          }
+
+          const common = { model: h3.id, prompt: "test", duration: 5, resolution: "2K", ratio: "16:9" };
+          const references = await submission({ ...common, mode: ["imageReference:9"], images: [image, image, image] });
+          if (references.input_references?.length !== 3 || references.frame_images) {
+            throw new Error("H3 三图未独立序列化到 input_references");
+          }
+          const frames = await submission({ ...common, mode: "startEndRequired", firstFrame: image, lastFrame: image });
+          if (frames.frame_images?.length !== 2 || frames.input_references) {
+            throw new Error("H3 双帧未独立序列化到 frame_images");
+          }
+          let mixedRejected = false;
+          try {
+            await submission({ ...common, mode: ["imageReference:9"], firstFrame: image, images: [image] });
+          } catch (error) {
+            mixedRejected = error.status === 400;
+          }
+          if (!mixedRejected) throw new Error("H3 首尾帧与参考图混接未被拒绝");
+          BUN
       - run: bun run build:server
       - name: Test canvas browser journeys and video exports
         env:
