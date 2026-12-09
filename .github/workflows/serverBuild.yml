@@ -859,6 +859,33 @@ jobs:
                   with self.assertRaisesRegex(RuntimeError, 'invalid archived image identity'):
                       stagingBackupRetention.archiveKey({**receipt, 'imageId': '../other'})
 
+              def test_retirement_ignores_legacy_receipts_and_does_not_repeat_completed_work(self):
+                  latest = {'runId': '123', 'runAttempt': '1', 'image': 'new'}
+                  old = {'runId': '121', 'runAttempt': '1', 'image': 'old'}
+                  completed = {'122': {'request': old}, '123': {'request': latest}}
+                  with tempfile.TemporaryDirectory() as directory:
+                      state = Path(directory)
+                      (state / 'historicalContainer-app-before-120-1.json').write_text('{}')
+                      receipt = state / 'retiredImageReceipt-app-before-122-1.json'
+                      receipt.write_text(json.dumps({'format': 'canvas-archived-image-v1',
+                                                    'request': old, 'imageArchive': {'imageId': 'old-id'}}))
+                      def read(path, **_):
+                          return json.loads(path.read_text())
+                      def write(path, value):
+                          path.write_text(json.dumps(value))
+                      def docker(*args):
+                          if args[:3] == ('docker', 'image', 'inspect'):
+                              raise subprocess.CalledProcessError(1, args, stderr='No such image')
+                          return ''
+                      with patch.multiple(releaseImageRetention, rootJson=read, command=Mock(side_effect=docker),
+                                          inspect=Mock(side_effect=[{'Image': 'new-id'}, {'Image': 'rollback-id'}] * 2),
+                                          pinnedImages=lambda _: set()):
+                          options = ({'container': 'app', 'stateDirectory': directory},
+                                     lambda _: ('123', completed), lambda _: nullcontext(), write)
+                          self.assertEqual(releaseImageRetention.finishArchived(*options), ['app-before-122-1'])
+                          self.assertTrue(json.loads(receipt.read_text())['retired'])
+                          self.assertEqual(releaseImageRetention.finishArchived(*options), [])
+
               def test_archive_readback_failure_keeps_local_image(self):
                   name = 'app-before-122-1'
                   request = {'image': 'registry/image@sha256:' + 'a' * 64}

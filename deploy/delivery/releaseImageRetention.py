@@ -85,7 +85,7 @@ def digest(path):
     return sha.hexdigest()
 
 
-def finishArchived(config, completedBackups, lock):
+def finishArchived(config, completedBackups, lock, atomicJson):
     state = Path(config['stateDirectory'])
     with lock(state / 'release.lock'):
         latest, completed = completedBackups(config)
@@ -98,16 +98,16 @@ def finishArchived(config, completedBackups, lock):
         completedRequests = [transaction['request'] for transaction in completed.values()]
         names = set(command('docker', 'ps', '-a', '--format', '{{.Names}}').splitlines())
         retired = []
-        for path in sorted(state.glob('historicalContainer-*.json')):
+        for path in sorted(state.glob('retiredImageReceipt-*.json')):
             manifest = rootJson(path, private=True)
-            name = path.name.removeprefix('historicalContainer-').removesuffix('.json')
+            name = path.name.removeprefix('retiredImageReceipt-').removesuffix('.json')
             request = manifest.get('request', {})
             imageId = manifest.get('imageArchive', {}).get('imageId')
             require(manifest.get('format') == 'canvas-archived-image-v1'
                     and request in completedRequests
                     and re.fullmatch(re.escape(config['container']) + r'-before-[0-9]+-[0-9]+', name),
                     'invalid retired image receipt')
-            if imageId in protected or name == rollbackName:
+            if manifest.get('retired') is True or imageId in protected or name == rollbackName:
                 continue
             if name in names:
                 container = inspect(name)
@@ -122,13 +122,14 @@ def finishArchived(config, completedBackups, lock):
             else:
                 require(image['Id'] == imageId, 'retired image identity changed')
                 command('docker', 'image', 'rm', request['image'])
+            atomicJson(path, {**manifest, 'retired': True})
             retired.append(name)
         return retired
 
 
 def archiveOne(config, archive, completedBackups, lock, atomicJson):
     state = Path(config['stateDirectory'])
-    retired = finishArchived(config, completedBackups, lock)
+    retired = finishArchived(config, completedBackups, lock, atomicJson)
     if retired:
         return retired
     with lock(state / 'release.lock'):
@@ -152,7 +153,7 @@ def archiveOne(config, archive, completedBackups, lock, atomicJson):
             confirmation = next((row for row in candidates(config, latest, completed) if row[0] == name), None)
             if confirmation is None or confirmation[1]['Id'] != old['Id'] or confirmation[2] != request:
                 return []
-            path = state / ('historicalContainer-' + name + '.json')
+            path = state / ('retiredImageReceipt-' + name + '.json')
             manifest = {'format': 'canvas-archived-image-v1', 'containerId': old['Id'],
                         'request': request, 'imageArchive': {**receipt, **remote},
                         'config': old['Config'], 'hostConfig': old['HostConfig'], 'mounts': old['Mounts'],
@@ -161,12 +162,12 @@ def archiveOne(config, archive, completedBackups, lock, atomicJson):
                 require(rootJson(path, private=True) == manifest, 'retired image receipt mismatch')
             else:
                 atomicJson(path, manifest)
-        return finishArchived(config, completedBackups, lock)
+        return finishArchived(config, completedBackups, lock, atomicJson)
 
 
 def restoreImage(config, archive, name, target):
     require(re.fullmatch(re.escape(config['container']) + r'-before-[0-9]+-[0-9]+', name), 'invalid predecessor name')
-    path = Path(config['stateDirectory']) / ('historicalContainer-' + name + '.json')
+    path = Path(config['stateDirectory']) / ('retiredImageReceipt-' + name + '.json')
     manifest = rootJson(path, private=True)
     require(manifest.get('format') == 'canvas-archived-image-v1', 'unknown image archive receipt')
     receipt = manifest['imageArchive']
