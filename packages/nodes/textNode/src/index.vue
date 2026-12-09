@@ -3,6 +3,7 @@
     v-bind="nodeProps"
     v-model:bottomVisible="node.selected"
     :topVisible="node.selected"
+    :resizeHorizontally="skillInstruction"
     topWidth="max-content"
     :downloadUrl="downloadUrl"
     :downloadName="`${nodeProps.label || '文本'}.md`"
@@ -18,7 +19,7 @@
       </div>
       <el-button class="editButton nodrag nopan" :icon="IconEdit" :disabled="generating || !textReady" text @dblclick.stop @click.stop="editing = true">编辑</el-button>
     </div>
-    <template #bottom>
+    <template v-if="!skillInstruction" #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
         <div class="promptHeader" v-if="refList.length">
           <referenceItem
@@ -44,7 +45,7 @@
       </el-card>
     </template>
   </nodeSkeleton>
-  <el-dialog v-model="editing" title="编辑文本" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
+  <el-dialog v-model="editing" :title="skillInstruction ? '编辑 Skill 文本' : '编辑文本'" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
     <div class="textEditor" :class="{ fullscreen }">
       <markdownEditor v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
     </div>
@@ -93,7 +94,8 @@ watch([() => outputs.value.text.value, () => node.selected || !!documentContext?
   downloadUrl.value = url;
   onCleanup(() => URL.revokeObjectURL(url));
 }, { immediate: true });
-const data = computed(() => node.data as typeof node.data & { prompt?: string; promptModel?: PromptModel; model?: string; textPath?: string; textSnapshot?: string });
+const data = computed(() => node.data as typeof node.data & { prompt?: string; promptModel?: PromptModel; model?: string; textPath?: string; textSnapshot?: string; skillInstruction?: boolean });
+const skillInstruction = computed(() => data.value.skillInstruction === true);
 const prompt = computed({ get: () => data.value.prompt ?? "", set: (value: string) => { data.value.prompt = value; } });
 const model = computed({ get: () => data.value.model ?? "", set: (value: string) => { data.value.model = value; } });
 const models = ref<NodeAiModel[]>([]);
@@ -155,7 +157,8 @@ async function loadText(fromDisk = false) {
     if (typeof value !== "string") throw new Error("文本内容无效");
     if (!data.value.textPath && !fromDisk) {
       for (const directory of ["assets", `assets/${node.id}`]) {
-        await textFiles.mkdir(directory).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
+        // Multiple text cards can initialize together and contend for the assets directory lock.
+        await textFiles.mkdir(directory, undefined, () => {}).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
           if (error.response?.data?.data?.code !== "EEXIST") throw error;
         });
       }

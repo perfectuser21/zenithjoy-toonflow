@@ -3387,6 +3387,11 @@ test("team members load a published Skill into an empty canvas and retain its ou
   const painPoints = ["油污反复刷", "清洁气味刺鼻", "清洁后还有残留"];
   const sharedSkillSource = "厨房油污反复刷，清洁气味刺鼻，清洁后还有残留。";
   const sharedSkillInstructions = "从文案中提取三个痛点，各写一张卡。";
+  const canvasInstruction = "每张卡保留原文关键词。";
+  const imageInstructions = "生成一张黑白骑马分镜图，按顺序画出连续动作。";
+  const imagePrompt = "黑白摄影风格，连续马术分镜，记录骑手和马的动作变化。";
+  const imageTitle = "骑马分镜图";
+  const imageFixture = fileURLToPath(new URL("../../../../../apps/web/src/assets/image.png", import.meta.url));
   const project = { name: "技能库验收画布", lastOpenedAt: Date.now() };
   const tenants = createMultiTenant(root);
   let service: ReturnType<typeof Bun.spawn> | undefined;
@@ -3426,11 +3431,11 @@ test("team members load a published Skill into an empty canvas and retain its ou
       import assert from "node:assert/strict";
       import { once } from "node:events";
       import { join } from "node:path";
-      import { writeFile } from "@toonflow/file";
+      import { mkdir, readFile, writeFile } from "@toonflow/file";
       import { createApp } from "@/app";
       import express from "express";
       const root = process.env.TOONFLOW_DATA_DIR;
-      const { build, sharedSkillSource, sharedSkillInstructions, painPoints } = JSON.parse(process.env.SKILL_LIBRARY_FIXTURE);
+      const { build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture } = JSON.parse(process.env.SKILL_LIBRARY_FIXTURE);
       const gateway = express();
       gateway.use((_request, response, next) => { response.locals.multiTenantWeb = true; next(); });
       gateway.get("/api/ai/models", (_request, response) => response.json({ code: 200, data: [{
@@ -3438,11 +3443,40 @@ test("team members load a published Skill into an empty canvas and retain its ou
       }] }));
       gateway.post("/api/ai/generate", express.json(), (request, response) => {
         const context = JSON.stringify(request.body.context);
-        assert.ok(context.includes(sharedSkillSource));
-        assert.ok(context.includes(sharedSkillInstructions));
+        const imageRun = context.includes(imageInstructions);
+        if (!imageRun) {
+          assert.ok(context.includes(sharedSkillSource));
+          assert.ok(context.includes(sharedSkillInstructions));
+          assert.ok(context.includes(canvasInstruction));
+        }
+        const result = imageRun ? imagePrompt : JSON.stringify(painPoints);
         return response.type("text/event-stream").send(
-          "data: " + JSON.stringify({ type: "done", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(painPoints) }] } }) + "\n\n",
+          "data: " + JSON.stringify({ type: "done", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: result }] } }) + "\n\n",
         );
+      });
+      const imageTasks = new Map();
+      gateway.get("/api/ai/media/models", (_request, response) => response.json({ code: 200, data: [{
+        providerId: "skillImageFixture", providerLabel: "验收", label: "离线图片模型", modelId: "fixture-image",
+        type: "image", mode: ["text"], imageSizes: ["1K"], imageRatios: ["1:1"],
+      }] }));
+      gateway.post("/api/ai/media/generate", express.json(), async (request, response) => {
+        const { directory, outputDirectory, prompt, taskId, mediaType, modelId } = request.body;
+        assert.equal(mediaType, "image");
+        assert.equal(modelId, "fixture-image");
+        assert.equal(prompt, "参考 1：\n" + imagePrompt);
+        assert.ok(directory.startsWith(join(root, "multiTenant", "workspaces") + "/"));
+        assert.match(outputDirectory, /^assets\/[a-f0-9-]+$/);
+        assert.ok(!imageTasks.size, "一次运行只提交一个图片任务");
+        const path = outputDirectory + "/preview.png";
+        await mkdir(join(directory, outputDirectory), { recursive: true });
+        await writeFile(join(directory, path), await readFile(imageFixture));
+        imageTasks.set(taskId, { code: 200, data: [{ path, mimeType: "image/png", mediaType: "image" }] });
+        response.json({ code: 200, data: { taskId } });
+      });
+      gateway.post("/api/ai/media/tasks/status", express.json(), (request, response) => {
+        response.json({ code: 200, data: request.body.taskIds.map(taskId => ({
+          taskId, state: "succeeded", result: imageTasks.get(taskId),
+        })) });
       });
       gateway.use(await createApp({ webRoot: join(build, "web"), nodesRoot: join(build, "nodes"), dataDirectory: root }));
       const listener = gateway.listen(0, "127.0.0.1");
@@ -3453,7 +3487,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
       cwd: serverDirectory, stdout: "ignore", stderr: "inherit",
       env: { ...process.env, NODE_ENV: "dev", TOONFLOW_DATA_DIR: root, TOONFLOW_TRUSTED_CANVAS_BETA: "0",
         TOONFLOW_WORKSPACE_AGENT_USER_IDS: [creator.id, member.id, skillOutsider.id].join(","),
-        SKILL_LIBRARY_FIXTURE: JSON.stringify({ build, sharedSkillSource, sharedSkillInstructions, painPoints }),
+        SKILL_LIBRARY_FIXTURE: JSON.stringify({ build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture }),
       },
     });
     const port = await waitForSaved(async () => readFile(join(root, "port"), "utf8").catch(() => undefined));
@@ -3573,17 +3607,35 @@ test("team members load a published Skill into an empty canvas and retain its ou
         waitLibraryResponse(teammate.page, "load"), teammate.page.locator(libraryButton("加入画布")).click(),
       ]);
       expect(loaded.status()).toBe(200);
-      await teammate.page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+      await teammate.page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true }).catch(async (error) => {
+        const detail = await teammate.page.$eval('nav[aria-label="技能范围"]', nav => nav.closest('[role="dialog"]')?.textContent);
+        throw new Error(`Skill load dialog stayed open: ${detail}`, { cause: error });
+      });
       const canvasSchema = z.object({
-        nodes: z.array(z.object({ id: z.string(), type: z.string(), data: z.object({
+        nodes: z.array(z.object({ id: z.string(), type: z.string(), position: z.object({ x: z.number(), y: z.number() }), data: z.object({
           label: z.string().optional(), textPath: z.string().optional(),
           instructions: z.string().optional(), workspaceSkill: z.object({ id: z.string(), version: z.string() }).optional(),
+          outputs: z.object({ image: z.object({ value: z.object({ url: z.string(), mimeType: z.string() }).nullable() }).optional() }).optional(),
         }) })),
-        edges: z.array(z.object({ source: z.string(), target: z.string() })),
+        edges: z.array(z.object({ source: z.string(), target: z.string(), sourceHandle: z.string(), targetHandle: z.string() })),
       });
-      const readGraph = async () => canvasSchema.parse(JSON.parse(await readFile(teammate.canvasPath, "utf8")));
+      const readGraph = async (path = teammate.canvasPath) => canvasSchema.parse(JSON.parse(await readFile(path, "utf8")));
       const pinned = await waitForSaved(async () => (await readGraph()).nodes.find(node => node.data.workspaceSkill?.id === id));
       expect(pinned.data.workspaceSkill?.version).toBe(version);
+      const loadedGraph = await readGraph();
+      const instructionEdge = loadedGraph.edges.find(edge => edge.target === pinned.id && edge.targetHandle === "instructions");
+      const instructionCard = loadedGraph.nodes.find(node => node.id === instructionEdge?.source);
+      expect(instructionEdge?.sourceHandle).toBe("text");
+      expect(instructionCard?.type).toBe("remote-textNode");
+      expect(instructionCard!.position.y).toBeLessThan(pinned.position.y);
+      expect(loadedGraph.edges.some(edge => edge.target === pinned.id && edge.targetHandle === "in")).toBe(true);
+      const screenshots = process.env.TOONFLOW_SKILL_DEMO_SCREENSHOTS;
+      await teammate.page.locator('[data-id="' + instructionCard!.id + '"] button.editButton:not([disabled])').click();
+      await teammate.page.locator('button[aria-label="切换到原文"]').click();
+      await teammate.page.locator('textarea[aria-label="编辑文本内容"]').fill(sharedSkillInstructions + "\n\n" + canvasInstruction);
+      if (screenshots) await teammate.page.screenshot({ path: join(screenshots, "skillTextEditor.png") });
+      await teammate.page.keyboard.press("Escape");
+      await teammate.page.waitForSelector(".textEditor", { hidden: true });
       await teammate.page.locator(`xpath=//div[@data-id="${pinned.id}"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]`).setTimeout(12000).click();
       const generated = await waitForSaved(async () => {
         const error = await teammate.page.$eval('[data-id="' + pinned.id + '"]', node => node.querySelector('[role="alert"]')?.textContent?.trim());
@@ -3595,6 +3647,15 @@ test("team members load a published Skill into an empty canvas and retain its ou
       }, 12000);
       expect(generated.map(node => node.data.label)).toEqual(outputTitles);
       expect(await Promise.all(generated.map(node => readFile(join(teammate.directory, node.data.textPath!), "utf8")))).toEqual(painPoints);
+      if (screenshots) {
+        const closeChat = await teammate.page.$('button[aria-label="关闭对话"]');
+        await closeChat?.click();
+        await teammate.page.locator('button[aria-label="适应视图"]').click();
+        await teammate.page.mouse.move(30, 100);
+        await Bun.sleep(350);
+        await teammate.page.screenshot({ path: join(screenshots, "skillTextResult.png") });
+      }
+
 
       const draft = z.object({ content: z.string() }).parse((await callLibrary(owner, "read", { id: draftId })).data);
       await owner.page.bringToFront();
@@ -3630,11 +3691,69 @@ test("team members load a published Skill into an empty canvas and retain its ou
       }, 1);
       expect((await callLibrary(teammate, "load", { id })).status).toBe(404);
       const reopened = await skillContexts[1]!.newPage();
+      await reopened.bringToFront();
       await reopened.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
-      const pinnedSelector = `[data-id="${pinned.id}"] textarea[id$="-instructions"]`;
-      await reopened.waitForSelector(pinnedSelector, { visible: true, timeout: 10000 });
-      expect(await reopened.$eval(pinnedSelector, input => Reflect.get(input, "value"))).toBe(sharedSkillInstructions);
+      const pinnedSelector = `[data-id="${instructionCard!.id}"] .textContent`;
+      await reopened.waitForFunction((selector, text) => Reflect.get(globalThis, "document").querySelector(selector)?.textContent?.includes(text),
+        { timeout: 10000 }, pinnedSelector, sharedSkillInstructions);
       expect((await readGraph()).nodes.filter(node => generated.some(card => card.id === node.id))).toHaveLength(3);
+
+
+      const imageName = "horse-storyboard";
+      await owner.page.bringToFront();
+      await owner.page.keyboard.press("Escape");
+      await owner.page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+      await openLibrary(owner.page);
+      await owner.page.locator(libraryButton("新建技能")).click();
+      await owner.page.locator('input[aria-label="技能名称"]').fill(imageName);
+      await owner.page.locator('input[aria-label="用途"]').fill("把一段动作做成黑白分镜图");
+      await owner.page.locator('textarea[aria-label="指令"]').fill(imageInstructions);
+      await owner.page.select('select[aria-label="运行结果"]', "image");
+      await owner.page.locator('textarea[aria-label="画布输出卡片"]').fill(imageTitle);
+      const [imageSaved] = await Promise.all([
+        waitLibraryResponse(owner.page, "save"), owner.page.locator(libraryButton("保存技能")).click(),
+      ]);
+      expect(imageSaved.status()).toBe(200);
+      const imageItem = itemResponse.parse(await imageSaved.json()).data.item;
+      await owner.page.locator(libraryButton("加入画布")).click();
+      await owner.page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+      const imageRunner = await waitForSaved(async () => (await readGraph(owner.canvasPath)).nodes
+        .find(node => node.data.workspaceSkill?.id === imageItem.id));
+      const runImageSelector = `xpath=//div[@data-id="${imageRunner.id}"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]`;
+      await owner.page.locator(runImageSelector).setTimeout(12000).click();
+      const imageCard = await waitForSaved(async () => {
+        const error = await owner.page.$eval('[data-id="' + imageRunner.id + '"]', node => node.querySelector('[role="alert"]')?.textContent?.trim());
+        if (error) throw new Error(error);
+        const graph = await readGraph(owner.canvasPath);
+        const edge = graph.edges.find(edge => edge.source === imageRunner.id);
+        const card = graph.nodes.find(node => node.id === edge?.target);
+        return card?.data.outputs?.image?.value?.url ? card : undefined;
+      }, 16000);
+      expect(imageCard.type).toBe("remote-imageGenerationNode");
+      expect(imageCard.data.label).toBe(imageTitle);
+      expect(await readFile(join(owner.directory, imageCard.data.outputs!.image!.value!.url))).toEqual(await readFile(imageFixture));
+      await owner.page.waitForFunction(selector => {
+        const image = Reflect.get(globalThis, "document").querySelector(selector);
+        return image?.complete && image.naturalWidth > 0 && image.closest(".imageContent")?.getAttribute("aria-busy") === "false";
+      }, { timeout: 12000 }, `[data-id="${imageCard.id}"] img`);
+      if (screenshots) {
+        const closeChat = await owner.page.$('button[aria-label="关闭对话"]');
+        await closeChat?.click();
+        await owner.page.locator('button[aria-label="适应视图"]').click();
+        await owner.page.mouse.move(30, 100);
+        await Bun.sleep(350);
+        await owner.page.screenshot({ path: join(screenshots, "skillImageResult.png") });
+      }
+
+      const reopenedImage = await skillContexts[0]!.newPage();
+      await reopenedImage.bringToFront();
+      await reopenedImage.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
+      await reopenedImage.locator(runImageSelector).setTimeout(12000).click();
+      await reopenedImage.waitForFunction(nodeId =>
+        Reflect.get(globalThis, "document").querySelector(`[data-id="${nodeId}"]`)?.textContent?.includes("图片已生成"),
+      { timeout: 12000 }, imageRunner.id);
+      expect((await readGraph(owner.canvasPath)).nodes.filter(node => node.type === "remote-imageGenerationNode")).toHaveLength(1);
+      console.log("SKILL_RUNNER_LINKED_IMAGE_E2E_VERIFIED");
       console.log("SKILL_LIBRARY_TEAM_CANVAS_E2E_VERIFIED");
     } finally {
       await Promise.all(skillContexts.map(context => context.close()));
