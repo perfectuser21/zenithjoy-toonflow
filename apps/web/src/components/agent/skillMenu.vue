@@ -2,11 +2,14 @@
   <div v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
     <el-button class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" /></el-button>
     <el-card v-if="visible" class="skillPopup" shadow="always" :bodyStyle="{ padding: '6px' }">
-      <div v-if="workspaceSkillsEnabled" class="skillImport">
-        <input ref="skillFile" type="file" accept=".md,text/markdown" hidden @change="importSkill" />
-        <el-button text type="primary" @click="editorOpen = true">写项目 Skill</el-button>
-        <el-button text :loading="importing" :disabled="importing" @click="skillFile?.click()">上传 SKILL.md</el-button>
-        <div v-if="importError" role="alert">{{ importError }}</div>
+      <div v-if="libraryAvailable || workspaceSkillsEnabled" class="skillImport">
+        <el-button v-if="libraryAvailable" text type="primary" @click="openLibrary">技能库</el-button>
+        <template v-if="workspaceSkillsEnabled">
+          <input ref="skillFile" type="file" accept=".md,text/markdown" hidden @change="importSkill" />
+          <el-button text type="primary" @click="editorOpen = true">写项目 Skill</el-button>
+          <el-button text :loading="importing" :disabled="importing" @click="skillFile?.click()">上传 SKILL.md</el-button>
+          <div v-if="importError" role="alert">{{ importError }}</div>
+        </template>
       </div>
       <el-scrollbar maxHeight="min(320px, 50dvh)">
         <div :id="listId" class="skillList" role="listbox" aria-label="技能指令" :aria-busy="loading">
@@ -42,6 +45,7 @@
         <el-button type="primary" :loading="saving" :disabled="!draftName.trim() || !draftDescription.trim() || !draftInstructions.trim()" @click="saveDraft">保存项目 Skill</el-button>
       </template>
     </el-dialog>
+    <skillLibraryDialog v-if="libraryOpen && directory" v-model="libraryOpen" :directory="directory" :canvasId="canvasId" :loadIntoCanvas="loadIntoCanvas" @projectChanged="skillRevision++" />
   </div>
 </template>
 
@@ -50,9 +54,19 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import axios from "axios";
 import { IconBook } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
-import { workspaceSkillsEnabled } from "@/stores/multiTenant";
+import type { LibrarySkillCanvas } from "@toonflow/tool-canvas/runtime";
+import { agentEnabled, currentUser, workspaceSkillsEnabled } from "@/stores/multiTenant";
+import skillLibraryDialog from "./skillLibraryDialog.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement }>();
+const props = defineProps<{
+  directory?: string;
+  active: boolean;
+  disabled: boolean;
+  query?: string;
+  editor?: HTMLElement;
+  canvasId?: string;
+  loadIntoCanvas?: (skill: LibrarySkillCanvas, target: { directory: string; canvasId: string }) => Promise<void>;
+}>();
 const emit = defineEmits<{ select: [name: string]; dismiss: [] }>();
 const listId = useId();
 const buttonVisible = ref(false);
@@ -66,6 +80,8 @@ const importing = ref(false);
 const importError = ref("");
 const skillRevision = ref(0);
 const editorOpen = ref(false);
+const libraryOpen = ref(false);
+const libraryAvailable = computed(() => agentEnabled.value && currentUser.value?.role === "user");
 const draftName = ref("");
 const draftDescription = ref("");
 const draftInstructions = ref("");
@@ -101,7 +117,11 @@ async function saveDraft() {
 
 watch(() => props.directory, () => {
   editorOpen.value = false;
+  libraryOpen.value = false;
   draftName.value = draftDescription.value = draftInstructions.value = editorError.value = importError.value = "";
+});
+watch(() => props.active, active => {
+  if (!active) libraryOpen.value = false;
 });
 
 async function importSkill(event: Event) {
@@ -133,6 +153,11 @@ function closeMenu() {
   emit("dismiss");
 }
 
+function openLibrary() {
+  closeMenu();
+  libraryOpen.value = true;
+}
+
 function selectSkill(name: string) {
   emit("select", name);
   closeMenu();
@@ -141,6 +166,7 @@ function selectSkill(name: string) {
 function handleKeydown(event: KeyboardEvent) {
   if (!visible.value || event.isComposing || event.keyCode === 229) return;
   if (event.target instanceof Element && event.target.closest(".skillImport")) return;
+  if (event.target instanceof Element && event.target.closest(".skillButton") && ["Enter", "Tab"].includes(event.key)) return;
   if (event.key === "Tab" && (event.shiftKey || loading.value || loadError.value || !filteredSkills.value.length)) return closeMenu();
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
   if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)) return;

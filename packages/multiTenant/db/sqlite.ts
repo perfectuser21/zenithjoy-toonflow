@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, ne, or, sql } from "drizzle-orm";
-import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneEnrollment, sqliteVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, sqliteWallet, sqliteWebSession } from "./schema";
+import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSkillLibrary, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneEnrollment, sqliteVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, sqliteWallet, sqliteWebSession } from "./schema";
 import type { AdminDatabase } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import { maxWalletMicros, validateWalletAmount, walletBalanceOverflow, walletSettlementExceeded, walletStateConflict } from "./billing";
@@ -280,6 +280,27 @@ export function connectSqlite(file: string): AdminDatabase {
       return db.update(sqliteOrganization).set({ payload, revision: expectedRevision + 1 })
         .where(and(eq(sqliteOrganization.id, id), eq(sqliteOrganization.revision, expectedRevision)))
         .returning({ id: sqliteOrganization.id }).get() !== undefined;
+    },
+    async initializeSkillLibrary() {
+      db.run(sql`CREATE TABLE IF NOT EXISTS "multiTenantSkillLibrary" (
+        "id" TEXT PRIMARY KEY NOT NULL, "libraryKey" TEXT NOT NULL, "revision" INTEGER NOT NULL, "payload" TEXT NOT NULL
+      )`);
+      db.run(sql`CREATE INDEX IF NOT EXISTS "skillLibraryScope" ON "multiTenantSkillLibrary" ("libraryKey")`);
+    },
+    async listLibrarySkills(keys) {
+      return db.select().from(sqliteSkillLibrary).where(inArray(sqliteSkillLibrary.libraryKey, keys));
+    },
+    async getLibrarySkill(id, keys) {
+      return db.select().from(sqliteSkillLibrary).where(and(eq(sqliteSkillLibrary.id, id), inArray(sqliteSkillLibrary.libraryKey, keys))).get();
+    },
+    async writeLibrarySkill({ id, libraryKey, revision, payload }) {
+      if (revision === 0) {
+        return db.insert(sqliteSkillLibrary).values({ id, libraryKey, revision: 1, payload })
+          .onConflictDoNothing({ target: sqliteSkillLibrary.id }).returning({ id: sqliteSkillLibrary.id }).get() !== undefined;
+      }
+      return db.update(sqliteSkillLibrary).set({ payload, revision: revision + 1 })
+        .where(and(eq(sqliteSkillLibrary.id, id), eq(sqliteSkillLibrary.libraryKey, libraryKey), eq(sqliteSkillLibrary.revision, revision)))
+        .returning({ id: sqliteSkillLibrary.id }).get() !== undefined;
     },
     async getSourceMapping() {
       try {

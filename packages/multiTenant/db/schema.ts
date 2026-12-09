@@ -278,6 +278,19 @@ export const sqliteOrganization = sqliteTable("multiTenantOrganization", {
 export const mysqlOrganization = mysqlTable("multiTenantOrganization", {
   id: varchar("id", { length: 36 }).primaryKey(), payload: json("payload").$type<Record<string, unknown>>().notNull(), revision: int("revision").notNull(),
 });
+export const sqliteSkillLibrary = sqliteTable("multiTenantSkillLibrary", {
+  id: text("id").primaryKey(),
+  libraryKey: text("libraryKey").notNull(),
+  revision: integer("revision").notNull(),
+  payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+}, table => [sqliteIndex("skillLibraryScope").on(table.libraryKey)]);
+export const mysqlSkillLibrary = mysqlTable("multiTenantSkillLibrary", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  libraryKey: varchar("libraryKey", { length: 128 }).notNull(),
+  revision: int("revision").notNull(),
+  payload: json("payload").$type<Record<string, unknown>>().notNull(),
+}, table => [mysqlIndex("skillLibraryScope").on(table.libraryKey)]);
+export type SkillLibraryRecord = typeof sqliteSkillLibrary.$inferSelect;
 export type WalletRecord = typeof sqliteWallet.$inferSelect;
 export type BillingRecord = typeof sqliteBillingLedger.$inferSelect;
 export type MaterialRecord = typeof sqliteMaterial.$inferSelect;
@@ -300,6 +313,10 @@ export type AdminDatabase = {
   getOrganization(id: string): Promise<OrganizationRecord | undefined>;
   listOrganizations(userId: string): Promise<OrganizationRecord[]>;
   writeOrganization(id: string, payload: Record<string, unknown>, expectedRevision: number): Promise<boolean>;
+  initializeSkillLibrary(): Promise<void>;
+  listLibrarySkills(keys: string[]): Promise<SkillLibraryRecord[]>;
+  getLibrarySkill(id: string, keys: string[]): Promise<SkillLibraryRecord | undefined>;
+  writeLibrarySkill(input: SkillLibraryRecord): Promise<boolean>;
   initializeUserProviderGuard(): Promise<void>;
   getUserProviderGuard(): Promise<string | undefined>;
   insertUserProviderGuard(cipher: string): Promise<boolean>;

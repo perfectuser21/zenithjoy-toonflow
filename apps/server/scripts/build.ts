@@ -48,6 +48,7 @@ await $`${process.execPath} build packages/ffmpeg/src/ffmpegWorker.ts --target=b
 await $`${process.execPath} build apps/server/scripts/trimWorker.ts apps/server/scripts/trimStore.ts apps/server/scripts/provisionTrimStore.ts --target=bun --minify --outdir ${outputDirectory}`.cwd(projectDir);
 await $`${process.execPath} build packages/multiTenant/models/migrateUserProviderKeys.ts --target=bun --minify --outdir ${outputDirectory}`.cwd(projectDir);
 await $`${process.execPath} build packages/multiTenant/db/migrateBackgroundJobs.ts --target=bun --minify --outdir ${outputDirectory}`.cwd(projectDir);
+await $`${process.execPath} build packages/multiTenant/db/migrateSkillLibrary.ts --target=bun --minify --outdir ${outputDirectory}`.cwd(projectDir);
 await $`${process.execPath} build packages/multiTenant/db/reconcileOrphanPrepare.ts --target=bun --minify --outdir ${outputDirectory}`.cwd(projectDir);
 await $`${process.execPath} build packages/tools/sandbox/src/sandboxProcess.ts --target=bun --minify --external just-bash --outdir ${outputDirectory}`.cwd(projectDir);
 const photonOutput = resolve(projectDir, "build/server/node_modules/@silvia-odwyer/photon-node");

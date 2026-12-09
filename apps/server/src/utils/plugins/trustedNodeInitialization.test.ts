@@ -2656,6 +2656,41 @@ test("staff canvas generates images, analyzes and edits videos, and exports 100 
           try {
             expect(await skillRequests(true)).toMatchObject({ created: 201, duplicate: 409, invalid: 400, foreign: 403,
               agentEnabled: true, listed: expect.arrayContaining([expect.objectContaining({ name: "workspace-pilot" })]), global: 403 });
+            const library = await tenantPage.evaluate(async input => {
+              const headers = { "Content-Type": "application/json", "x-toonflow-workspace": "1" };
+              const call = async (action: string, inputBody: object = {}) => {
+                const response = await fetch("/api/agent/skillLibrary/" + action, {
+                  method: "POST", headers, body: JSON.stringify({ directory: input.own, ...inputBody }),
+                });
+                const body = await response.json() as { data: { item: { id: string; version: string }; items: unknown[]; skill: unknown } };
+                return { status: response.status, data: body.data };
+              };
+              const listed = await call("list");
+              const content = [
+                "---", "name: library-pilot", "description: Library pilot fixture",
+                "metadata:", "  canvasOutputCards: [痛点一, 痛点二, 痛点三]", "---", "Use the pilot draft.",
+              ].join("\n");
+              const saved = await call("save", { scope: "personal", content });
+              if (saved.status !== 200) return { listed: listed.status, saved: saved.status };
+              const { id, version } = saved.data.item;
+              const loaded = await call("load", { id, version });
+              const edited = await call("save", { id, version, content: content.replace("pilot draft", "updated draft") });
+              const stale = await call("save", { id, version, content });
+              const staleLoad = await call("load", { id, version });
+              const archive = await call("archive", { id, version: edited.data.item.version });
+              const archivedLoad = await call("load", { id });
+              const foreign = await call("list", { directory: input.foreign });
+              return {
+                listed: listed.data.items, saved: saved.data.item, loaded: loaded.data.skill, stale: stale.status, staleLoad: staleLoad.status,
+                archive: archive.data.item, archivedLoad: archivedLoad.status, foreign: foreign.status,
+              };
+            }, { own: customerProject.directory, foreign: project.directory });
+            expect(library).toMatchObject({
+              listed: expect.arrayContaining([expect.objectContaining({ name: "workspace-pilot", scope: "project" })]),
+              saved: { name: "library-pilot", scope: "personal", archived: false, canvasCompatible: true },
+              loaded: { instructions: "Use the pilot draft.", outputTitles: ["痛点一", "痛点二", "痛点三"] },
+              stale: 409, staleLoad: 409, archive: { archived: true }, archivedLoad: 404, foreign: 403,
+            });
           } finally {
             if (pilots === undefined) delete process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS;
             else process.env.TOONFLOW_WORKSPACE_AGENT_USER_IDS = pilots;
@@ -3339,6 +3374,278 @@ async function concatInBrowser(sources: Blob[]) {
     } finally { await browser.close(); }
   } finally { await server.stop(true); }
 }
+
+test("team members load a published Skill into an empty canvas and retain its output cards after access changes", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "toonflowSkillLibraryBrowser")));
+  const serverDirectory = fileURLToPath(new URL("../../../", import.meta.url));
+  const build = fileURLToPath(new URL("../../../../../build/", import.meta.url));
+  const { createMultiTenant } = await import("@toonflow/multi-tenant-auth");
+  const { openDatabase } = await import("@toonflow/multi-tenant-db");
+  const { launch } = await import("puppeteer-core");
+  const password = randomUUID();
+  const outputTitles = ["痛点一", "痛点二", "痛点三"];
+  const painPoints = ["油污反复刷", "清洁气味刺鼻", "清洁后还有残留"];
+  const sharedSkillSource = "厨房油污反复刷，清洁气味刺鼻，清洁后还有残留。";
+  const sharedSkillInstructions = "从文案中提取三个痛点，各写一张卡。";
+  const project = { name: "技能库验收画布", lastOpenedAt: Date.now() };
+  const tenants = createMultiTenant(root);
+  let service: ReturnType<typeof Bun.spawn> | undefined;
+  let browser: Awaited<ReturnType<typeof launch>> | undefined;
+  async function waitForSaved<T>(read: () => Promise<T | undefined>, timeout = 10000): Promise<T> {
+    const deadline = Date.now() + timeout;
+    do {
+      const result = await read();
+      if (result !== undefined) return result;
+      await Bun.sleep(50);
+    } while (Date.now() < deadline);
+    throw new Error("技能库验收结果未保存");
+  }
+  try {
+    await tenants.setup("fixture-skill-admin", password);
+    const creator = await tenants.createUser("fixture-skill-owner", password);
+    const member = await tenants.createUser("fixture-skill-member", password);
+    const skillOutsider = await tenants.createUser("fixture-skill-outsider", password);
+    const sharedOrg = { id: randomUUID(), name: "技能库验收组织" };
+    const teamId = randomUUID();
+    const organization = {
+      ...sharedOrg, code: sharedOrg.id.replaceAll("-", "").toUpperCase(), ownerId: creator.id,
+      teams: [{ id: teamId, name: "默认团队" }], members: [{ userId: creator.id, teamId }, { userId: member.id, teamId }],
+      invitations: [], authorizations: [],
+    };
+    async function writeOrganization(payload: Record<string, unknown>, revision: number) {
+      const db = await openDatabase(root);
+      if (!db) throw new Error("技能库验收数据库未配置");
+      try { expect(await db.writeOrganization(sharedOrg.id, payload, revision)).toBe(true); }
+      finally { await db.close(); }
+    }
+    await writeOrganization(organization, 0);
+    await writeFile(join(root, "settings.json"), JSON.stringify({ settings: {
+      multiTenantEnabled: true, helloCompleted: true, ui: { language: "zh-CN", startupAnimation: false },
+    } }));
+    const childCode = String.raw`
+      import assert from "node:assert/strict";
+      import { once } from "node:events";
+      import { join } from "node:path";
+      import { writeFile } from "@toonflow/file";
+      import { createApp } from "@/app";
+      import express from "express";
+      const root = process.env.TOONFLOW_DATA_DIR;
+      const { build, sharedSkillSource, sharedSkillInstructions, painPoints } = JSON.parse(process.env.SKILL_LIBRARY_FIXTURE);
+      const gateway = express();
+      gateway.use((_request, response, next) => { response.locals.multiTenantWeb = true; next(); });
+      gateway.get("/api/ai/models", (_request, response) => response.json({ code: 200, data: [{
+        providerId: "skillFixture", providerLabel: "验收", label: "gpt-6.2-sol", modelId: "gpt-6.2-sol", protocol: "openai-completions",
+      }] }));
+      gateway.post("/api/ai/generate", express.json(), (request, response) => {
+        const context = JSON.stringify(request.body.context);
+        assert.ok(context.includes(sharedSkillSource));
+        assert.ok(context.includes(sharedSkillInstructions));
+        return response.type("text/event-stream").send(
+          "data: " + JSON.stringify({ type: "done", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(painPoints) }] } }) + "\n\n",
+        );
+      });
+      gateway.use(await createApp({ webRoot: join(build, "web"), nodesRoot: join(build, "nodes"), dataDirectory: root }));
+      const listener = gateway.listen(0, "127.0.0.1");
+      await once(listener, "listening");
+      await writeFile(join(root, "port"), String(listener.address().port));
+    `;
+    service = Bun.spawn([process.execPath, "-e", childCode], {
+      cwd: serverDirectory, stdout: "ignore", stderr: "inherit",
+      env: { ...process.env, NODE_ENV: "dev", TOONFLOW_DATA_DIR: root, TOONFLOW_TRUSTED_CANVAS_BETA: "0",
+        TOONFLOW_WORKSPACE_AGENT_USER_IDS: [creator.id, member.id, skillOutsider.id].join(","),
+        SKILL_LIBRARY_FIXTURE: JSON.stringify({ build, sharedSkillSource, sharedSkillInstructions, painPoints }),
+      },
+    });
+    const port = await waitForSaved(async () => readFile(join(root, "port"), "utf8").catch(() => undefined));
+    const origin = "http://127.0.0.1:" + port;
+    browser = await launch({ channel: "chrome", executablePath: process.env.CHROME_BIN,
+      args: ["--no-sandbox", "--lang=zh-CN", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+      defaultViewport: { width: 1600, height: 1050 } });
+    const skillDownloads = join(root, "skillDownloads");
+    await mkdir(skillDownloads);
+    const skillContexts = await Promise.all([
+      browser!.createBrowserContext({ downloadBehavior: { policy: "allow", downloadPath: skillDownloads } }),
+      browser!.createBrowserContext(), browser!.createBrowserContext(),
+    ]);
+    try {
+      const libraryUrl = "/api/agent/skillLibrary/";
+      const skillName = "shared-pain-points";
+      const bookSelector = '#agentPanel .agentConversation:not([style*="display: none"]) .skillButton:not([disabled])';
+      const itemResponse = z.object({ data: z.object({ item: z.object({ id: z.string(), version: z.string() }) }) });
+      const libraryButton = (label: string) => `xpath=//div[@role="dialog"]//button[normalize-space(.)="${label}" and not(@disabled)]`;
+      async function openSkillCanvas(user: typeof creator, context: (typeof skillContexts)[number]) {
+        const directory = join(root, "multiTenant", "workspaces", user.id, "skillFixture");
+        const canvasPath = join(directory, "Skill验收.json");
+        await mkdir(directory, { recursive: true });
+        await writeFile(canvasPath, JSON.stringify({ toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }));
+        await tenants.writeUserSettings(user.id, {
+          ui: { language: "zh-CN", startupAnimation: false },
+          stores: { "toonflow.projectList": { project: { ...project, directory }, projectList: [{ ...project, directory }] } },
+        }, 0);
+        const page = await context.newPage();
+        page.setDefaultTimeout(8000);
+        await page.bringToFront();
+        await page.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
+        await page.locator('input[autocomplete="username"]').fill(user.userName);
+        await page.locator('input[autocomplete="current-password"]').fill(password);
+        const requests: string[] = [];
+        page.on("response", response => {
+          const path = new URL(response.url()).pathname;
+          if (/^\/api\/(agent|multiTenant\/user|workspaces\/canvases)/.test(path)) requests.push(path + "=" + response.status());
+        });
+        const login = page.waitForResponse(response => new URL(response.url()).pathname === "/api/multiTenant/user/login", { timeout: 12000 });
+        await page.locator('button[type="submit"]').click();
+        expect((await login).status()).toBe(200);
+        await page.waitForSelector(bookSelector, { visible: true, timeout: 12000 }).catch(error => {
+          throw new Error("无法从空画布打开技能库 " + requests.join(", "), { cause: error });
+        });
+        return { page, directory, canvasPath };
+      }
+      const owner = await openSkillCanvas(creator, skillContexts[0]!);
+      const teammate = await openSkillCanvas(member, skillContexts[1]!);
+      const bystander = await openSkillCanvas(skillOutsider, skillContexts[2]!);
+      const waitLibraryResponse = (page: typeof owner.page, action: string) => page.waitForResponse(response =>
+        new URL(response.url()).pathname === libraryUrl + action, { timeout: 8000 });
+      const callLibrary = (actor: typeof owner, action: string, payload: object = {}) =>
+        actor.page.evaluate(async input => {
+          const response = await fetch(input.url, {
+            method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+            body: JSON.stringify({ directory: input.directory, ...input.payload }),
+          });
+          return { status: response.status, data: (await response.json() as { data?: unknown }).data };
+        }, { url: libraryUrl + action, directory: actor.directory, payload });
+
+      const openLibrary = async (page: typeof owner.page) => {
+        await page.bringToFront();
+        await page.locator(bookSelector).click();
+        await page.locator("xpath=//button[normalize-space(.)='技能库']").click();
+        await page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { visible: true });
+      };
+      await openLibrary(owner.page);
+      await owner.page.locator(libraryButton("新建技能")).click();
+      await owner.page.locator('input[aria-label="技能名称"]').fill(skillName);
+      await owner.page.locator('input[aria-label="用途"]').fill("团队文案拆分");
+      await owner.page.locator('textarea[aria-label="指令"]').fill(sharedSkillInstructions);
+      await owner.page.locator('textarea[aria-label="画布输出卡片"]').fill(outputTitles.join("\n"));
+      const [saved] = await Promise.all([
+        waitLibraryResponse(owner.page, "save"), owner.page.locator(libraryButton("保存技能")).click(),
+      ]);
+      expect(saved.status()).toBe(200);
+      const { id: draftId } = itemResponse.parse(await saved.json()).data.item;
+      const teamChoice = owner.page.locator('[role="dialog"] .target .el-select__wrapper');
+      await teamChoice.click();
+      await owner.page.locator('xpath=//li[@role="option" and contains(.,"默认团队")]').click();
+      const [published] = await Promise.all([
+        waitLibraryResponse(owner.page, "publish"), owner.page.locator(libraryButton("共享")).click(),
+      ]);
+      expect(published.status()).toBe(200);
+      const { id, version } = itemResponse.parse(await published.json()).data.item;
+      expect((await callLibrary(teammate, "read", { id: draftId })).status).toBe(404);
+      expect((await callLibrary(bystander, "read", { id })).status).toBe(404);
+      expect(z.object({ items: z.array(z.object({ id: z.string() })) }).parse((await callLibrary(bystander, "list")).data).items.some(item => item.id === id)).toBe(false);
+      expect((await callLibrary(teammate, "publish", { id: draftId, version, target: { scope: "team", organizationId: sharedOrg.id, teamId } })).status).toBe(403);
+      expect((await callLibrary(bystander, "load", { id, version })).status).toBe(404);
+      await owner.page.locator(libraryButton("导出 SKILL.md")).click();
+      const exported = join(skillDownloads, "SKILL.md");
+      await waitForSaved(async () => {
+        const content = await readFile(exported, "utf8").catch(() => "");
+        return content.includes(sharedSkillInstructions) ? content : undefined;
+      });
+      await openLibrary(bystander.page);
+      const importInput = await bystander.page.waitForSelector('div[role="dialog"] input[type="file"]');
+      if (!importInput) throw new Error("找不到 Skill 导入入口");
+      await importInput.uploadFile(exported);
+      await bystander.page.waitForSelector(".markdownInput", { visible: true });
+      const [imported] = await Promise.all([
+        waitLibraryResponse(bystander.page, "save"), bystander.page.locator(libraryButton("保存技能")).click(),
+      ]);
+      expect(imported.status()).toBe(200);
+      const importedItem = itemResponse.parse(await imported.json()).data.item;
+      expect(importedItem.id).not.toBe(id);
+      expect((await callLibrary(bystander, "load", { id: importedItem.id })).status).toBe(200);
+      expect((await callLibrary(bystander, "load", { id })).status).toBe(404);
+
+      await openLibrary(teammate.page);
+      await teammate.page.locator(libraryButton("团队")).click();
+      await teammate.page.locator(`xpath=//button[strong[text()="${skillName}"]]`).click();
+      await teammate.page.locator('textarea[aria-label="要处理的文案"]').fill(sharedSkillSource);
+      const [loaded] = await Promise.all([
+        waitLibraryResponse(teammate.page, "load"), teammate.page.locator(libraryButton("加入画布")).click(),
+      ]);
+      expect(loaded.status()).toBe(200);
+      await teammate.page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+      const canvasSchema = z.object({
+        nodes: z.array(z.object({ id: z.string(), type: z.string(), data: z.object({
+          label: z.string().optional(), textPath: z.string().optional(),
+          instructions: z.string().optional(), workspaceSkill: z.object({ id: z.string(), version: z.string() }).optional(),
+        }) })),
+        edges: z.array(z.object({ source: z.string(), target: z.string() })),
+      });
+      const readGraph = async () => canvasSchema.parse(JSON.parse(await readFile(teammate.canvasPath, "utf8")));
+      const pinned = await waitForSaved(async () => (await readGraph()).nodes.find(node => node.data.workspaceSkill?.id === id));
+      expect(pinned.data.workspaceSkill?.version).toBe(version);
+      await teammate.page.locator(`xpath=//div[@data-id="${pinned.id}"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]`).setTimeout(12000).click();
+      const generated = await waitForSaved(async () => {
+        const error = await teammate.page.$eval('[data-id="' + pinned.id + '"]', node => node.querySelector('[role="alert"]')?.textContent?.trim());
+        if (error) throw new Error(error);
+        const graph = await readGraph();
+        const related = new Set(graph.edges.filter(edge => edge.source === pinned.id).map(edge => edge.target));
+        const cards = graph.nodes.filter(node => related.has(node.id));
+        if (cards.length === 3 && cards.every(node => node.data.textPath)) return cards;
+      }, 12000);
+      expect(generated.map(node => node.data.label)).toEqual(outputTitles);
+      expect(await Promise.all(generated.map(node => readFile(join(teammate.directory, node.data.textPath!), "utf8")))).toEqual(painPoints);
+
+      const draft = z.object({ content: z.string() }).parse((await callLibrary(owner, "read", { id: draftId })).data);
+      await owner.page.bringToFront();
+      await owner.page.locator(libraryButton("我的")).click();
+      await owner.page.locator(`xpath=//button[strong[text()="${skillName}"]]`).click();
+      await owner.page.locator(libraryButton("编辑")).click();
+      await owner.page.locator(".markdownInput").fill(draft.content.replace(sharedSkillInstructions, "调整了团队卡片拆解规则。"));
+      const [update] = await Promise.all([
+        waitLibraryResponse(owner.page, "save"), owner.page.locator(libraryButton("保存技能")).click(),
+      ]);
+      expect(update.status()).toBe(200);
+      const updatedVersion = itemResponse.parse(await update.json()).data.item.version;
+      const republished = await callLibrary(owner, "publish", {
+        id: draftId, version: updatedVersion, target: { scope: "team", organizationId: sharedOrg.id, teamId },
+      });
+      expect(republished.status).toBe(200);
+      const republishedItem = itemResponse.shape.data.parse(republished.data).item;
+      expect(republishedItem.id).toBe(id);
+      expect(republishedItem.version).not.toBe(version);
+      expect((await callLibrary(teammate, "load", { id, version })).status).toBe(409);
+      const orgRelease = await callLibrary(owner, "publish", {
+        id: draftId, version: updatedVersion, target: { scope: "organization", organizationId: sharedOrg.id },
+      });
+      expect(orgRelease.status).toBe(200);
+      const orgItem = itemResponse.shape.data.parse(orgRelease.data).item;
+      expect((await callLibrary(teammate, "load", { id: orgItem.id })).status).toBe(200);
+      expect((await callLibrary(bystander, "load", { id: orgItem.id })).status).toBe(404);
+      const archive = await callLibrary(owner, "archive", { id: orgItem.id, version: orgItem.version });
+      expect(archive.status).toBe(200);
+      expect((await callLibrary(teammate, "load", { id: orgItem.id })).status).toBe(404);
+      await writeOrganization({
+        ...organization, members: organization.members.map(entry => entry.userId === member.id ? { ...entry, revokedAt: Date.now() } : entry),
+      }, 1);
+      expect((await callLibrary(teammate, "load", { id })).status).toBe(404);
+      const reopened = await skillContexts[1]!.newPage();
+      await reopened.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
+      const pinnedSelector = `[data-id="${pinned.id}"] textarea[id$="-instructions"]`;
+      await reopened.waitForSelector(pinnedSelector, { visible: true, timeout: 10000 });
+      expect(await reopened.$eval(pinnedSelector, input => Reflect.get(input, "value"))).toBe(sharedSkillInstructions);
+      expect((await readGraph()).nodes.filter(node => generated.some(card => card.id === node.id))).toHaveLength(3);
+      console.log("SKILL_LIBRARY_TEAM_CANVAS_E2E_VERIFIED");
+    } finally {
+      await Promise.all(skillContexts.map(context => context.close()));
+    }
+  } finally {
+    await browser?.close();
+    service?.kill();
+    if (service) await service.exited;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 90000);
 
 test("short, overlong and delayed AAC each stay inside their own video segment", async () => {
   const root = await mkdtemp(join(tmpdir(), "toonflowConcatAudio"));

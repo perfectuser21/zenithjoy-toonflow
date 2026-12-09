@@ -9,6 +9,7 @@ export { initializeBackgroundBudget, acquireBackgroundBudget, renewBackgroundBud
 export type { BackgroundBudgetLease } from "./backgroundBudget";
 
 export { normalizeVoiceCloneSpeaker } from "./schema";
+export type { SkillLibraryRecord } from "./schema";
 export type { AdminDatabase, AdminRecord, AdminUpdate, UserRecord, UserUpdate, WebSessionRecord, ManagedUser, ListUserOptions, SourceMappingRecord, ModelRoutingRecord, WalletRecord, BillingRecord, MaterialRecord, MashupRunRecord, VoiceCloneProfileRecord, VoiceCloneProfileWrite, VoiceCloneEnrollment, VoiceCloneEnrollmentScope, VoiceCloneEnrollmentTransition } from "./schema";
 
 export const dataSourceSchema = z.discriminatedUnion("provider", [

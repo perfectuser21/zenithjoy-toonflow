@@ -3,7 +3,7 @@ import mysql, { type RowDataPacket } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, ne, or, sql } from "drizzle-orm";
 import { mysqlSchema, varchar } from "drizzle-orm/mysql-core";
-import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneEnrollment, mysqlVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, mysqlWallet, mysqlWebSession } from "./schema";
+import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSkillLibrary, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneEnrollment, mysqlVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, mysqlWallet, mysqlWebSession } from "./schema";
 import type { AdminDatabase, WalletRecord } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import type { DataSource } from "./index";
@@ -513,6 +513,34 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
       }
       const [result] = await db.update(mysqlOrganization).set({ payload, revision: expectedRevision + 1 })
         .where(and(eq(mysqlOrganization.id, id), eq(mysqlOrganization.revision, expectedRevision)));
+      return result.affectedRows === 1;
+    },
+    async initializeSkillLibrary() {
+      await db.execute(sql`CREATE TABLE IF NOT EXISTS multiTenantSkillLibrary (
+        id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+        libraryKey VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+        revision INT NOT NULL, payload JSON NOT NULL, INDEX skillLibraryScope (libraryKey)
+      ) ENGINE=InnoDB`);
+    },
+    async listLibrarySkills(keys) {
+      return db.select().from(mysqlSkillLibrary).where(inArray(mysqlSkillLibrary.libraryKey, keys));
+    },
+    async getLibrarySkill(id, keys) {
+      const [record] = await db.select().from(mysqlSkillLibrary)
+        .where(and(eq(mysqlSkillLibrary.id, id), inArray(mysqlSkillLibrary.libraryKey, keys))).limit(1);
+      return record;
+    },
+    async writeLibrarySkill({ id, libraryKey, revision, payload }) {
+      if (revision === 0) {
+        try { await db.insert(mysqlSkillLibrary).values({ id, libraryKey, revision: 1, payload }); return true; }
+        catch (error) {
+          const failure = error as { code?: string; cause?: { code?: string } };
+          if ((failure.cause?.code ?? failure.code) === "ER_DUP_ENTRY") return false;
+          throw error;
+        }
+      }
+      const [result] = await db.update(mysqlSkillLibrary).set({ payload, revision: revision + 1 })
+        .where(and(eq(mysqlSkillLibrary.id, id), eq(mysqlSkillLibrary.libraryKey, libraryKey), eq(mysqlSkillLibrary.revision, revision)));
       return result.affectedRows === 1;
     },
     async getSourceMapping() {
