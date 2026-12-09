@@ -9,6 +9,8 @@ const legacyAccountLimitGiB = 5;
 const defaultAccountLimitGiB = 15;
 export const defaultAccountQuotaBytes = defaultAccountLimitGiB * bytesPerGiB;
 let activeAccountLimitGiB = legacyAccountLimitGiB;
+type ProjectQuotaOperation = "enroll" | "check" | "trimInit";
+const pendingProjectQuotaChecks = new Map<string, Promise<void>>();
 
 export function configuredProjectQuotaBytes() {
   return activeAccountLimitGiB * bytesPerGiB;
@@ -23,10 +25,22 @@ export function projectQuotaRoot() {
   return value ? resolve(value) : undefined;
 }
 
-export async function ensureProjectQuota(userId: string, operation: "enroll" | "check" | "trimInit") {
+export async function ensureProjectQuota(userId: string, operation: ProjectQuotaOperation) {
   const root = projectQuotaRoot();
   if (!root) return;
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(userId)) throw Object.assign(new Error("账号标识无效"), { status: 403 });
+  if (operation !== "check") return requestAccountQuota(root, userId, operation);
+
+  const key = JSON.stringify([root, userId]);
+  let pending = pendingProjectQuotaChecks.get(key);
+  if (!pending) {
+    pending = requestAccountQuota(root, userId, operation).finally(() => { pendingProjectQuotaChecks.delete(key); });
+    pendingProjectQuotaChecks.set(key, pending);
+  }
+  return pending;
+}
+
+async function requestAccountQuota(root: string, userId: string, operation: ProjectQuotaOperation) {
   const oldWorkspace = join(dirname(conf.path), "multiTenant", "workspaces", userId);
   const oldInfo = await lstat(oldWorkspace).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
   const oldTasks = join(dirname(conf.path), "mediaTasks");
