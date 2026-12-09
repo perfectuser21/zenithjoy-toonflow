@@ -420,16 +420,6 @@ async function loadCanvas() {
 </script>
 
 <style lang="scss" scoped>
-.outputKind {
-  min-height: 32px;
-  width: 100%;
-  padding: 0 10px;
-  color: var(--el-text-color-regular);
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-}
-
 .library {
   display: grid;
   grid-template-columns: minmax(180px, 245px) minmax(0, 1fr);
@@ -506,6 +496,16 @@ async function loadCanvas() {
     min-width: 0;
     padding: 0 8px 12px 20px;
     overflow-wrap: anywhere;
+
+    .outputKind {
+      min-height: 32px;
+      width: 100%;
+      padding: 0 10px;
+      color: var(--el-text-color-regular);
+      background: var(--el-bg-color);
+      border: 1px solid var(--el-border-color);
+      border-radius: var(--el-border-radius-base);
+    }
 
     h2 {
       margin: 0;
