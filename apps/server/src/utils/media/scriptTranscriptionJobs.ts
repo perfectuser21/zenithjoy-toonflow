@@ -43,8 +43,9 @@ export function startScriptTranscription({
 }): JobState {
   const existing = findJob(key, directory);
   if (existing) {
-    if (existing.source.path !== source.path || existing.source.revision !== source.revision) {
-      throw reject("这个转写任务已绑定另一份视频", 409);
+    if (existing.source.path !== source.path || existing.source.revision !== source.revision
+      || Boolean(existing.source.identifySpeakers) !== Boolean(source.identifySpeakers)) {
+      throw reject("这个转写任务已绑定另一份视频或转写方式", 409);
     }
     return existing.result;
   }

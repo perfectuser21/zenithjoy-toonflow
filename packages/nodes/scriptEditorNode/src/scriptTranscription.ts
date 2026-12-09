@@ -4,7 +4,17 @@ const requestTimeout = 12_000;
 const pollInterval = 1000;
 const transcriptionTimeout = 9 * 60_000;
 const responseSchema = z.object({ code: z.number(), data: z.unknown(), message: z.string() });
-const transcriptSchema = z.object({ text: z.string().max(20000), revision: z.string().regex(/^[a-f0-9]{64}$/) });
+const transcriptSchema = z.object({
+  text: z.string().max(20000),
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  segments: z.array(z.object({
+    speaker: z.string().trim().min(1).max(80),
+    text: z.string().trim().min(1).max(2000),
+    start: z.number().finite().nonnegative(),
+    end: z.number().finite().positive(),
+  }).refine(segment => segment.end > segment.start)).min(1).max(100).optional(),
+});
+export type ScriptTranscript = z.infer<typeof transcriptSchema>;
 const progressSchema = z.discriminatedUnion("phase", [
   z.object({ phase: z.literal("readingAudio") }),
   z.object({ phase: z.literal("recognizing"), percent: z.number().min(0).max(100) }),
@@ -17,7 +27,7 @@ const jobSchema = z.discriminatedUnion("state", [
 ]);
 
 type JobRequest = { directory: string; jobId: string };
-type Source = { directory: string; path: string; revision?: string };
+type Source = { directory: string; path: string; revision?: string; identifySpeakers?: boolean };
 
 async function requestJob(action: "start" | "status" | "cancel", body: JobRequest, signal?: AbortSignal) {
   const request = new AbortController();
