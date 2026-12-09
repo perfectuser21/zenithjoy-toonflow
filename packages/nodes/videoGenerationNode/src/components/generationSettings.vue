@@ -3,7 +3,7 @@
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="视频生成设置">
         <span v-if="!adaptiveRatio && ratios.length" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ [model?.providerId === 'autoDl' ? selectedModeLabel : '', adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
+        <span>{{ [model?.providerId === 'autoDl' || model?.separateFrameModes ? selectedModeLabel : '', adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>

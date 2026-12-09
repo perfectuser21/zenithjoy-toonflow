@@ -29,6 +29,7 @@ const providerRulesSchema = z.array(z.record(z.string(), z.json()));
 const referenceMinimum = z.number().int().min(1).max(64).optional();
 export const videoInputCapabilities = {
   requirePrompt: z.boolean().optional(),
+  maxReferenceAssets: z.number().int().positive().max(256).optional(),
   videoResolutions: z.array(z.string().regex(/^\d{2,4}p$|^\d{1,2}k$/i)).max(32).optional(),
   requiredReferences: z.strictObject({
     image: referenceMinimum, video: referenceMinimum, audio: referenceMinimum,

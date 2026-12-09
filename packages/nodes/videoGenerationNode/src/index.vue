@@ -63,10 +63,11 @@
           <span v-for="{ type, label, unit, limit } in referenceLimits" :key="type" :class="{ overLimit: !frameMode && mediaCounts[type] > limit }">
             {{ label }} {{ frameMode ? `最多 ${limit}` : `${mediaCounts[type]}/${limit}` }} {{ unit }}
           </span>
-          <span>合计最多 {{ isAutoDlModel ? 12 : referenceTotalLimit }} 个</span>
+          <span>合计最多 {{ referenceTotalLimit }} 个</span>
           <span v-if="isAutoDlModel && Array.isArray(selectedMode)">视频和音频各合计最多 15 秒</span>
           <span v-if="wanReferenceDurationHint && !frameMode">视频、音频各合计最多 15 秒</span>
         </div>
+        <div v-if="referenceModeError" class="referenceHint overLimit" role="status">{{ referenceModeError }}</div>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
         <div v-if="autoDlAvailable" class="referenceHint">
           <el-button size="small" text :disabled="generating || deleting || pendingRecovery" @click="openAutoDl">
@@ -117,7 +118,7 @@
             <el-button
               class="sendButton"
               :icon="generating ? IconPlayerStop : IconArrowUp"
-              :disabled="cancelling || deleting || uploading || hasPendingTrim || (!generating && !pendingRecovery && (!selectedModel || (!generationPrompt && selectedModel.requirePrompt !== false)))"
+              :disabled="cancelling || deleting || uploading || hasPendingTrim || (!generating && !pendingRecovery && (!selectedModel || !!referenceModeError || (!generationPrompt && selectedModel.requirePrompt !== false)))"
               :title="generating ? isAutoDlModel ? '停止等待' : '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
               :aria-label="generating ? isAutoDlModel ? '停止等待' : '停止生成' : pendingRecovery ? '复查任务' : '生成视频'"
               @click="generating ? generationState.cancel().catch(error => showNodeError(error, '停止生成失败')) : startGeneration().catch((error) => showNodeError(error, '视频生成失败'))" />
@@ -253,12 +254,26 @@ const referenceLimits = computed(() => {
   return referenceTypes.map(entry => ({ ...entry, limit: getReferenceLimit(mode, entry.type) }))
     .filter(({ type, limit }) => limit > 0 || (!frameMode.value && mediaCounts.value[type] > 0));
 });
-const referenceTotalLimit = computed(() => referenceLimits.value.reduce((sum, { limit }) => sum + limit, 0));
+const referenceTotalLimit = computed(() => (isAutoDlModel.value ? 12 : selectedModel.value?.maxReferenceAssets)
+  ?? referenceLimits.value.reduce((sum, { limit }) => sum + limit, 0));
 const wanReferenceDurationHint = computed(() => {
   const modelId = selectedModel.value?.modelId;
   return modelId === "wan3.0-video" || modelId === "wan3.0-video-prime";
 });
 const matchingModes = computed(() => getMatchingModes(selectedModel.value));
+const frameHasExtraMedia = computed(() => mediaCounts.value.image > 2 || mediaCounts.value.video > 0 || mediaCounts.value.audio > 0);
+const referenceModeError = computed(() => {
+  if (frameMode.value && frameHasExtraMedia.value) {
+    return matchingModes.value.some(Array.isArray)
+      ? "首尾帧最多使用两张图片。要用全部素材，请切换到混合参考模式，首尾帧将由模型生成。"
+      : "首尾帧最多使用两张图片，不能与参考素材混用。请移除额外素材。";
+  }
+  const { image, video, audio } = mediaCounts.value;
+  if (Array.isArray(selectedMode.value) && selectedModel.value?.maxReferenceAssets && image + video + audio > referenceTotalLimit.value) {
+    return `参考素材合计最多 ${referenceTotalLimit.value} 个。请移除超出数量的素材。`;
+  }
+  return "";
+});
 
 function supportedRatios(choice?: NodeMediaModel) {
   const ratios = choice?.imageRatios?.filter(ratio => /^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(ratio));
@@ -275,9 +290,11 @@ function getMatchingModes(choice?: NodeMediaModel) {
     || required.anyOf && !required.anyOf.some(type => mediaCounts.value[type] > 0))) return [];
   return (choice?.mode ?? []).filter((mode) => {
     const { image, video, audio } = mediaCounts.value;
-    if (Array.isArray(mode)) return image + video + audio > 0 && referenceTypes.every(({ type }) =>
-      mediaCounts.value[type] <= getReferenceLimit(mode, type)
-    );
+    if (Array.isArray(mode)) {
+      const count = image + video + audio;
+      return count > 0 && count <= (choice?.maxReferenceAssets ?? Infinity)
+        && referenceTypes.every(({ type }) => mediaCounts.value[type] <= getReferenceLimit(mode, type));
+    }
     if (mode === "text") return image + video + audio === 0;
     if (video || audio) return false;
     if (mode === "singleImage") return image === 1;
@@ -299,7 +316,8 @@ function getResolutions(choice: NodeMediaModel, duration?: number) {
 // ACT: 引用改变时只替换不适用的模式；普通媒体优先作为参考，避免自动变成首尾帧。
 watch([selectedModel, matchingModes, () => data.value.mode], ([choice, matches]) => {
   if (!choice || matches.some((item) => JSON.stringify(item) === data.value.mode)
-    || choice.providerId === autoDlModel.providerId && choice.mode?.some(item => JSON.stringify(item) === data.value.mode)) return;
+    || choice.providerId === autoDlModel.providerId && choice.mode?.some(item => JSON.stringify(item) === data.value.mode)
+    || frameMode.value && frameHasExtraMedia.value) return;
   const modes = choice.mode ?? [];
   const mode = matches.find(Array.isArray) ?? matches.find((item) => item === "singleImage")
     ?? matches.find((item) => item === "endFrameOptional") ?? matches[0]
@@ -473,6 +491,7 @@ async function startGeneration() {
     const reference = refList.value[Number(match[1]) - 1];
     if (reference?.dataType === "STRING" && !reference.value?.trim()) throw new Error(`参考 ${match[1]} 的文本为空，请补充内容或移除提示词中的引用`);
   }
+  if (referenceModeError.value) throw new Error(referenceModeError.value);
   if ((choice.providerId === autoDlModel.providerId || choice.separateFrameModes)
     && !matchingModes.value.some(mode => JSON.stringify(mode) === data.value.mode)) {
     throw new Error("素材与所选视频生成模式不匹配，请调整素材或生成模式");
@@ -677,7 +696,7 @@ nodeTools.register({
     color: var(--el-text-color-secondary);
     font-size: 12px;
 
-    .overLimit { color: var(--el-color-danger); }
+    &.overLimit, .overLimit { color: var(--el-color-danger); }
   }
 
   .promptFooter {

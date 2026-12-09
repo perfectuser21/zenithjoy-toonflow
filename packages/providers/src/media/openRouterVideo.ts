@@ -6,13 +6,30 @@ const videosUrl = "https://openrouter.ai/api/v1/videos";
 const origins = ["https://openrouter.ai", "https://us.openrouter.ai", "https://eu.openrouter.ai"];
 const maxMediaBytes = 100 * 1024 * 1024;
 const pollingInterval = 10_000;
-// OpenRouter 目录的 image 类型也包含仅支持首尾帧的模型。以下模型另有参考图生成能力。
-const imageReferenceModels = [
-  "alibaba/happywan", "alibaba/happywan-prime", "alibaba/wan-3.0", "alibaba/happyhorse-1.0", "alibaba/happyhorse-1.1",
-  "bytedance/seedance-2.0", "bytedance/seedance-2.0-fast", "bytedance/seedance-2.0-mini",
-  "bytedance/seedance-2.5", "bytedance/seedance-2.5-flash",
-  "google/gemini-omni-1.1-flash", "google/gemini-omni-1.2-flash",
-];
+// 目录的媒体类型包含首尾帧等输入，独立参考模式以各模型的能力说明为准。
+const referenceModes: Record<string, Extract<VideoMode, unknown[]>> = {
+  "alibaba/happywan": ["imageReference:50", "videoReference:10", "audioReference:10"],
+  "alibaba/happywan-prime": ["imageReference:50", "videoReference:10", "audioReference:10"],
+  "alibaba/wan-3.0": ["imageReference:1"],
+  "alibaba/happyhorse-1.0": ["imageReference:1"],
+  "alibaba/happyhorse-1.1": ["imageReference:1"],
+  "bytedance/seedance-2.0": ["imageReference:9", "videoReference:3", "audioReference:3"],
+  "bytedance/seedance-2.0-fast": ["imageReference:9", "videoReference:3", "audioReference:3"],
+  "bytedance/seedance-2.0-mini": ["imageReference:9", "videoReference:3", "audioReference:3"],
+  "bytedance/seedance-2.5": ["imageReference:50", "videoReference:10", "audioReference:10"],
+  "bytedance/seedance-2.5-flash": ["imageReference:50", "videoReference:10", "audioReference:10"],
+  "google/gemini-omni-1.1-flash": ["imageReference:1", "videoReference:1"],
+  "google/gemini-omni-1.2-flash": ["imageReference:1", "videoReference:1"],
+  "heygen/heygen-video-1": ["audioReference:1"],
+  "minimax/hailuo-3": ["imageReference:9"],
+  "x-ai/grok-imagine-video": ["imageReference:7", "videoReference:1"],
+};
+
+const referenceTotals: Record<string, number> = {
+  "bytedance/seedance-2.5": 50,
+  "bytedance/seedance-2.5-flash": 50,
+};
+
 const rules = [
   { type: "input", field: "apiKey", title: "OpenRouter API Key", value: "", props: { type: "password", showPassword: true } },
 ] as const;
@@ -28,7 +45,9 @@ type SpecializedVideoModel = {
   openRouterRequiresHttps?: boolean;
   rules?: ProviderFormRule[];
 };
+type VideoTransformTask = "edit" | "extend";
 type OpenRouterModel = ProviderModel & {
+  openRouterVideoTasks?: VideoTransformTask[];
   openRouterGenerateTask?: boolean;
   openRouterEditTask?: boolean;
   openRouterRequiresHttps?: boolean;
@@ -126,10 +145,12 @@ export function parseOpenRouterVideoModels(value: unknown): OpenRouterModel[] {
     if (frames.includes("first_frame") && frames.includes("last_frame")) mode.push("startEndRequired");
 
     const inputTypes = array(raw.input_modalities).map(input => object(input).type);
-    const references: Extract<VideoMode, unknown[]> = [];
-    if (inputTypes.includes("image") && imageReferenceModels.includes(id)) references.push("imageReference:1");
-    if (inputTypes.includes("video") && !openRouterReferenceRequiresHttps(id, "video")) references.push("videoReference:1");
-    if (inputTypes.includes("audio") && !openRouterReferenceRequiresHttps(id, "audio")) references.push("audioReference:1");
+    const videoTasks = tasks.filter((task): task is VideoTransformTask => task === "edit" || task === "extend");
+    const references = (referenceModes[id] ?? []).filter(limit => inputTypes.includes(limit.split("Reference:")[0])
+      && (id !== "x-ai/grok-imagine-video" || !limit.startsWith("videoReference:") || videoTasks.length > 0));
+    if (videoTasks.length && inputTypes.includes("video") && !references.some(limit => limit.startsWith("videoReference:"))) {
+      references.push("videoReference:1");
+    }
     if (references.length) mode.push(references);
     if (!mode.length) continue;
 
@@ -139,7 +160,15 @@ export function parseOpenRouterVideoModels(value: unknown): OpenRouterModel[] {
       id, label, type: "video", mode, imageRatios, durationResolutionMap: [{ duration, resolution }],
       audio: supportsAudioChoice ? "optional" : raw.generate_audio === true,
       separateFrameModes: true,
+      ...(references.length && referenceTotals[id] ? { maxReferenceAssets: referenceTotals[id] } : {}),
       ...(tasks.includes("generate") ? { openRouterGenerateTask: true } : {}),
+      ...(inputTypes.includes("video") && videoTasks.length ? {
+        openRouterVideoTasks: videoTasks,
+        rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+          { label: "生成视频", value: "generate" },
+          ...videoTasks.map(value => ({ label: value === "edit" ? "编辑原视频" : "延长原视频", value })),
+        ] }],
+      } : {}),
     });
   }
   return [...models.values()];
@@ -185,16 +214,25 @@ function referenceInput(input: MediaInput, type: ReferenceType, model: string): 
 
 function buildSubmission(model: OpenRouterModel, request: VideoRequest) {
   const { duration, ratio, mode, other } = request;
-  const resolution = request.resolution?.toLowerCase();
+  const requestedTask = other?.openRouterVideoTask;
+  const transform = requestedTask === "edit" || requestedTask === "extend" ? requestedTask : undefined;
+  if (requestedTask !== undefined && requestedTask !== "generate" && (!transform || !model.openRouterVideoTasks?.includes(transform))) {
+    rejected("OpenRouter 所选模型不支持该视频任务");
+  }
+  const grokTransform = Boolean(transform && model.id === "x-ai/grok-imagine-video");
+  if (grokTransform && transform === "extend" && (duration === undefined || !Number.isInteger(duration) || duration < 2 || duration > 10)) {
+    rejected("Grok 延长视频须选择 2 到 10 秒");
+  }
+  const resolution = grokTransform ? undefined : request.resolution?.toLowerCase();
   const specialized = model.requiredReferences;
   const resolutions = specialized ? model.videoResolutions : model.durationResolutionMap
     ?.filter(row => duration !== undefined && row.duration.includes(duration)).flatMap(row => row.resolution);
   const acceptedResolution = resolutions?.find(value => value.toLowerCase() === resolution);
   if (specialized) {
     if (resolution && !acceptedResolution && model.videoResolutions?.length) rejected("OpenRouter 所选模型不支持该分辨率");
-  } else if (!acceptedResolution) rejected("OpenRouter 所选模型不支持该时长和分辨率组合");
-  if (specialized ? (model.imageRatios?.length && ratio && !model.imageRatios.includes(ratio))
-    : (!ratio || !model.imageRatios?.includes(ratio))) {
+  } else if (!grokTransform && !acceptedResolution) rejected("OpenRouter 所选模型不支持该时长和分辨率组合");
+  if (!grokTransform && (specialized ? (model.imageRatios?.length && ratio && !model.imageRatios.includes(ratio))
+    : (!ratio || !model.imageRatios?.includes(ratio)))) {
     rejected("OpenRouter 所选模型不支持该画面比例");
   }
 
@@ -204,6 +242,12 @@ function buildSubmission(model: OpenRouterModel, request: VideoRequest) {
   const types = ["image", "video", "audio"] as const;
   const hasFrame = Boolean(first || last);
   const hasReference = types.some(type => groups[type].length);
+  if (transform && (hasFrame || groups.video.length !== 1 || grokTransform && (groups.image.length || groups.audio.length))) {
+    rejected("编辑或延长视频需要一段原视频，不能和首尾帧一起提交");
+  }
+  if (!transform && model.id === "x-ai/grok-imagine-video" && groups.video.length) {
+    rejected("Grok 接入原视频后，请选择编辑视频或延长视频");
+  }
   if (specialized && (types.some(type => groups[type].length < (specialized[type] ?? 0))
     || specialized.anyOf?.length && !specialized.anyOf.some(type => groups[type].length))) {
     rejected("OpenRouter 所选模型缺少必需的图像、视频或音频素材");
@@ -221,6 +265,10 @@ function buildSubmission(model: OpenRouterModel, request: VideoRequest) {
   }
   if (!hasFrame && !hasReference && !modes.includes("text")) rejected("OpenRouter 所选模型需要提供图片");
   if (hasReference) {
+    const maxReferences = model.maxReferenceAssets ?? referenceTotals[model.id];
+    if (maxReferences && groups.image.length + groups.video.length + groups.audio.length > maxReferences) {
+      rejected(`OpenRouter 所选模型的参考素材合计最多 ${maxReferences} 个`);
+    }
     const supported = modes.find(Array.isArray) ?? [];
     if (types.some(type => groups[type].length > Number(
       supported.find(item => item.startsWith(`${type}Reference:`))?.split(":")[1] ?? 0,
@@ -257,15 +305,15 @@ function buildSubmission(model: OpenRouterModel, request: VideoRequest) {
     model: request.model,
     ...(prompt && !avatarFour ? { prompt } : {}),
     ...(prompt && avatarFour ? { provider: { options: { heygen: { motion_prompt: prompt } } } } : {}),
-    ...(!specialized && duration !== undefined ? { duration } : {}),
+    ...(!specialized && duration !== undefined && !(grokTransform && transform === "edit") ? { duration } : {}),
     ...(acceptedResolution ? { resolution: acceptedResolution } : {}),
-    ...(model.imageRatios?.length && ratio ? { aspect_ratio: ratio } : {}),
-    ...(model.openRouterEditTask ? { task: "edit" } : model.openRouterGenerateTask ? { task: "generate" } : {}),
+    ...(!grokTransform && model.imageRatios?.length && ratio ? { aspect_ratio: ratio } : {}),
+    ...(transform ? { task: transform } : model.openRouterEditTask ? { task: "edit" } : model.openRouterGenerateTask ? { task: "generate" } : {}),
     ...(upscale && upscaleFactor !== undefined ? { upscale_factor: upscaleFactor } : {}),
     ...(upscale && creativeUpscale !== undefined ? { creativity: creativeUpscale ? 1 : 0 } : {}),
     ...(frameImages.length ? { frame_images: frameImages } : {}),
     ...(inputs.length ? { input_references: inputs } : {}),
-    ...(model.audio === "optional" && request.generateAudio !== undefined ? { generate_audio: request.generateAudio } : {}),
+    ...(!grokTransform && model.audio === "optional" && request.generateAudio !== undefined ? { generate_audio: request.generateAudio } : {}),
   };
 }
 
@@ -383,27 +431,35 @@ export default {
   models: [
     {
       id: "alibaba/happywan-prime", label: "Alibaba: HappyWan Prime", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:50", "videoReference:10", "audioReference:10"]], separateFrameModes: true,
       imageRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], audio: "optional",
       durationResolutionMap: [{
         duration: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45],
         resolution: ["480p", "720p", "1080p"],
       }],
       openRouterGenerateTask: true,
+      openRouterVideoTasks: ["edit", "extend"],
+      rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+        { label: "生成视频", value: "generate" }, { label: "编辑原视频", value: "edit" }, { label: "延长原视频", value: "extend" },
+      ] }],
     },
     {
       id: "alibaba/happywan", label: "Alibaba: HappyWan", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:50", "videoReference:10", "audioReference:10"]], separateFrameModes: true,
       imageRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], audio: "optional",
       durationResolutionMap: [{
         duration: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45],
         resolution: ["480p", "720p", "1080p"],
       }],
       openRouterGenerateTask: true,
+      openRouterVideoTasks: ["edit", "extend"],
+      rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+        { label: "生成视频", value: "generate" }, { label: "编辑原视频", value: "edit" }, { label: "延长原视频", value: "extend" },
+      ] }],
     },
     {
       id: "bytedance/seedance-2.5-flash", label: "ByteDance: Seedance 2.5 Flash", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:50", "videoReference:10", "audioReference:10"]], separateFrameModes: true, maxReferenceAssets: 50,
       imageRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], audio: "optional",
       durationResolutionMap: [{
         duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
@@ -416,6 +472,10 @@ export default {
       imageRatios: ["16:9", "9:16"], audio: true,
       durationResolutionMap: [{ duration: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["720p", "1080p", "4K", "360p"] }],
       openRouterGenerateTask: true,
+      openRouterVideoTasks: ["edit", "extend"],
+      rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+        { label: "生成视频", value: "generate" }, { label: "编辑原视频", value: "edit" }, { label: "延长原视频", value: "extend" },
+      ] }],
     },
     {
       id: "google/gemini-omni-1.1-flash", label: "Google: Gemini Omni 1.1 Flash", type: "video",
@@ -423,6 +483,10 @@ export default {
       imageRatios: ["16:9", "9:16"], audio: true,
       durationResolutionMap: [{ duration: [3, 4, 5, 6, 7, 8, 9, 10], resolution: ["720p", "1080p", "4K", "360p"] }],
       openRouterGenerateTask: true,
+      openRouterVideoTasks: ["edit", "extend"],
+      rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+        { label: "生成视频", value: "generate" }, { label: "编辑原视频", value: "edit" }, { label: "延长原视频", value: "extend" },
+      ] }],
     },
     {
       id: "tbc/mischief-1", label: "TBC: mischief 1", type: "video",
@@ -471,13 +535,13 @@ export default {
     },
     {
       id: "bytedance/seedance-2.0-mini", label: "ByteDance: Seedance 2.0 Mini", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:9", "videoReference:3", "audioReference:3"]], separateFrameModes: true,
       imageRatios: ["1:1", "3:4", "9:16", "4:3", "16:9", "21:9", "9:21"], audio: "optional",
       durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["480p", "720p"] }],
     },
     {
       id: "bytedance/seedance-2.5", label: "ByteDance: Seedance 2.5", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:50", "videoReference:10", "audioReference:10"]], separateFrameModes: true, maxReferenceAssets: 50,
       imageRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], audio: "optional",
       durationResolutionMap: [{
         duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
@@ -492,7 +556,7 @@ export default {
     },
     {
       id: "minimax/hailuo-3", label: "MiniMax: H3", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired"], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:9"]], separateFrameModes: true,
       imageRatios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], audio: "optional",
       durationResolutionMap: [{ duration: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["2K"] }],
     },
@@ -522,10 +586,14 @@ export default {
     },
     {
       id: "x-ai/grok-imagine-video", label: "SpaceXSI: Grok Imagine Video", type: "video",
-      mode: ["text", "endFrameOptional"], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", ["imageReference:7", "videoReference:1"]], separateFrameModes: true,
       imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2"], audio: "optional",
       durationResolutionMap: [{ duration: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["480p", "720p"] }],
       openRouterGenerateTask: true,
+      openRouterVideoTasks: ["edit", "extend"],
+      rules: [{ type: "select", field: "openRouterVideoTask", title: "视频任务", value: "generate", options: [
+        { label: "生成视频", value: "generate" }, { label: "编辑原视频", value: "edit" }, { label: "延长原视频", value: "extend" },
+      ] }],
     },
     {
       id: "google/veo-3.1-fast", label: "Google: Veo 3.1 Fast", type: "video",
@@ -547,13 +615,13 @@ export default {
     },
     {
       id: "bytedance/seedance-2.0-fast", label: "ByteDance: Seedance 2.0 Fast", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:9", "videoReference:3", "audioReference:3"]], separateFrameModes: true,
       imageRatios: ["1:1", "3:4", "9:16", "4:3", "16:9", "21:9", "9:21"], audio: "optional",
       durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["480p", "720p"] }],
     },
     {
       id: "bytedance/seedance-2.0", label: "ByteDance: Seedance 2.0", type: "video",
-      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired",["imageReference:1"]], separateFrameModes: true,
+      mode: ["text", "endFrameOptional", "startFrameOptional", "startEndRequired", ["imageReference:9", "videoReference:3", "audioReference:3"]], separateFrameModes: true,
       imageRatios: ["1:1", "3:4", "9:16", "4:3", "16:9", "21:9", "9:21"], audio: "optional",
       durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["480p", "720p", "1080p", "4K"] }],
     },

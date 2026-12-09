@@ -197,6 +197,7 @@ export async function listMediaModels(): Promise<MediaModel[]> {
       ...(model.type === "video" ? {
         imageRatios: imageOptions(model.imageRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/),
         requirePrompt: model.requirePrompt, videoResolutions: model.videoResolutions, requiredReferences: model.requiredReferences,
+        maxReferenceAssets: model.maxReferenceAssets,
       } : {}),
       ...(model.type === "image" ? {
         maxReferenceImages: getImageReferenceLimit(provider.id, model),
