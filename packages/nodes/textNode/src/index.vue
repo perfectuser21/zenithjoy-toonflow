@@ -145,6 +145,20 @@ nodeEvent.on("save", async (reason) => {
   if (reason === "reload" && generating.value) throw new Error("文本正在生成，请完成后再刷新节点");
 });
 onMounted(() => { textLoading = loadText(); });
+async function createTextFile(value: string) {
+  for (let delay = 50; ; delay *= 2) {
+    try {
+      await textFiles.write(textPath, value, true);
+      return;
+    } catch (error) {
+      const response = (error as { response?: { status?: number; data?: { data?: { code?: string } } } } | null)?.response;
+      const code = response?.data?.data?.code;
+      if (code === "EEXIST") return;
+      if (response?.status !== 409 || code !== "EBUSY" || delay > 1600) throw error;
+      await new Promise<void>(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
 async function loadText(fromDisk = false) {
   textReloading.value = true;
   textReady.value = false;
@@ -162,9 +176,7 @@ async function loadText(fromDisk = false) {
           if (error.response?.data?.data?.code !== "EEXIST") throw error;
         });
       }
-      await textFiles.write(textPath, value, true).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
-        if (error.response?.data?.data?.code !== "EEXIST") throw error;
-      });
+      await createTextFile(value);
       textSnapshot = await textFiles.readTextSnapshot(textPath);
       if (textSnapshot.text !== value) throw new Error("文本文件已被其他编辑器修改，请重新加载节点");
     } else if (textSnapshot && textSnapshot.text !== value) {
