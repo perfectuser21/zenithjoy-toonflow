@@ -20,6 +20,10 @@ interface ProviderModel<TRules extends readonly ProviderFormRule[] = readonly Pr
   associationSkills?: string;
   audio?: "optional" | boolean;
   adaptiveFrameRatio?: boolean;
+  separateFrameModes?: boolean;
+  requirePrompt?: boolean;
+  videoResolutions?: string[];
+  requiredReferences?: { image?: number; video?: number; audio?: number; anyOf?: ("image" | "video" | "audio")[] };
   imageSizes?: string[];
   imageRatios?: string[];
   maxReferenceImages?: number;
