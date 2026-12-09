@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from "express";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { validationOptions } from "@/lib/i18n";
 import { errorFromCause, success } from "@/lib/responseFormat";
@@ -35,10 +36,10 @@ function jobKey(owner: ReturnType<typeof requestIdentity>, jobId: string) {
 }
 
 router.post("/jobs/start", async (req, res) => {
-  const { directory, jobId, path, revision } = jobStart.parse(req.body, validationOptions());
+  const { directory, jobId, ...source } = jobStart.parse(req.body, validationOptions());
   const { cwd, authorize, owner } = await transcriptionAccess(req, res, directory);
   res.set("Cache-Control", "no-store").json(success(startScriptTranscription({
-    key: jobKey(owner, jobId), jobId, directory: cwd, source: { path, revision }, authorize,
+    key: jobKey(owner, jobId), jobId, directory: cwd, source, authorize, actor: owner,
   })));
 });
 
@@ -56,7 +57,7 @@ router.post("/jobs/cancel", async (req, res) => {
 
 router.post("/", async (req, res) => {
   const input = scriptTranscriptionSchema.parse(req.body, validationOptions());
-  const { cwd, authorize } = await transcriptionAccess(req, res, input.directory);
+  const { cwd, authorize, owner } = await transcriptionAccess(req, res, input.directory);
   const controller = new AbortController();
   const stream = req.accepts(["json", "text/event-stream"]) === "text/event-stream";
   let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -80,7 +81,7 @@ router.post("/", async (req, res) => {
     }
     const result = await transcribeWorkspaceVideo(cwd, input, controller.signal, authorize, progress => {
       if (stream && !res.writableNeedDrain) write(`event: progress\ndata: ${JSON.stringify(progress)}\n\n`);
-    });
+    }, { actor: owner ?? null, requestId: randomUUID() });
     if (stream) write(`data: ${JSON.stringify({ result: success(result) })}\n\n`);
     else if (!res.destroyed) res.set("Cache-Control", "no-store").json(success(result));
   } catch (cause) {

@@ -19,6 +19,7 @@ export type VoiceProfile = PresetVoiceProfile | CloneVoiceProfile;
 export type ScriptVoiceSegment = {
   id: string;
   text: string;
+  binding?: Pick<NodeAudioRequest, "providerId" | "modelId"> & { voice: VoiceProfile; revision?: number };
 };
 
 export type ScriptVoiceAsset = {
@@ -68,6 +69,10 @@ function validateSource(source: ScriptVoicePreviewSource) {
     if (!segment.id || !segment.text) throw new Error("脚本段落 ID 和文本不能为空");
     if (ids.has(segment.id)) throw new Error(`脚本段落 ID 重复：${segment.id}`);
     ids.add(segment.id);
+    const boundVoice = segment.binding?.voice;
+    if (boundVoice && (!boundVoice.voice || boundVoice.type === "clone" && !boundVoice.authorized)) {
+      throw new Error(`段落 ${segment.id} 的音色无效或未授权`);
+    }
   }
 }
 
@@ -76,7 +81,9 @@ export function createScriptVoicePreviewSignature(source: ScriptVoicePreviewSour
   const voice = voiceIdentity(source.voice);
   return JSON.stringify([
     source.scriptVersion,
-    source.segments.map(segment => [segment.id, segment.text]),
+    source.segments.map(({ id, text, binding }) => binding
+      ? [id, text, binding.providerId, binding.modelId, binding.revision, voiceIdentity(binding.voice)]
+      : [id, text]),
     [voice.type, voice.voice, voice.audios?.map(audio => [audio.path, audio.mimeType, audio.text ?? null]) ?? []],
   ]);
 }
@@ -101,11 +108,14 @@ export async function generateScriptVoicePreview(
   let start = 0;
 
   for (const segment of source.segments) {
+    const { binding } = segment;
+    const selected = binding ? voiceIdentity(binding.voice) : voice;
     const asset = await generate({
       ...request,
+      ...(binding ? { providerId: binding.providerId, modelId: binding.modelId } : {}),
       text: segment.text,
-      voice: voice.voice,
-      audios: voice.audios?.map(audio => ({ ...audio })),
+      voice: selected.voice,
+      audios: selected.audios?.map(audio => ({ ...audio })),
     }, segment);
     if (!asset.path || !asset.mimeType || !Number.isFinite(asset.duration) || asset.duration <= 0) {
       throw new Error(`段落 ${segment.id} 的音频资产无效`);

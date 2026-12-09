@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, ne, or, sql } from "drizzle-orm";
 import { sqliteAdmin, sqliteBackgroundJob, sqliteBillingLedger, sqliteMashupRun, sqliteMaterial, sqliteModelRouting, sqliteOrganization, sqliteSettings, sqliteSkillLibrary, sqliteSourceMapping, sqliteUser, sqliteUserProviderGuard, sqliteUserProviderKey, sqliteVoiceCloneEnrollment, sqliteVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, sqliteWallet, sqliteWebSession } from "./schema";
-import type { AdminDatabase } from "./schema";
+import type { AdminDatabase, VoiceCloneEnrollment } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import { maxWalletMicros, validateWalletAmount, walletBalanceOverflow, walletSettlementExceeded, walletStateConflict } from "./billing";
 
@@ -122,6 +122,15 @@ export function connectSqlite(file: string): AdminDatabase {
       try { return db.select().from(sqliteVoiceCloneEnrollment).where(eq(sqliteVoiceCloneEnrollment.id, id)).get(); }
       catch (error) { if (!missingVoiceTable(error, "multiTenantVoiceCloneEnrollment")) throw error; }
     },
+    async listReadyVoiceCloneEnrollments(ownerId, workspaceHash) {
+      try {
+        return db.select().from(sqliteVoiceCloneEnrollment).where(and(eq(sqliteVoiceCloneEnrollment.ownerId, ownerId),
+          eq(sqliteVoiceCloneEnrollment.workspaceHash, workspaceHash), eq(sqliteVoiceCloneEnrollment.state, "ready"))).all();
+      } catch (error) {
+        if (!missingVoiceTable(error, "multiTenantVoiceCloneEnrollment")) throw error;
+        return [];
+      }
+    },
     async hasVoiceCloneEnrollmentForSpeaker(speakerId, excludingProfileId) {
       const filter = and(enrolledSpeaker(speakerId), excludingProfileId ? ne(sqliteVoiceCloneEnrollment.id, excludingProfileId) : undefined);
       try { return !!db.select({ id: sqliteVoiceCloneEnrollment.id }).from(sqliteVoiceCloneEnrollment).where(filter).get(); }
@@ -148,16 +157,23 @@ export function connectSqlite(file: string): AdminDatabase {
       }, { behavior: "immediate" });
     },
     async transitionVoiceCloneEnrollment(record, transition) {
-      const checkpoint = transition.to === "submitting"
-        ? { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore }
-        : transition.to === "ready" ? { vendorCreatedAt: transition.vendorCreatedAt } : {};
+      const custom = record.reference.custom;
+      let checkpoint: Partial<VoiceCloneEnrollment> = {};
+      if (transition.from === "reserved" && transition.to === "submitting") {
+        checkpoint = { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore };
+      } else if (transition.to === "submitting" && transition.from === "submitting" && custom) {
+        checkpoint = { reference: { ...record.reference, speakerId: transition.speakerId } };
+      } else if (transition.to === "ready") {
+        checkpoint = { vendorCreatedAt: transition.vendorCreatedAt };
+        if (custom) checkpoint.reference = { ...record.reference, custom: { ...custom, vendorRevision: transition.vendorRevision } };
+      }
       return db.transaction(tx => {
         const advanced = tx.update(sqliteVoiceCloneEnrollment).set({ state: transition.to, revision: record.revision + 1, ...checkpoint })
           .where(and(eq(sqliteVoiceCloneEnrollment.id, record.id), eq(sqliteVoiceCloneEnrollment.revision, record.revision),
             eq(sqliteVoiceCloneEnrollment.state, transition.from))).returning({ id: sqliteVoiceCloneEnrollment.id }).get();
         if (!advanced) return false;
-        if (transition.to === "ready") tx.insert(sqliteVoiceCloneProfile).values(enrollmentProfile(record, transition.at)).run();
-        if (transition.to === "revoked" && transition.from === "ready") {
+        if (transition.to === "ready" && !custom) tx.insert(sqliteVoiceCloneProfile).values(enrollmentProfile(record, transition.at)).run();
+        if (transition.to === "revoked" && transition.from === "ready" && !custom) {
           tx.update(sqliteVoiceCloneProfile).set({ revokedAt: transition.at, revision: sql`${sqliteVoiceCloneProfile.revision} + 1` })
             .where(eq(sqliteVoiceCloneProfile.id, record.id)).run();
         }

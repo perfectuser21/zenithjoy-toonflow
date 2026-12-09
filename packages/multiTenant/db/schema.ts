@@ -213,6 +213,14 @@ const enrollmentStates = ["reserved", "submitting", "ready", "failed", "revoked"
 type EnrollmentState = typeof enrollmentStates[number];
 type EnrollmentReference = Pick<VoiceCloneProfileWrite, "name" | "speakerId" | "modelRouteId" | "authorizationSource" | "sampleReference" | "authorizedAt"> & {
   apiKeyHash: string;
+  custom?: {
+    kind: "design" | "clone";
+    targetModel: string;
+    endpoint: string;
+    prefix: string;
+    payloadHash: string;
+    vendorRevision?: string;
+  };
 };
 
 export const sqliteVoiceCloneEnrollment = sqliteTable("multiTenantVoiceCloneEnrollment", {
@@ -247,7 +255,8 @@ export type VoiceCloneEnrollment = typeof sqliteVoiceCloneEnrollment.$inferSelec
 export type VoiceCloneEnrollmentScope = Pick<VoiceCloneEnrollment, "ownerId" | "workspaceHash" | "sourceSha256">;
 export type VoiceCloneEnrollmentTransition =
   | { from: "reserved"; to: "submitting"; submittedAt: number; remainingBefore: number }
-  | { from: "submitting"; to: "ready"; at: number; vendorCreatedAt: number }
+  | { from: "submitting"; to: "submitting"; speakerId: string }
+  | { from: "submitting"; to: "ready"; at: number; vendorCreatedAt: number; vendorRevision?: string }
   | { from: "submitting"; to: "failed" }
   | { from: Exclude<EnrollmentState, "revoked">; to: "revoked"; at: number };
 
@@ -335,6 +344,7 @@ export type AdminDatabase = {
   initializeVoiceCloneEnrollments(): Promise<void>;
   getVoiceCloneEnrollment(scope: VoiceCloneEnrollmentScope): Promise<VoiceCloneEnrollment | undefined>;
   getVoiceCloneEnrollmentById(id: string): Promise<VoiceCloneEnrollment | undefined>;
+  listReadyVoiceCloneEnrollments(ownerId: string, workspaceHash: string): Promise<VoiceCloneEnrollment[]>;
   hasVoiceCloneEnrollmentForSpeaker(speakerId: string, excludingProfileId?: string): Promise<boolean>;
   hasVoiceCloneProfileSpeaker(speakerId: string): Promise<boolean>;
   createVoiceCloneEnrollment(record: Pick<VoiceCloneEnrollment, "id" | "ownerId" | "workspaceHash" | "sourceSha256" | "slotKey" | "reference">): Promise<boolean>;

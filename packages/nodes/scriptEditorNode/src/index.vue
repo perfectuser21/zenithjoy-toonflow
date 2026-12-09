@@ -10,6 +10,10 @@
           <button type="button" :disabled="busy || !videoSource" @click="transcribeVideo">转写连接视频</button>
           <button v-if="transcribing" type="button" @click="controller?.abort()">取消转写</button>
         </div>
+        <label v-if="videoSource">
+          <input v-model="identifySpeakers" type="checkbox" :disabled="busy" />
+          识别说话人（OpenRouter / ElevenLabs 云端处理音频，团队账号按模型配置计费）
+        </label>
         <small>稿件最多 20000 字、100 段，单段最多 2000 字。服务器转写最长 5 分钟。</small>
         <p v-if="transcribing" role="status">{{ status }}</p>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
@@ -22,6 +26,7 @@
         <details open>
           <summary>原稿对照</summary>
           <pre>{{ document.originalText }}</pre>
+          <small v-if="transcribedSpeakerCount">识别出 {{ transcribedSpeakerCount }} 位说话人</small>
         </details>
 
         <div v-if="!hasSegmentGraph" class="rawDraft">
@@ -59,7 +64,7 @@
           <summary>段落顺序（{{ orderedCards.length }} 段）</summary>
           <ol>
             <li v-for="(card, index) in orderedCards" :key="card.node.id">
-              <span>{{ segmentTitles[index] }}</span>
+              <span>{{ segmentTitles[index] }}{{ card.value.speaker ? ' · ' + card.value.speaker : '' }}</span>
               <button type="button" :disabled="busy || index === 0" aria-label="上移段落" @click="moveSegment(index, -1)">↑</button>
               <button type="button" :disabled="busy || index === orderedCards.length - 1" aria-label="下移段落" @click="moveSegment(index, 1)">↓</button>
             </li>
@@ -95,9 +100,9 @@ import { isBrowserAudioAsrSupported } from "@toonflow/nodes-scaffold/nodeAsr";
 import { getContentRevision } from "@toonflow/node-shared/contentRevision";
 import { scriptVideoInput, useScriptExtractors } from "@toonflow/node-shared/scriptExtraction";
 import { scriptSegmentTitles } from "@toonflow/node-shared/scriptSegments";
-import { transcribeOnServer } from "./scriptTranscription";
+import { transcribeOnServer, type ScriptTranscript } from "./scriptTranscription";
 import {
-  createScriptDocument, parseScriptDocument, parseSuggestedSegments, type ScriptDocument, type ScriptSegment, type ScriptSource,
+  createScriptDocument, parseScriptDocument, parseSuggestedSegments, scriptRoles, type ScriptDocument, type ScriptRole, type ScriptSegment, type ScriptSource,
 } from "./scriptDocument";
 import {
   reconcileScriptSegments, scriptDraftRevision, scriptMashupNodeType, scriptSegmentNodeType, scriptVoiceNodeType,
@@ -123,7 +128,7 @@ const { id, node, nodeProps, outputs, ai, asr, files } = useNode<{
   result?: { dataType: "VIDEO"; value: NodeMediaValue };
 }>({ label: "文案编辑", outputs: { script: { dataType: "STRING", value: "" } }, onModelsChanged: () => loadModels() });
 type ScriptEditorData = {
-  scriptEditor?: unknown; scriptEditorModel?: unknown; scriptRawDraft?: unknown; scriptGraphSplit?: boolean;
+  scriptEditor?: unknown; scriptEditorModel?: unknown; scriptRawDraft?: unknown; scriptGraphSplit?: boolean; scriptIdentifySpeakers?: boolean;
   scriptMaterialAssignments?: unknown; scriptMashupCaptions?: unknown; scriptPlannedShots?: unknown; scriptMashupBatches?: unknown;
 };
 type SegmentNodeData = { scriptSegment?: unknown; scriptSegmentOrder?: unknown; scriptEditorModel?: unknown; scriptGeneratedSegment?: boolean };
@@ -135,6 +140,10 @@ let savedDocumentError = "";
 try { if (nodeData.scriptEditor) document.value = parseScriptDocument(nodeData.scriptEditor); }
 catch (error) { savedDocumentError = error instanceof Error ? error.message : "保存的文案无法读取"; }
 const pastedText = ref("");
+const identifySpeakers = computed({
+  get: () => nodeData.scriptIdentifySpeakers === true,
+  set: value => { nodeData.scriptIdentifySpeakers = value; },
+});
 const model = computed({
   get: () => typeof nodeData.scriptEditorModel === "string" ? nodeData.scriptEditorModel : "",
   set: value => { nodeData.scriptEditorModel = value; },
@@ -177,10 +186,13 @@ const orderedCards = computed(() => {
 const hasSegmentGraph = computed(() => nodeData.scriptGraphSplit === true || orderedCards.value.length > 0);
 const draftText = computed(() => orderedCards.value.length
   ? orderedCards.value.map(card => card.value.text).join("\n\n") : rawDraft.value);
-const structure = shallowRef<ReturnType<typeof parseSuggestedSegments>>();
+type SuggestedSegment = Pick<ScriptSegment, "text" | "speaker"> & { role: ScriptRole };
+const structure = shallowRef<SuggestedSegment[]>();
 const structureTitles = computed(() => scriptSegmentTitles(structure.value ?? []));
 const segmentTitles = computed(() => scriptSegmentTitles(orderedCards.value.map(card => card.value)));
-watch([document, draftText], () => { structure.value = undefined; });
+const cardRevision = computed(() => scriptDraftRevision(orderedCards.value.map(card => card.value)));
+const transcribedSpeakerCount = computed(() => new Set(document.value?.segments.flatMap(segment => segment.speaker ? [segment.speaker] : [])).size);
+watch([document, draftText, cardRevision], () => { structure.value = undefined; });
 const changingGraph = ref(false);
 const busy = computed(() => !!controller.value || loadingModels.value || changingGraph.value);
 const connectedText = computed(() => inputs.getTargetValues(id, "text").flatMap(input => input.dataType === "STRING" && typeof input.value === "string" ? [input.value] : []).join("\n\n"));
@@ -309,23 +321,31 @@ function startConnectedText() { void startSource({ kind: "pasted" }, connectedTe
 async function transcribeVideo() {
   const source = videoSource.value;
   if (!source || !await confirmReplacement()) return;
+  const identify = identifySpeakers.value;
   await runBound("正在连接服务器转写…", async (signal, directory) => {
     transcribing.value = true;
     try {
-      const { text, revision } = await getVideoTranscript(source, directory, signal);
+      const { text, revision, segments } = await getVideoTranscript(source, directory, identify, signal);
       if (!text) throw new Error("视频中未识别到口播文案，可改用手工贴稿");
-      return () => {
+      const parts = segments?.map(({ speaker, text, start, end }) => ({
+        role: "unclassified" as const, text, speaker, sourceAudioRange: { start, end },
+      })) ?? [];
+      const next = createScriptDocument({ kind: "video", path: source.url, revision }, text, undefined, parts);
+      return async () => {
         validatedVideoRevision.value = revision;
-        replaceSource(createScriptDocument({ kind: "video", path: source.url, revision }, text, undefined, []));
+        replaceSource(next);
+        if (next.segments.length) await writeSegmentGraph(next.segments);
       };
     } finally { transcribing.value = false; }
   });
 }
 
-async function getVideoTranscript(source: NodeMediaValue, directory: string, signal: AbortSignal) {
-  const result = await transcribeOnServer({ directory, path: source.url, revision: source.revision }, signal,
-    message => { status.value = message; }, isBrowserAudioAsrSupported);
-  if (result) return result;
+async function getVideoTranscript(source: NodeMediaValue, directory: string, identify: boolean, signal: AbortSignal): Promise<ScriptTranscript> {
+  const result = await transcribeOnServer({
+    directory, path: source.url, revision: source.revision, ...(identify ? { identifySpeakers: true } : {}),
+  }, signal, message => { status.value = message; }, () => !identify && isBrowserAudioAsrSupported());
+  if (result && (!identify || result.segments?.length)) return result;
+  if (identify) throw new Error("没有取得说话人分段，无法建立角色配音，请重新识别");
   status.value = "正在使用本机语音识别…";
   const bytes = await files.getWorkspaceFiles().read(source.url, signal);
   if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("浏览器转写须使用不超过 100 MB 的视频");
@@ -338,7 +358,7 @@ async function getVideoTranscript(source: NodeMediaValue, directory: string, sig
   return { text, revision };
 }
 
-async function runBound(label: string, action: (signal: AbortSignal, directory: string) => Promise<() => void>) {
+async function runBound(label: string, action: (signal: AbortSignal, directory: string) => Promise<() => void | Promise<void>>) {
   if (controller.value) return;
   const persistence = getPersistence?.();
   if (!persistence) return showError(new Error("请先打开一个已保存的工作区画布"));
@@ -353,9 +373,21 @@ async function runBound(label: string, action: (signal: AbortSignal, directory: 
     const latest = getPersistence?.();
     if (!latest || latest.directory !== binding.directory || latest.canvasPath !== binding.canvasPath
       || videoSource.value?.url !== binding.video || videoSource.value?.revision !== binding.revision) throw new Error("来源、画布或工作区已变化，请重试");
-    apply();
+    await apply();
   } catch (error) { showError(error); }
   finally { if (controller.value === current) controller.value = undefined; status.value = ""; }
+}
+
+function analyzeSpeakerSegments(result: string, segments: ScriptSegmentValue[]): SuggestedSegment[] {
+  let roles: unknown;
+  try { roles = JSON.parse(result.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
+  catch { throw new Error("AI 未返回有效的段落分类"); }
+  if (!Array.isArray(roles) || roles.length !== segments.length) throw new Error("AI 未返回同样数量的段落分类");
+  return segments.map(({ text, speaker }, index) => {
+    const role = scriptRoles.find(candidate => candidate === roles[index]);
+    if (!role) throw new Error("AI 返回的段落分类无效");
+    return { role, text, speaker };
+  });
 }
 
 async function suggestStructure() {
@@ -363,20 +395,25 @@ async function suggestStructure() {
   const current = document.value;
   const text = draftText.value;
   if (!choice || !current || !text.trim()) return;
+  const revision = cardRevision.value;
+  const segments = orderedCards.value.map(card => card.value);
+  const preserveSpeakers = segments.some(segment => segment.speaker);
   await runBound("正在分析文案", async signal => {
     structure.value = undefined;
     const response = await ai.generate({
       ...getNodeModelIdentity(choice), signal,
-      systemPrompt: [
+      systemPrompt: preserveSpeakers
+        ? "按输入顺序给每段中文广告文案标记表达作用。只返回等长的 JSON 字符串数组。每项必须是 hook、pain、product、evidence 或 cta。"
+        : [
         "按表达作用拆解中文广告文案。每段是完整的表达片段，可以包含多句话。每个不同的痛点各拆成一段，按稿件实际内容确定段数。",
         "按原顺序覆盖整份文案。每段逐字摘录原文和标点，不改写、概括、增删、重复或调整顺序。",
         "只输出 JSON 数组。每项严格且仅含 role 和 text。role 只能是 hook（钩子）、pain（痛点）、product（产品）、evidence（证据）、cta（行动号召）。角色允许重复或缺项。最多100段，单段最多2000字。",
       ].join("\n"),
-      prompt: `对以下当前文案分段并建议角色：\n${text}`,
+      prompt: preserveSpeakers ? JSON.stringify(segments.map(segment => segment.text)) : `对以下当前文案分段并建议角色：\n${text}`,
     });
-    const suggested = parseSuggestedSegments(response.text, text);
+    const suggested = preserveSpeakers ? analyzeSpeakerSegments(response.text, segments) : parseSuggestedSegments(response.text, text);
     return () => {
-      if (document.value !== current || draftText.value !== text) throw new Error("当前稿已变化，请重新分析");
+      if (document.value !== current || draftText.value !== text || cardRevision.value !== revision) throw new Error("当前稿已变化，请重新分析");
       structure.value = suggested;
     };
   });
@@ -528,8 +565,9 @@ function migrateSegments() {
   const current = document.value;
   if (!current) return;
   try {
-    void writeSegmentGraph(typeof nodeData.scriptRawDraft === "string"
-      ? createScriptDocument(current.source, rawDraft.value).segments : current.segments);
+    void writeSegmentGraph(current.segments.some(segment => segment.speaker) && rawDraft.value === current.originalText
+      ? current.segments
+      : typeof nodeData.scriptRawDraft === "string" ? createScriptDocument(current.source, rawDraft.value).segments : current.segments);
   } catch (error) { showError(error); }
 }
 
