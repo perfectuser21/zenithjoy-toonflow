@@ -1,16 +1,12 @@
-import { constants, lstat, mkdtemp, open, readFile, rm, writeFile } from "@toonflow/file";
 import { createHash, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { Request } from "express";
 import type { VoiceCloneEnrollment } from "@toonflow/multi-tenant-db";
 import { z } from "zod";
-import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { modelGateway } from "@/utils/multiTenant/gateway";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
 import { configuredEnrollmentSlots, isAuthorizedVoiceCloneRoute, requireVoiceCloneDatabase, voiceCloneWorkspaceHash } from "@/utils/voiceClone";
 import { resolveWorkspace } from "@/utils/workspace";
-import { resolveWorkspacePath } from "@/utils/workspace/files";
+import { extractVoiceCloneSample } from "@/utils/voiceCloneSample";
 
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const sourceFields = {
@@ -92,68 +88,12 @@ function confirmedReady(record: VoiceCloneEnrollment, vendor: z.infer<typeof ven
 
 export async function verifyEnrolledVoiceBeforeSynthesis(profileId: string, key: unknown) {
   const record = await (await requireVoiceCloneDatabase()).getVoiceCloneEnrollmentById(profileId);
-  if (!record) return;
+  if (!record || record.reference.custom) return;
   if (record.state !== "ready" || record.vendorCreatedAt === null || typeof key !== "string" || hash(key) !== record.reference.apiKeyHash) {
     fail(409, "参考音色登记与当前配音路由不匹配");
   }
   const vendor = await queryVendor(key, record.reference.speakerId).catch(() => fail(502, "暂时无法验证参考音色，请稍后再试"));
   if (!confirmedReady(record, vendor)) fail(409, "供应商的参考音色已变化，请联系管理员");
-}
-
-async function extractAudio(directory: string, sourcePath: string, expectedHash: string) {
-  const { path } = await resolveWorkspacePath(directory, sourcePath);
-  const video = await lstat(path);
-  if (!video.isFile() || video.size <= 0 || video.size > 100 * 1024 * 1024) {
-    fail(422, "参考视频须为不超过 100 MB 的普通 MP4 文件");
-  }
-  const signal = AbortSignal.timeout(30_000);
-  const { ffmpeg, ffprobe } = await prepareWorkspaceFfmpeg(signal);
-  const scratch = await mkdtemp(join(tmpdir(), "toonflow-reference-voice-"));
-  try {
-    const input = join(scratch, "source.mp4");
-    const output = join(scratch, "sample.wav");
-    // Hash the exact bounded bytes copied into the private FFmpeg input.
-    const source = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    try {
-      const info = await source.stat();
-      if (!info.isFile() || info.ino !== video.ino || info.dev !== video.dev || info.size !== video.size) {
-        fail(409, "参考视频已变化，请重新提取文案并确认授权");
-      }
-      const stream = source.createReadStream({ start: 0, end: video.size, autoClose: false, signal });
-      const hasher = createHash("sha256");
-      let bytes = 0;
-      await writeFile(input, (async function* () {
-        for await (const chunk of stream) {
-          bytes += chunk.length;
-          hasher.update(chunk);
-          yield chunk;
-        }
-      })(), { mode: 0o600, signal });
-      if (bytes !== video.size || hasher.digest("hex") !== expectedHash) {
-        fail(409, "参考视频已变化，请重新提取文案并确认授权");
-      }
-    } finally {
-      await source.close();
-    }
-    const inputOptions = ["-protocol_whitelist", "file", "-f", "mov", "-format_whitelist", "mov",
-      "-enable_drefs", "0", "-use_absolute_path", "0"];
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "FFREPORT"));
-    const probe = Bun.spawn([ffprobe, "-v", "error", ...inputOptions, "-select_streams", "v:0", "-show_entries", "stream=codec_type",
-      "-of", "csv=p=0", input], { stdout: "pipe", stderr: "ignore", signal, env, windowsHide: true });
-    const [streamType, probeCode] = await Promise.all([probe.stdout.text(), probe.exited]);
-    if (probeCode !== 0 || streamType.trim() !== "video") fail(422, "无法读取参考 MP4 视频");
-    const extraction = Bun.spawn([ffmpeg, "-nostdin", "-v", "error", "-threads", "1", ...inputOptions, "-i", input,
-      "-map", "0:a:0", "-vn", "-sn", "-dn", "-t", "25", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", output],
-      { stdout: "ignore", stderr: "ignore", signal, env, windowsHide: true });
-    if (await extraction.exited !== 0) fail(422, "参考视频中没有可用的原声");
-    const audio = await readFile(output);
-    if (audio.length < 5 * 48_000 || audio.length > 25 * 48_000 + 4096) {
-      fail(422, "参考视频须包含至少 5 秒清晰的人声");
-    }
-    return audio;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
 }
 
 function publicState(record: VoiceCloneEnrollment | undefined, available = false) {
@@ -163,6 +103,7 @@ function publicState(record: VoiceCloneEnrollment | undefined, available = false
 export async function enrollmentStatus(req: Request, input: z.infer<typeof enrollmentStatusSchema>) {
   const { scope, db } = await requireScope(req, input);
   const record = await db.getVoiceCloneEnrollment(scope);
+  if (record?.reference.custom) return publicState(undefined);
   if (!record) {
     const slot = assignedSlot(scope);
     return publicState(undefined, Boolean(slot && !await db.hasVoiceCloneProfileSpeaker(slot.speakerId)
@@ -192,6 +133,7 @@ export async function enrollmentStatus(req: Request, input: z.infer<typeof enrol
 export async function startEnrollment(req: Request, input: z.infer<typeof enrollmentStartSchema>) {
   const { directory, scope, db } = await requireScope(req, input);
   const current = await db.getVoiceCloneEnrollment(scope);
+  if (current?.reference.custom) fail(409, "参考音色登记已占用");
   if (current && current.state !== "reserved") return publicState(current);
   const slot = assignedSlot(scope);
   if (!slot) fail(409, "工作区没有预分配的克隆音色额度，请联系管理员");
@@ -206,7 +148,7 @@ export async function startEnrollment(req: Request, input: z.infer<typeof enroll
     fail(409, "此预分配音色已关联其他档案，请联系工作区管理员");
   }
   const key = await providerKey(req, slot.modelRouteId, slot.apiKeyHash);
-  const audio = await extractAudio(directory, input.sourcePath, input.sourceSha256);
+  const audio = await extractVoiceCloneSample(directory, input.sourcePath, input.sourceSha256);
   let baseline: Awaited<ReturnType<typeof queryVendor>>;
   try {
     baseline = await queryVendor(key, slot.speakerId);
@@ -255,7 +197,7 @@ export async function startEnrollment(req: Request, input: z.infer<typeof enroll
 export async function revokeEnrollment(req: Request, input: z.infer<typeof enrollmentRevokeSchema>) {
   const { scope, db } = await requireScope(req, input);
   let record = await db.getVoiceCloneEnrollment(scope);
-  while (record?.id === input.id) {
+  while (record?.id === input.id && !record.reference.custom) {
     if (record.state === "revoked") return publicState(record);
     if (await db.transitionVoiceCloneEnrollment(record, { from: record.state, to: "revoked", at: Date.now() })) {
       return publicState({ ...record, state: "revoked" });

@@ -14,7 +14,7 @@ import initializePlugins, { initializeHostedSharedCanvasNodes, initializeTrusted
 import { languageRequest, setLocaleFallback, translateError, translateMessage } from "@/lib/i18n";
 import { detectLocale, normalizeLocale } from "@toonflow/i18n";
 
-const autoInstallProviders = ["apiMart.ts", "metaso.ts", "compshare.ts", "minimaxH3.ts", "volcengineTts.ts"];
+const autoInstallProviders = ["apiMart.ts", "metaso.ts", "compshare.ts", "minimaxH3.ts", "aliyunTts.ts", "openRouterTts.ts", "volcengineTts.ts", "volcengineSeedTts.ts"];
 declare const __toonflowWebHashes__: Record<string, string> | undefined;
 const trustedWebHashes = typeof __toonflowWebHashes__ === "undefined" ? {} : __toonflowWebHashes__;
 const hashedWebAssetCache = "public, max-age=31536000, immutable";

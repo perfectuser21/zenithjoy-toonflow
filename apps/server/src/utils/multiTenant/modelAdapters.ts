@@ -50,6 +50,12 @@ function isMinimaxH3PlatformPilot(route: ModelRoute) {
     && route.upstreamModelId === minimaxH3ModelId;
 }
 
+const aliyunModels = new Set(["qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash"]);
+export function supportsCustomVoiceRoute(route: Pick<ModelRoute, "type" | "target" | "providerId" | "upstreamModelId" | "salePrice">) {
+  return route.type === "audio" && route.target === "backend" && route.providerId === "aliyunTts"
+    && route.salePrice.mode === "perRequest" && aliyunModels.has(route.upstreamModelId);
+}
+
 function validateMediaRoute(route: ModelRoute) {
   if (!isMinimaxH3PlatformPilot(route)) return;
   const { costPrice, salePrice } = route;
@@ -277,7 +283,8 @@ function mediaCapabilities({ route, upstream: { model, secretValues } }: ModelEx
     maxReferenceImages: route.type === "image" ? getImageReferenceLimit(route.providerId, model) : undefined,
   });
   if (!safe.success || containsSecret(safe.data, secretValues)) fail("平台模型能力配置无效", 503);
-  return { type: mediaTypeSchema.parse(route.type), supportsPrice: true, ...safe.data, rules: publicRules(model.rules, secretValues) };
+  return { type: mediaTypeSchema.parse(route.type), supportsPrice: true,
+    ...(supportsCustomVoiceRoute(route) ? { supportsCustomVoice: true } : {}), ...safe.data, rules: publicRules(model.rules, secretValues) };
 }
 export type MediaCapabilities = ReturnType<typeof mediaCapabilities>;
 

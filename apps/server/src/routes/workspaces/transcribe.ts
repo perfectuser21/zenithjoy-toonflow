@@ -35,10 +35,10 @@ function jobKey(owner: ReturnType<typeof requestIdentity>, jobId: string) {
 }
 
 router.post("/jobs/start", async (req, res) => {
-  const { directory, jobId, path, revision } = jobStart.parse(req.body, validationOptions());
+  const { directory, jobId, ...source } = jobStart.parse(req.body, validationOptions());
   const { cwd, authorize, owner } = await transcriptionAccess(req, res, directory);
   res.set("Cache-Control", "no-store").json(success(startScriptTranscription({
-    key: jobKey(owner, jobId), jobId, directory: cwd, source: { path, revision }, authorize,
+    key: jobKey(owner, jobId), jobId, directory: cwd, source, authorize,
   })));
 });
 

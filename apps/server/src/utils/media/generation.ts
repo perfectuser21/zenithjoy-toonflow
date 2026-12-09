@@ -24,6 +24,7 @@ import { assertReferenceHash, assertSingleManagedReference, assertVideoHashes, a
 import { aliyunUploadSourceSha256 } from "@/utils/media/aliyunTrustedVersion";
 import { isAuthorizedVoiceCloneRoute, requireAuthorizedProfile } from "@/utils/voiceClone";
 import { verifyEnrolledVoiceBeforeSynthesis } from "@/utils/voiceCloneEnrollment";
+import { verifyCustomVoiceBeforeSynthesis } from "@/utils/voiceCustomEnrollment";
 
 const maxMediaSize = 100 * 1024 * 1024;
 const qwenImage2kSizes = new Map([
@@ -510,16 +511,28 @@ async function executeMedia(
         signal?.throwIfAborted();
         requireGenerationMode(task);
         if (!modelRouteCipher) finish = beginGeneration(provider);
+        let authorizedVoice: AudioRequest["authorizedVoice"];
         if (authorizedVoiceClone) {
-          if (actor?.role !== "user") throw Object.assign(new Error("克隆音色任务归属无效"), { status: 403 });
+          if (actor?.role !== "user" || type !== "audio") throw Object.assign(new Error("专属音色任务归属无效"), { status: 403 });
           const profile = await requireAuthorizedProfile(actor.id, authorizedVoiceClone.profileId, directory);
-          if (profile.speakerId !== authorizedVoiceClone.speakerId) throw Object.assign(new Error("克隆音色档案已更新"), { status: 409 });
-          await verifyEnrolledVoiceBeforeSynthesis(profile.id, provider.config.apiKey);
-          await requireAuthorizedProfile(actor.id, profile.id, directory);
+          if (profile.speakerId !== authorizedVoiceClone.speakerId || profile.modelRouteId !== request.modelId || profile.provider !== provider.id) {
+            throw Object.assign(new Error("专属音色档案或模型路由已更新"), { status: 409 });
+          }
+          if ("enrollment" in profile) {
+            if (profile.enrollment.reference.custom?.targetModel !== upstreamRequest.modelId) {
+              throw Object.assign(new Error("专属音色目标模型已变化"), { status: 409 });
+            }
+            await verifyCustomVoiceBeforeSynthesis(profile.enrollment, provider.config.apiKey, provider.config.baseUrl);
+            authorizedVoice = { kind: "custom" };
+          } else {
+            await verifyEnrolledVoiceBeforeSynthesis(profile.id, provider.config.apiKey);
+          }
+          const current = await requireAuthorizedProfile(actor.id, profile.id, directory);
+          if (current.revision !== profile.revision) throw Object.assign(new Error("专属音色档案已更新"), { status: 409 });
         }
         await task?.beforeSubmit?.();
         markSubmitted();
-        const assets = type === "audio" ? await provider.generateAudio!(parameters as AudioRequest)
+        const assets = type === "audio" ? await provider.generateAudio!({ ...(parameters as AudioRequest), ...(authorizedVoice ? { authorizedVoice } : {}) })
           : type === "image" ? await provider.generateImage!(parameters as ImageRequest) : await provider.generateVideo!(parameters as VideoRequest);
         if (mediaType === "video" && provider.id === "aliyun") task?.onProviderResult?.();
         return assets;

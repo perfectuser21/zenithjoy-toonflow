@@ -5,6 +5,7 @@ import { extname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
+import { transcribeSpeakerAudio } from "./scriptDiarization";
 
 const maximumBytes = 512 * 1024 * 1024;
 const maximumSeconds = 301;
@@ -16,6 +17,7 @@ export const scriptTranscriptionSchema = z.strictObject({
   directory: z.string().min(1).max(4096),
   path: z.string().min(1).max(2000),
   revision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  identifySpeakers: z.boolean().optional(),
 });
 
 const videoFormats = new Map([
@@ -30,11 +32,15 @@ function reject(message: string, status: number) {
   return Object.assign(new Error(message), { status });
 }
 
-function localRuntime() {
+async function localRuntime() {
   const executable = process.env.TOONFLOW_LOCAL_ASR_EXECUTABLE;
   const model = process.env.TOONFLOW_LOCAL_ASR_MODEL;
   if (!executable || !model || !isAbsolute(executable) || !isAbsolute(model)) {
     throw reject("服务器尚未配置本地语音识别", 503);
+  }
+  if (!await lstat(executable).then(file => file.isFile()).catch(() => false)
+    || !await lstat(model).then(file => file.isFile()).catch(() => false)) {
+    throw reject("服务器本地语音识别程序或模型不可用", 503);
   }
   return { executable, model };
 }
@@ -72,8 +78,25 @@ async function reportRecognitionProgress(
   }
 }
 
+async function transcribeLocalSpeech(
+  { executable, model }: Awaited<ReturnType<typeof localRuntime>>, scratch: string, signal: AbortSignal,
+  onProgress: (progress: TranscriptionProgress) => void,
+) {
+  const threads = Math.max(1, Math.min(3, availableParallelism() - 1));
+  const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", String(threads), "-otxt", "-of", "transcript", "-np", "-pp"], {
+    cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "pipe", signal, windowsHide: true, env: { PATH: process.env.PATH },
+  });
+  const [code] = await Promise.all([worker.exited, reportRecognitionProgress(worker.stderr, onProgress)]);
+  signal.throwIfAborted();
+  if (code) throw reject("本地语音识别失败，请稍后重试", 502);
+  const output = join(scratch, "transcript.txt");
+  const result = await lstat(output).catch(() => undefined);
+  if (!result?.isFile() || result.size > maximumTranscriptBytes) throw reject("本地语音识别返回了无效文本", 502);
+  return { text: normalizeTranscript(await readFile(output, "utf8")) };
+}
+
 export async function transcribeWorkspaceVideo(
-  cwd: string, input: Pick<z.infer<typeof scriptTranscriptionSchema>, "path" | "revision">,
+  cwd: string, input: Omit<z.infer<typeof scriptTranscriptionSchema>, "directory">,
   signal: AbortSignal, authorize: () => Promise<void>, onProgress: (progress: TranscriptionProgress) => void,
 ) {
   const format = videoFormats.get(extname(input.path).toLowerCase());
@@ -82,11 +105,7 @@ export async function transcribeWorkspaceVideo(
   }
   const mediaOptions = ["-protocol_whitelist", "file", "-format_whitelist", format, "-f", format, "-max_streams", "16",
     ...(format === "mov" ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : [])];
-  const { executable, model } = localRuntime();
-  if (!await lstat(executable).then(file => file.isFile()).catch(() => false)
-    || !await lstat(model).then(file => file.isFile()).catch(() => false)) {
-    throw reject("服务器本地语音识别程序或模型不可用", 503);
-  }
+  const local = input.identifySpeakers ? undefined : await localRuntime();
   if (transcriptionActive) throw reject("语音识别正在运行，请稍后重试", 429);
   transcriptionActive = true;
   const deadline = AbortSignal.timeout(8 * 60 * 1000);
@@ -141,22 +160,18 @@ export async function transcribeWorkspaceVideo(
         cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "ignore", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
       });
       if (await extraction.exited) throw reject("无法读取视频音轨，请确认视频含有口播", 422);
-      const threads = Math.max(1, Math.min(3, availableParallelism() - 1));
       onProgress({ phase: "recognizing", percent: 0 });
-      const worker = Bun.spawn([executable, "--no-gpu", "-m", model, "-f", "speech.wav", "-l", "zh", "-t", String(threads), "-otxt", "-of", "transcript", "-np", "-pp"], {
-        cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "pipe", signal: active, windowsHide: true, env: { PATH: process.env.PATH },
-      });
-      const [code] = await Promise.all([worker.exited, reportRecognitionProgress(worker.stderr, onProgress)]);
-      active.throwIfAborted();
-      if (code) throw reject("本地语音识别失败，请稍后重试", 502);
-      const output = join(scratch, "transcript.txt");
-      const result = await lstat(output).catch(() => undefined);
-      if (!result?.isFile() || result.size > maximumTranscriptBytes) throw reject("本地语音识别返回了无效文本", 502);
-      const text = normalizeTranscript(await readFile(output, "utf8"));
+      if (!local) {
+        await authorize();
+        await verifySource();
+      }
+      const transcript = local
+        ? await transcribeLocalSpeech(local, scratch, active, onProgress)
+        : await transcribeSpeakerAudio(join(scratch, "speech.wav"), active);
       await authorize();
       await verifySource();
       active.throwIfAborted();
-      return { text, revision };
+      return { ...transcript, revision };
     } finally { await handle.close(); }
   } catch (error) {
     if (deadline.aborted && !signal.aborted) throw reject("视频转写超时，请截取一段口播后再试", 504);

@@ -40,6 +40,7 @@ import * as multiTenant from "@/utils/multiTenant";
 import * as mashupMaterials from "@/utils/multiTenant/mashupMaterials";
 import * as voiceClone from "@/utils/voiceClone";
 import * as voiceCloneEnrollment from "@/utils/voiceCloneEnrollment";
+import * as voiceCustomEnrollment from "@/utils/voiceCustomEnrollment";
 
 export default {
   assets,
@@ -86,4 +87,5 @@ export default {
   mashupMaterials,
   voiceClone,
   voiceCloneEnrollment,
+  voiceCustomEnrollment,
 };

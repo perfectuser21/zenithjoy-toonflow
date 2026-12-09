@@ -80,6 +80,7 @@ export interface CanvasContext extends CanvasInfo {
 
 export interface MediaModel {
   rules?: Rule[];
+  supportsCustomVoice?: boolean;
   supportsPrice?: boolean;
   providerId: string;
   providerLabel: string;

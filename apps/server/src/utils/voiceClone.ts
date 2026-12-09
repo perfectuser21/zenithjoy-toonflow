@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { Request } from "express";
-import { normalizeVoiceCloneSpeaker, openDatabase, type AdminDatabase, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
+import { normalizeVoiceCloneSpeaker, openDatabase, type AdminDatabase, type VoiceCloneEnrollment, type VoiceCloneProfileRecord } from "@toonflow/multi-tenant-db";
 import type { ModelRoute } from "@toonflow/multi-tenant-models/config";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { authorize } from "@/utils/multiTenant";
 import { modelGateway } from "@/utils/multiTenant/gateway";
+import { supportsCustomVoiceRoute } from "@/utils/multiTenant/modelAdapters";
 import { requestIdentity } from "@/utils/multiTenant/runtime";
 import { resolveUserWorkspace, resolveWorkspace } from "@/utils/workspace";
 
@@ -16,6 +17,11 @@ const nullableTimestampSchema = timestampSchema.nullable();
 
 export function isAuthorizedVoiceCloneRoute(route: Pick<ModelRoute, "type" | "providerId" | "upstreamModelId">) {
   return route.type === "audio" && route.providerId === "volcengine" && route.upstreamModelId === "seed-tts-2.0-standard";
+}
+
+function customProfile(record: VoiceCloneEnrollment) {
+  const { name, speakerId, modelRouteId } = record.reference;
+  return { id: record.id, name, speakerId, modelRouteId, provider: "aliyunTts" as const, revision: record.revision, enrollment: record };
 }
 
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -114,18 +120,36 @@ export async function listProfiles(req: Request, directoryInput: string) {
   if (!actor) throw Object.assign(new Error("请先登录创作账号"), { status: 401 });
   const directory = await resolveWorkspace(req, directoryInput);
   const db = await requireVoiceCloneDatabase();
-  const profiles = (await db.listVoiceCloneProfiles(actor.id, voiceCloneWorkspaceHash(directory))).filter(usable);
-  const choices = await Promise.all(profiles.map(async profile => {
-    if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) return;
-    return { id: profile.id, name: profile.name, provider: profile.provider, revision: profile.revision };
+  const workspaceHash = voiceCloneWorkspaceHash(directory);
+  const [volcengine, enrollments] = await Promise.all([
+    db.listVoiceCloneProfiles(actor.id, workspaceHash),
+    db.listReadyVoiceCloneEnrollments(actor.id, workspaceHash),
+  ]);
+  const legacy = await Promise.all(volcengine.filter(usable).map(async profile => {
+    if (await db.hasVoiceCloneEnrollmentForSpeaker(profile.speakerId, profile.id)) return [];
+    const { id, name, provider, revision } = profile;
+    return [{ id, name, provider, revision }];
   }));
-  return choices.filter(choice => choice !== undefined);
+  const custom = enrollments.filter(record => record.reference.custom && record.reference.authorizedAt > 0)
+    .map(customProfile).map(({ id, name, provider, revision }) => ({ id, name, provider, revision }));
+  return [...legacy.flat(), ...custom];
 }
 
 export async function requireAuthorizedProfile(ownerId: string, id: string, directory: string) {
   const db = await requireVoiceCloneDatabase();
   const profile = await db.getVoiceCloneProfile(id);
-  if (!profile) throw Object.assign(new Error("克隆音色档案不存在"), { status: 404 });
+  if (!profile) {
+    const record = await db.getVoiceCloneEnrollmentById(id);
+    if (!record?.reference.custom) throw Object.assign(new Error("专属音色档案不存在"), { status: 404 });
+    if (record.ownerId !== ownerId || record.workspaceHash !== voiceCloneWorkspaceHash(directory)) {
+      throw Object.assign(new Error("无权使用此专属音色档案"), { status: 403 });
+    }
+    if (record.state === "revoked") throw Object.assign(new Error("专属音色的授权已撤销"), { status: 410 });
+    if (record.state !== "ready" || record.reference.authorizedAt <= 0) {
+      throw Object.assign(new Error("专属音色尚未就绪"), { status: 409 });
+    }
+    return customProfile(record);
+  }
   if (profile.ownerId !== ownerId || profile.workspaceHash !== voiceCloneWorkspaceHash(directory)) {
     throw Object.assign(new Error("无权使用此克隆音色档案"), { status: 403 });
   }
@@ -148,8 +172,11 @@ export async function synthesisRequest(req: Request, input: z.infer<typeof voice
   const profile = await requireProfile(req, input.profileId, input.directory);
   const actor = requestIdentity(req)!;
   const execution = await modelGateway.resolve("audio", "multiTenant", profile.modelRouteId, undefined, {}, { actor });
-  if (execution.route.target !== "backend" || execution.route.providerId !== profile.provider
-    || !isAuthorizedVoiceCloneRoute(execution.route)) {
+  const compatibleRoute = "enrollment" in profile
+    ? supportsCustomVoiceRoute(execution.route)
+      && execution.route.upstreamModelId === profile.enrollment.reference.custom?.targetModel
+    : isAuthorizedVoiceCloneRoute(execution.route);
+  if (execution.route.target !== "backend" || execution.route.providerId !== profile.provider || !compatibleRoute) {
     throw Object.assign(new Error("克隆音色模型路由无效"), { status: 409 });
   }
   return {
