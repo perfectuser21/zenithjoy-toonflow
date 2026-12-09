@@ -153,6 +153,8 @@ export function createMultiTenant(dataDirectory: string) {
         await db.initialize();
         await db.initializeSettings();
         if (await db.getAdmin()) fail("超级管理员账号已设置，请登录管理后台", 409);
+        await db.initializeOrganizations();
+        await db.initializeSkillLibrary();
         const passwordHash = await Bun.password.hash(password, { algorithm: "argon2id" });
         try { await db.createAdmin(account, passwordHash); }
         catch {

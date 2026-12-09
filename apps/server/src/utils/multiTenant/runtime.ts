@@ -36,6 +36,8 @@ const backgroundBetaRoutes = new Set(["/api/ai/media/background/analyze", "/api/
   "/api/ai/media/background/cleanup", "/api/ai/media/background/cleanupframe", "/api/ai/media/background/reservations"]);
 const tenantAgentRoutes = new Set([
   "POST /api/agent", "POST /api/agent/create", "GET /api/agent/get", "GET /api/agent/list", "GET /api/agent/skills", "POST /api/agent/skills/import",
+  "POST /api/agent/skilllibrary/list", "POST /api/agent/skilllibrary/read", "POST /api/agent/skilllibrary/save",
+  "POST /api/agent/skilllibrary/publish", "POST /api/agent/skilllibrary/archive", "POST /api/agent/skilllibrary/load",
   "POST /api/agent/answer", "POST /api/agent/canvasresult", "POST /api/agent/stop", "PATCH /api/agent/rename",
   "POST /api/agent/branch", "DELETE /api/agent/message", "DELETE /api/agent/queue", "POST /api/agent/queue/steer",
 ]);

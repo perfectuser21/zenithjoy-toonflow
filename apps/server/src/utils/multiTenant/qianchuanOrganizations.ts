@@ -29,6 +29,7 @@ const organizationSchema = z.strictObject({
   id: z.uuid(), name: nameSchema, code: z.string().regex(/^[A-F0-9]{32}$/), ownerId: qianchuanUserIdSchema, teams: z.array(teamSchema),
   members: z.array(memberSchema), invitations: z.array(invitationSchema), authorizations: z.array(authorizationSchema),
 });
+const skillMembershipSchema = z.object(organizationSchema.pick({ id: true, name: true, ownerId: true, teams: true, members: true }).shape);
 const newAuthorizationSchema = z.strictObject({ name: nameSchema, accessToken: accessTokenSchema, accounts: z.array(accountSchema).min(1).max(100) });
 const secret = createModelSecret(dirname(conf.path));
 const invitationLifetimeMs = 24 * 60 * 60 * 1000;
@@ -91,8 +92,19 @@ function assertTeam(organization: Organization, teamId: string) {
   if (!organization.teams.some(team => team.id === teamId)) fail("找不到该组织的团队", 404);
 }
 
-function activeTeams(organization: Organization, userId: string) {
+function activeTeams(organization: Pick<Organization, "members">, userId: string) {
   return new Set(organization.members.filter(member => member.userId === userId && member.revokedAt === undefined).map(member => member.teamId));
+}
+
+export async function listOrganizationSkillMemberships(db: AdminDatabase, userId: string) {
+  return (await db.listOrganizations(userId)).flatMap(record => {
+    const { id, name, ownerId, teams, members } = skillMembershipSchema.parse(record.payload);
+    if (id !== record.id) fail("组织数据不一致", 503);
+    const owner = ownerId === userId;
+    const teamIds = activeTeams({ members }, userId);
+    const accessibleTeams = teams.filter(team => owner || teamIds.has(team.id));
+    return owner || accessibleTeams.length ? [{ id, name, owner, teams: accessibleTeams }] : [];
+  });
 }
 
 function staffMemberName(userId: string, userName?: string) {
