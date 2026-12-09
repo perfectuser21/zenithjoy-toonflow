@@ -225,7 +225,7 @@ export function useCanvasTools(options: {
         const snapshot = "id" in parsed ? { id: parsed.id, version: parsed.version } : {};
         const textType = "remote-textNode";
         const skillType = "remote-skillNode";
-        await Promise.all((sourceText ? [textType, skillType] : [skillType]).map(options.ensureNodeType));
+        await Promise.all([textType, skillType].map(options.ensureNodeType));
         signal.throwIfAborted();
         const sourceId = sourceText ? crypto.randomUUID() : undefined;
         const skillId = crypto.randomUUID();
