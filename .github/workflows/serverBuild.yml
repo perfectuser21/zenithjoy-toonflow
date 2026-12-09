@@ -78,7 +78,7 @@ jobs:
           PY
           fi
           python3 -B - <<'PY'
-          from contextlib import ExitStack, redirect_stdout
+          from contextlib import ExitStack, nullcontext, redirect_stdout
           import hashlib
           import io
           import json
@@ -88,7 +88,7 @@ jobs:
           import unittest
           import hashlib
           import wave
-          from unittest.mock import patch
+          from unittest.mock import Mock, patch
 
           import sys
           sys.path.insert(0, 'deploy/delivery')
@@ -96,8 +96,9 @@ jobs:
           import backupVolume
           import syncCanvasRelease
           import stagingBackupRetention
+          import releaseImageRetention
           from restoreVolume import parseQuotaRow
-          from volumeSnapshot import capsuleSize
+          from volumeSnapshot import backupCapacity, capsuleSize, quantum, reserve
           from verifyProductSwap import verifySavedSwap
           import releaseHost
           import verifyGeneration
@@ -816,9 +817,70 @@ jobs:
                   self.assertEqual(json.loads(persisted.read_text())['capsuleSha256'], self.manifest['capsuleSha256'])
                   self.assertTrue(self.latest.exists())
 
+              def test_live_payload_is_used_for_peak_and_disk_deficit(self):
+                  with tempfile.TemporaryDirectory() as folder:
+                      volume = Path(folder) / 'live.ext4'
+                      with volume.open('wb') as target:
+                          target.write(b'data')
+                          target.truncate(4 * quantum)
+                      config = {'volumeImage': str(volume), 'backupDirectory': folder,
+                                'backupCapsuleBytes': 2 * reserve}
+                      expected = 322 * quantum + reserve
+                      with patch('volumeSnapshot.availableSpace', return_value=expected - 1):
+                          result = backupCapacity(config)
+                      self.assertEqual(result['requiredBytes'], expected)
+                      self.assertEqual(result['remainingBytes'], -1)
+                      self.assertEqual(result['estimatedPayloadBytes'], quantum)
+
+              def test_superseded_image_requires_a_matching_completed_cutover(self):
+                  name = 'app-before-122-1'
+                  image = 'sha256:old'
+                  old = {'Name': '/' + name, 'Image': image, 'State': {'Status': 'exited'},
+                         'HostConfig': {'ReadonlyRootfs': True}, 'Config': {'Image': 'old'}}
+                  transactions = {name: {'predecessorId': image, 'predecessorImage': 'old'}}
+                  self.assertTrue(releaseImageRetention.retirementTarget(old, transactions,
+                                                                         {'new', 'latest'}, {'old'}))
+                  self.assertFalse(releaseImageRetention.retirementTarget(old, transactions, {image}, {'old'}))
+                  self.assertFalse(releaseImageRetention.retirementTarget(old, {}, set(), {'old'}))
+
+              def test_capsule_ceiling_is_checked_against_live_filesystem(self):
+                  with tempfile.TemporaryDirectory() as folder:
+                      volume = Path(folder) / 'live.ext4'
+                      volume.write_bytes(b'data')
+                      config = {'volumeImage': str(volume), 'backupDirectory': folder,
+                                'backupCapsuleBytes': 256 * quantum}
+                      with self.assertRaisesRegex(RuntimeError, 'configured backup capsule too small'):
+                          backupCapacity(config)
+
+              def test_cold_image_key_is_scoped_and_distinct_from_capsule_keys(self):
+                  receipt = {'imageId': 'sha256:' + 'a' * 64, 'capsuleSha256': 'b' * 64}
+                  self.assertEqual(stagingBackupRetention.archiveKey(receipt, 'production'),
+                                   'aivideoReleaseBackups/hz/retention/images/' + 'a' * 64 + '/' + 'b' * 64 + '.zj')
+                  with self.assertRaisesRegex(RuntimeError, 'invalid archived image identity'):
+                      stagingBackupRetention.archiveKey({**receipt, 'imageId': '../other'})
+
+              def test_archive_readback_failure_keeps_local_image(self):
+                  name = 'app-before-122-1'
+                  request = {'image': 'registry/image@sha256:' + 'a' * 64}
+                  old = {'Image': 'sha256:' + 'a' * 64, 'Id': 'original'}
+                  candidate = (name, old, request)
+                  archive = Mock()
+                  archive.verify.side_effect = RuntimeError('archive readback failed')
+                  commandMock = Mock()
+                  with tempfile.TemporaryDirectory() as directory, patch.multiple(
+                          releaseImageRetention, finishArchived=lambda *_: [], privateDirectory=lambda _: directory,
+                          exportCommand=lambda _: (),
+                          boundedArchive=lambda _command, path, _maximum: path.write_bytes(b'OCI fixture'),
+                          verifyArchive=Mock(), candidates=Mock(return_value=iter([candidate])),
+                          command=commandMock):
+                      with self.assertRaisesRegex(RuntimeError, 'archive readback failed'):
+                          releaseImageRetention.archiveOne({'stateDirectory': directory}, archive,
+                                                           lambda _: ('current', {}),
+                                                           lambda _: nullcontext(), Mock())
+                      commandMock.assert_not_called()
+
           unittest.main()
           PY
-          python3 -B -m unittest discover -s deploy/delivery/tests -p 'testRelease*py'
           bun test apps/server/src/utils/plugins/trustedNodeInitialization.test.ts packages/multiTenant/auth/namedPlatformAdmin.test.ts
       - name: Test simultaneous clip previews
         run: bun test apps/server/src/utils/media/trimReadQueue.test.ts

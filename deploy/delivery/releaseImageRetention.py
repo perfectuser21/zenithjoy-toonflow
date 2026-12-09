@@ -85,8 +85,52 @@ def digest(path):
     return sha.hexdigest()
 
 
+def finishArchived(config, completedBackups, lock):
+    state = Path(config['stateDirectory'])
+    with lock(state / 'release.lock'):
+        latest, completed = completedBackups(config)
+        current = inspect(config['container'])
+        latestRelease = completed[latest]
+        rollbackName = (config['container'] + '-before-' + latestRelease['request']['runId']
+                        + '-' + latestRelease['request']['runAttempt'])
+        rollback = inspect(rollbackName)
+        protected = pinnedImages(config) | {current['Image'], rollback['Image']}
+        completedRequests = [transaction['request'] for transaction in completed.values()]
+        names = set(command('docker', 'ps', '-a', '--format', '{{.Names}}').splitlines())
+        retired = []
+        for path in sorted(state.glob('historicalContainer-*.json')):
+            manifest = rootJson(path, private=True)
+            name = path.name.removeprefix('historicalContainer-').removesuffix('.json')
+            request = manifest.get('request', {})
+            imageId = manifest.get('imageArchive', {}).get('imageId')
+            require(manifest.get('format') == 'canvas-archived-image-v1'
+                    and request in completedRequests
+                    and re.fullmatch(re.escape(config['container']) + r'-before-[0-9]+-[0-9]+', name),
+                    'invalid retired image receipt')
+            if imageId in protected or name == rollbackName:
+                continue
+            if name in names:
+                container = inspect(name)
+                require(container['Id'] == manifest['containerId'] and container['Image'] == imageId
+                        and container['State']['Status'] == 'exited', 'retired container identity changed')
+                command('docker', 'container', 'rm', container['Id'])
+            try:
+                image = json.loads(command('docker', 'image', 'inspect', request['image']))[0]
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 1 or 'No such image' not in error.stderr:
+                    raise
+            else:
+                require(image['Id'] == imageId, 'retired image identity changed')
+                command('docker', 'image', 'rm', request['image'])
+            retired.append(name)
+        return retired
+
+
 def archiveOne(config, archive, completedBackups, lock, atomicJson):
     state = Path(config['stateDirectory'])
+    retired = finishArchived(config, completedBackups, lock)
+    if retired:
+        return retired
     with lock(state / 'release.lock'):
         latest, completed = completedBackups(config)
         target = next(candidates(config, latest, completed), None)
@@ -117,9 +161,7 @@ def archiveOne(config, archive, completedBackups, lock, atomicJson):
                 require(rootJson(path, private=True) == manifest, 'retired image receipt mismatch')
             else:
                 atomicJson(path, manifest)
-            command('docker', 'container', 'rm', old['Id'])
-            command('docker', 'image', 'rm', request['image'])
-            return [name]
+        return finishArchived(config, completedBackups, lock)
 
 
 def restoreImage(config, archive, name, target):
@@ -139,6 +181,5 @@ def restoreImage(config, archive, name, target):
             output.flush()
             os.fsync(output.fileno())
         verifyArchive(artifact, manifest['request'], maximum)
-        # Hard link only after verification, refusing to overwrite an existing path.
         os.link(artifact, target)
     return {'container': name, 'image': manifest['request']['image']}
