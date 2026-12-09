@@ -10,6 +10,7 @@ type ReferencedRequest = VideoRequest & {
 type TaskResponse = { code?: string; message?: string; output?: { task_id?: string; task_status?: string; video_url?: string; code?: string; message?: string } };
 const modelIds = ["wan3.0-video", "wan3.0-video-prime"];
 const imageModelIds = ["qwen-image-3.0-pro", "qwen-image-3.0", "qwen-image-2.1-pro", "qwen-image-2.1-turbo"];
+const audioModelIds = ["qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash"];
 const ratios = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 
 function configuration(context: Context) {
@@ -34,11 +35,11 @@ function signalFor(context: ProviderContext, milliseconds: number) {
 async function requestJson(context: Context, url: string, init: RequestInit): Promise<Record<string, any>> {
   try {
     const response = await context.tool.fetch(url, { ...init, redirect: "error" });
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data || typeof data !== "object" || data.code) {
+    const data: unknown = await response.json().catch(() => null);
+    if (!response.ok || !data || typeof data !== "object" || "code" in data && data.code) {
       throw new Error(`阿里云请求失败（HTTP ${response.status}）：${context.tool.errorMessage(data)}`);
     }
-    return data;
+    return data as Record<string, any>;
   } catch (error) {
     if (context.signal?.aborted) throw new Error("已停止等待，已提交的远端任务可能仍在运行");
     throw new Error(context.tool.errorMessage(error));
@@ -196,11 +197,19 @@ async function pollImageTask(context: Context, taskId: string): Promise<MediaAss
 
 export default {
   id: "aliyun",
-  label: "阿里云万相 3.0",
-  version: "1.0.0",
+  label: "阿里云百炼",
+  version: "1.1.0",
   rules,
   readme: "支持文生视频、首尾帧和多素材参考，也可用提示词编辑参考视频。参考视频总长不超过 15 秒；参考音频总长不超过 15 秒。输入视频加输出视频总长不超过 30 秒。图片/视频/音频分别最多 20MB/100MB/15MB；视频使用 MP4/MOV，音频使用 WAV/MP3。上传素材自动使用阿里云临时存储（北京/新加坡，48 小时有效），其他地域使用公开素材地址。视频时长、帧率等由阿里云校验；长视频需先分镜切段。任务暂停或断线后恢复会继续查询原任务。",
   models: [
+    { id: "qwen-audio-3.1-tts-plus", label: "Qwen Audio 3.1 TTS Plus", type: "audio", voices: [
+      { title: "龙安灵心", voice: "longanlingxin_v3.1" }, { title: "龙安欢", voice: "longanhuan_v3.1" },
+      { title: "龙安风月", voice: "longanfengyue_v3.1" },
+    ] },
+    { id: "qwen-audio-3.1-tts-flash", label: "Qwen Audio 3.1 TTS Flash", type: "audio", voices: [
+      { title: "龙安灵心", voice: "longanlingxin_v3.1" }, { title: "龙安欢", voice: "longanhuan_v3.1" },
+      { title: "龙安风月", voice: "longanfengyue_v3.1" }, { title: "徐南川", voice: "xunanchuan_v3.1" },
+    ] },
     { id: "qwen-image-3.0-pro", label: "千问图像 3.0 专业版", type: "image", mode: ["text", "singleImage", "multiReference"] },
     { id: "qwen-image-3.0", label: "千问图像 3.0", type: "image", mode: ["text", "singleImage", "multiReference"] },
     { id: "qwen-image-2.1-pro", label: "千问图像 2.1 专业版", type: "image", mode: ["text", "singleImage", "multiReference"] },
@@ -218,6 +227,43 @@ export default {
       durationResolutionMap: [{ duration: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30], resolution: ["480P", "720P", "1080P"] }],
     },
   ],
+  async generateAudio(request) {
+    if (!audioModelIds.includes(request.model)) throw new Error("请选择 Qwen Audio 3.1 TTS 模型");
+    const text = request.text ?? request.prompt;
+    if (typeof text !== "string" || !text.trim()) throw new Error("请填写配音文本");
+    if (request.audios?.length || request.images?.length) throw new Error("Qwen Audio 3.1 系统音色不支持参考素材");
+    if (request.format && request.format !== "wav") throw new Error("Qwen Audio 3.1 当前仅支持 WAV 输出");
+    if (request.volume !== undefined || request.other && Object.keys(request.other).length) throw new Error("Qwen Audio 3.1 当前适配不支持音量或额外参数");
+    const sampleRate = request.sampleRate ?? 24000;
+    if (![8000, 16000, 22050, 24000, 44100, 48000].includes(sampleRate)) throw new Error("Qwen Audio 3.1 不支持所选采样率");
+    if (request.speed !== undefined && (!Number.isFinite(request.speed) || request.speed < 0.5 || request.speed > 2)) throw new Error("Qwen Audio 3.1 语速须为 0.5～2");
+    if (request.pitch !== undefined && (!Number.isFinite(request.pitch) || request.pitch < -12 || request.pitch > 12)) throw new Error("Qwen Audio 3.1 音调须为 -12～12 半音");
+    const voice = request.voice?.trim();
+    const voices = request.model.endsWith("plus")
+      ? ["longanlingxin_v3.1", "longanhuan_v3.1", "longanfengyue_v3.1"]
+      : ["longanlingxin_v3.1", "longanhuan_v3.1", "longanfengyue_v3.1", "xunanchuan_v3.1"];
+    if (!voice || !voices.includes(voice)) throw new Error("请选择受支持的 Qwen Audio 系统音色");
+    const { apiKey, baseUrl } = configuration(this);
+    const data = await requestJson(this, `${baseUrl}/api/v1/services/audio/tts/SpeechSynthesizer`, {
+      method: "POST", signal: signalFor(this, 5 * 60 * 1000),
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: request.model, input: { text: text.trim(), voice, format: "wav", sample_rate: sampleRate,
+        ...(request.speed === undefined ? {} : { rate: request.speed }),
+        ...(request.pitch === undefined ? {} : { pitch: 2 ** (request.pitch / 12) }) } }),
+    });
+    const output = data.output;
+    const audio = output?.audio;
+    if (audio && typeof audio === "object" && typeof audio.url === "string") {
+      let url: URL;
+      try { url = new URL(audio.url); } catch { throw new Error("阿里云返回的音频地址无效"); }
+      if (url.protocol !== "https:" || url.username || url.password) throw new Error("阿里云返回的音频地址无效");
+      return [{ mediaType: "audio", type: "url", url: url.href, mimeType: "audio/wav" }];
+    }
+    if (audio && typeof audio === "object" && typeof audio.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(audio.data)) {
+      return [{ mediaType: "audio", type: "base64", data: audio.data, mimeType: "audio/wav" }];
+    }
+    throw new Error("阿里云未返回有效音频");
+  },
   validateVideoRequest(request: ReferencedRequest) {
     this.signal?.throwIfAborted();
     validateRequest(request);
