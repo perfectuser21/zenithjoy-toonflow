@@ -3433,7 +3433,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
   });
   const audioFixture = join(root, "skillVoice.mp3");
   await writeFile(audioFixture, execFileSync("ffmpeg", [
-    "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000:duration=0.4", "-codec:a", "libmp3lame", "-f", "mp3", "pipe:1",
+    "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000:duration=3", "-codec:a", "libmp3lame", "-f", "mp3", "pipe:1",
   ]));
   const project = { name: "技能库验收画布", lastOpenedAt: Date.now() };
   const tenants = createMultiTenant(root);
@@ -3927,6 +3927,13 @@ test("team members load a published Skill into an empty canvas and retain its ou
               const media = Reflect.get(globalThis, "document").querySelector(selector);
               return kind === "image" ? media?.complete && media.naturalWidth > 0 : media?.readyState >= 2;
             }, { timeout: 12000 }, '[data-id="' + card.id + '"] ' + (step.kind === "audio" ? "audio" : "img"), step.kind);
+            if (step.kind === "audio") {
+              const selector = '[data-id="' + card.id + '"] ';
+              await page.locator(selector + 'button[aria-label="播放音频"]:not([disabled])').click();
+              await page.waitForFunction(address => Reflect.get(globalThis, "document").querySelector(address)?.currentTime > 0,
+                { timeout: 12000 }, selector + "audio");
+              await page.locator(selector + 'button[aria-label="暂停音频"]').click();
+            }
           }
         }
         await screenshotAdaptive(page, scenario.screenshot);
