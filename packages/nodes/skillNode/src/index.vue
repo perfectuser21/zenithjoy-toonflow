@@ -2,7 +2,7 @@
   <nodeSkeleton v-bind="nodeProps">
     <div class="skillContent nodrag nopan nowheel">
       <small v-if="workspaceSkill">{{ workspaceSkill.name }} · {{ workspaceSkill.canvasOutputKind === "auto" ? "AI 自动编排" : workspaceSkill.canvasOutputKind === "image" ? "直接出图" : `${workspaceSkill.outputTitles.length} 张文本卡` }}</small>
-      <details v-if="workspaceSkill?.canvasOutputKind === 'auto'">
+      <details v-if="workspaceSkill?.canvasOutputKind === 'auto' && !workspaceSkill.linkedInstructions">
         <summary>Skill 指令</summary>
         <el-input v-model="instructions" type="textarea" :rows="4" :disabled="running" :maxlength="16000" aria-label="Skill 指令" />
       </details>
@@ -132,7 +132,8 @@ const skillInstructions = computed(() => {
 });
 const prompt = computed(() => [...connected.value.map(value => value.dataType === "STRING" ? value.value : undefined), input.value]
   .map(value => value?.trim()).filter(Boolean).join("\n\n"));
-const canRun = computed(() => !!selectedModel.value && !!skillInstructions.value.trim() && (!!prompt.value || !!workspaceSkill.value?.linkedInstructions) && !running.value);
+const canRun = computed(() => !!selectedModel.value && !!skillInstructions.value.trim()
+  && (!!prompt.value || (workspaceSkill.value?.linkedInstructions && workspaceSkill.value.canvasOutputKind !== "auto")) && !running.value);
 
 async function loadModels() {
   if (loading.value) return;
