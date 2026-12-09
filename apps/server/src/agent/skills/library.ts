@@ -99,7 +99,7 @@ function skillContent(content: string) {
   if (typeof name !== "string" || !isWorkspaceSkillName(name) || typeof description !== "string" || !description.trim()) {
     fail("SKILL.md 需要有效的 name 和非空 description", 400);
   }
-  const parsedMetadata = z.object({ canvasOutputCards: z.unknown(), canvasOutputKind: z.unknown().optional() }).safeParse(metadata);
+  const parsedMetadata = z.object({ canvasOutputCards: z.unknown().optional(), canvasOutputKind: z.unknown().optional() }).safeParse(metadata);
   const canvasOutputKind = parsedMetadata.data?.canvasOutputKind;
   const canvas = canvasSkillResultSchema.safeParse({
     instructions: body, outputTitles: parsedMetadata.data?.canvasOutputCards,
@@ -333,7 +333,7 @@ export async function skillLibraryForWorkspace(cwd: string, userId: string, canM
       const { item, canvas } = await readSkill(id);
       if (item.archived) missing();
       if (version !== undefined) checkVersion(item.version, version);
-      if (!canvas) fail("此 Skill 需要提供运行指令和输出卡标题。文本可声明 1 到 12 个互不重复的标题，直接出图需要一个标题", 422);
+      if (!canvas) fail("此 Skill 需要提供运行指令和有效的输出配置。自动编排无需标题，文本可声明 1 到 12 个不同标题，直接出图需要一个标题", 422);
       return { skill: { id, name: item.name, version: item.version, ...canvas } };
     },
   };

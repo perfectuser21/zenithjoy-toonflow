@@ -245,6 +245,7 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     expect(trustedNodeNames.videoConcatNode).toBe("合成成片");
     expect(trustedNodeNames.frameAnalysisNode).toBe("逐帧拉片");
     expect(trustedNodeNames.skillNode).toBe("Skill");
+    expect(trustedNodeNames.audioGenerationNode).toBe("音频生成");
     expect(trustedNodeNames.scriptEditorNode).toBe("文案编辑");
     for (const file of nodeFiles) {
       await writeFile(join(source, file), `candidate:${file}`);
@@ -265,7 +266,7 @@ test("existing workspaces receive trusted nodes from each release", async () => 
     await writeFile(join(source, "frameAnalysisNode.umd.js"), "candidate:frameAnalysis");
     await writeFile(join(target, "frameAnalysisNode.umd.js"), "old:frameAnalysis");
     await writeFile(join(target, "videoNode.umd.js"), "old:video");
-    const updatedNodes = ["textNode", "videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode"];
+    const updatedNodes = ["textNode", "videoGenerationNode", "mashupNode", "videoConcatNode", "ipCardNode", "ipWorkflowNode", "skillNode", "audioGenerationNode"];
     for (const node of updatedNodes) await writeFile(join(target, node + ".umd.js"), "old");
     await initializeHostedSharedCanvasNodes(target, source);
     for (const node of updatedNodes) expect(await readFile(join(target, node + ".umd.js"), "utf8")).toBe(`candidate:${node}.umd.js`);
@@ -3392,6 +3393,48 @@ test("team members load a published Skill into an empty canvas and retain its ou
   const imagePrompt = "黑白摄影风格，连续马术分镜，记录骑手和马的动作变化。";
   const imageTitle = "骑马分镜图";
   const imageFixture = fileURLToPath(new URL("../../../../../apps/web/src/assets/image.png", import.meta.url));
+  const adaptiveInstructions = "根据输入决定要交付什么。图片用黑白摄影风格，配音朗读文案。";
+  const adaptiveCases = [
+    {
+      name: "三段文案",
+      input: "主题：骑马分镜。写三段各有侧重的文案。",
+      plan: [
+        { kind: "text", title: "起步", text: "晨光穿过马场，骑手轻轻收紧缰绳。" },
+        { kind: "text", title: "加速", text: "马蹄从碎步转入奔跑，每个动作都被记录下来。" },
+        { kind: "text", title: "收尾", text: "停下来回看片段，原来速度也可以被拆成一帧一帧。" },
+      ],
+      screenshot: "adaptiveText.png",
+    },
+    {
+      name: "文案和两张图",
+      input: "主题：骑马分镜。写一条说明，再做两张不同的黑白图。",
+      plan: [
+        { kind: "text", title: "分镜说明", text: "把一次奔跑拆为起步和腾跃，看到平时被速度藏起来的动作。" },
+        { kind: "image", title: "起步分镜", prompt: "黑白摄影分镜，骑马开始加速。" },
+        { kind: "image", title: "腾跃分镜", prompt: "黑白摄影分镜，马匹腾空一刻。" },
+      ],
+      screenshot: "adaptiveImages.png",
+    },
+    {
+      name: "文案和配音",
+      input: "主题：骑马分镜。写一段口播，然后用它生成配音。",
+      plan: [
+        { kind: "text", title: "口播文案", text: "一匹马奔跑的时候，四只蹄子会在同一刻离地吗？把画面一帧帧拆开，你就能看清楚。" },
+        { kind: "audio", title: "口播配音", fromText: "口播文案" },
+      ],
+      screenshot: "adaptiveAudio.png",
+    },
+  ] as const;
+  const adaptiveImageFixtures = ["skillStart.png", "skillJump.png"].map((file, index) => {
+    const path = join(root, file);
+    execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-i", imageFixture,
+      "-vf", "crop=iw/2:ih:" + (index === 0 ? "0" : "iw/2") + ":0", "-frames:v", "1", path]);
+    return path;
+  });
+  const audioFixture = join(root, "skillVoice.mp3");
+  await writeFile(audioFixture, execFileSync("ffmpeg", [
+    "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=24000:duration=3", "-codec:a", "libmp3lame", "-f", "mp3", "pipe:1",
+  ]));
   const project = { name: "技能库验收画布", lastOpenedAt: Date.now() };
   const tenants = createMultiTenant(root);
   let service: ReturnType<typeof Bun.spawn> | undefined;
@@ -3435,7 +3478,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
       import { createApp } from "@/app";
       import express from "express";
       const root = process.env.TOONFLOW_DATA_DIR;
-      const { build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture } = JSON.parse(process.env.SKILL_LIBRARY_FIXTURE);
+      const { build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture, adaptiveInstructions, adaptiveCases, adaptiveImageFixtures, audioFixture } = JSON.parse(process.env.SKILL_LIBRARY_FIXTURE);
       const gateway = express();
       gateway.use((_request, response, next) => { response.locals.multiTenantWeb = true; next(); });
       gateway.get("/api/ai/models", (_request, response) => response.json({ code: 200, data: [{
@@ -3444,12 +3487,16 @@ test("team members load a published Skill into an empty canvas and retain its ou
       gateway.post("/api/ai/generate", express.json(), (request, response) => {
         const context = JSON.stringify(request.body.context);
         const imageRun = context.includes(imageInstructions);
-        if (!imageRun) {
+        const adaptiveRun = adaptiveCases.find(scenario => context.includes(scenario.input));
+        if (adaptiveRun) {
+          assert.ok(context.includes(adaptiveInstructions));
+          assert.ok(context.includes("自动编排画布输出"));
+        } else if (!imageRun) {
           assert.ok(context.includes(sharedSkillSource));
           assert.ok(context.includes(sharedSkillInstructions));
           assert.ok(context.includes(canvasInstruction));
         }
-        const result = imageRun ? imagePrompt : JSON.stringify(painPoints);
+        const result = adaptiveRun ? JSON.stringify(adaptiveRun.plan) : imageRun ? imagePrompt : JSON.stringify(painPoints);
         return response.type("text/event-stream").send(
           "data: " + JSON.stringify({ type: "done", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: result }] } }) + "\n\n",
         );
@@ -3458,19 +3505,36 @@ test("team members load a published Skill into an empty canvas and retain its ou
       gateway.get("/api/ai/media/models", (_request, response) => response.json({ code: 200, data: [{
         providerId: "skillImageFixture", providerLabel: "验收", label: "离线图片模型", modelId: "fixture-image",
         type: "image", mode: ["text"], imageSizes: ["1K"], imageRatios: ["1:1"],
+      }, {
+        providerId: "skillAudioFixture", providerLabel: "验收", label: "离线语音模型", modelId: "fixture-voice",
+        type: "audio", mode: ["text"],
       }] }));
+      const submittedPrompts = new Set();
+      const imagePrompts = [imagePrompt, ...adaptiveCases.flatMap(({ plan }) => plan.filter(step => step.kind === "image").map(step => step.prompt))];
+      const voiceText = adaptiveCases[2].plan[0].text;
       gateway.post("/api/ai/media/generate", express.json(), async (request, response) => {
-        const { directory, outputDirectory, prompt, taskId, mediaType, modelId } = request.body;
-        assert.equal(mediaType, "image");
-        assert.equal(modelId, "fixture-image");
-        assert.equal(prompt, "参考 1：\n" + imagePrompt);
+        const { directory, outputDirectory, prompt, taskId, mediaType, modelId, format } = request.body;
+        const isAudio = mediaType === "audio";
+        const spokenOrImagePrompt = prompt.replace(/^参考 1：\n/, "");
+        if (isAudio) {
+          assert.equal(modelId, "fixture-voice");
+          assert.equal(format, "mp3");
+          assert.equal(prompt, voiceText);
+        } else {
+          assert.equal(mediaType, "image");
+          assert.equal(modelId, "fixture-image");
+          assert.ok(imagePrompts.includes(spokenOrImagePrompt), "图片节点收到规划的精确提示词");
+        }
         assert.ok(directory.startsWith(join(root, "multiTenant", "workspaces") + "/"));
         assert.match(outputDirectory, /^assets\/[a-f0-9-]+$/);
-        assert.ok(!imageTasks.size, "一次运行只提交一个图片任务");
-        const path = outputDirectory + "/preview.png";
+        assert.ok(!submittedPrompts.has(spokenOrImagePrompt), "一个结果只提交一个媒体任务");
+        submittedPrompts.add(spokenOrImagePrompt);
+        const path = outputDirectory + (isAudio ? "/voice.mp3" : "/preview.png");
+        const mimeType = isAudio ? "audio/mpeg" : "image/png";
         await mkdir(join(directory, outputDirectory), { recursive: true });
-        await writeFile(join(directory, path), await readFile(imageFixture));
-        imageTasks.set(taskId, { code: 200, data: [{ path, mimeType: "image/png", mediaType: "image" }] });
+        const fixture = isAudio ? audioFixture : adaptiveImageFixtures[imagePrompts.indexOf(spokenOrImagePrompt) - 1] ?? imageFixture;
+        await writeFile(join(directory, path), await readFile(fixture));
+        imageTasks.set(taskId, { code: 200, data: [{ path, mimeType, mediaType }] });
         response.json({ code: 200, data: { taskId } });
       });
       gateway.post("/api/ai/media/tasks/status", express.json(), (request, response) => {
@@ -3487,7 +3551,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
       cwd: serverDirectory, stdout: "ignore", stderr: "inherit",
       env: { ...process.env, NODE_ENV: "dev", TOONFLOW_DATA_DIR: root, TOONFLOW_TRUSTED_CANVAS_BETA: "0",
         TOONFLOW_WORKSPACE_AGENT_USER_IDS: [creator.id, member.id, skillOutsider.id].join(","),
-        SKILL_LIBRARY_FIXTURE: JSON.stringify({ build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture }),
+        SKILL_LIBRARY_FIXTURE: JSON.stringify({ build, sharedSkillSource, sharedSkillInstructions, canvasInstruction, painPoints, imageInstructions, imagePrompt, imageFixture, adaptiveInstructions, adaptiveCases, adaptiveImageFixtures, audioFixture }),
       },
     });
     const port = await waitForSaved(async () => readFile(join(root, "port"), "utf8").catch(() => undefined));
@@ -3511,13 +3575,18 @@ test("team members load a published Skill into an empty canvas and retain its ou
         const directory = join(root, "multiTenant", "workspaces", user.id, "skillFixture");
         const canvasPath = join(directory, "Skill验收.json");
         await mkdir(directory, { recursive: true });
-        await writeFile(canvasPath, JSON.stringify({ toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }));
+        const emptyCanvas = JSON.stringify({ toonflowCanvas: true, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+        await writeFile(canvasPath, emptyCanvas);
+        if (user.id === creator.id) {
+          for (const scenario of adaptiveCases) await writeFile(join(directory, scenario.name + ".json"), emptyCanvas);
+        }
         await tenants.writeUserSettings(user.id, {
           ui: { language: "zh-CN", startupAnimation: false },
           stores: { "toonflow.projectList": { project: { ...project, directory }, projectList: [{ ...project, directory }] } },
         }, 0);
         const page = await context.newPage();
         page.setDefaultTimeout(8000);
+        await page.evaluateOnNewDocument(dir => Reflect.get(globalThis, "localStorage").setItem("toonflow.lastCanvas:" + dir, "Skill验收.json"), directory);
         await page.bringToFront();
         await page.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
         await page.locator('input[autocomplete="username"]').fill(user.userName);
@@ -3551,6 +3620,8 @@ test("team members load a published Skill into an empty canvas and retain its ou
 
       const openLibrary = async (page: typeof owner.page) => {
         await page.bringToFront();
+        const openAssistant = await page.$('button.agentButton');
+        await openAssistant?.click();
         await page.locator(bookSelector).click();
         await page.locator("xpath=//button[normalize-space(.)='技能库']").click();
         await page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { visible: true });
@@ -3560,6 +3631,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
       await owner.page.locator('input[aria-label="技能名称"]').fill(skillName);
       await owner.page.locator('input[aria-label="用途"]').fill("团队文案拆分");
       await owner.page.locator('textarea[aria-label="指令"]').fill(sharedSkillInstructions);
+      await owner.page.select('select[aria-label="运行结果"]', "text");
       await owner.page.locator('textarea[aria-label="画布输出卡片"]').fill(outputTitles.join("\n"));
       const [saved] = await Promise.all([
         waitLibraryResponse(owner.page, "save"), owner.page.locator(libraryButton("保存技能")).click(),
@@ -3615,7 +3687,10 @@ test("team members load a published Skill into an empty canvas and retain its ou
         nodes: z.array(z.object({ id: z.string(), type: z.string(), position: z.object({ x: z.number(), y: z.number() }), data: z.object({
           label: z.string().optional(), textPath: z.string().optional(),
           instructions: z.string().optional(), workspaceSkill: z.object({ id: z.string(), version: z.string() }).optional(),
-          outputs: z.object({ image: z.object({ value: z.object({ url: z.string(), mimeType: z.string() }).nullable() }).optional() }).optional(),
+          outputs: z.object({
+            image: z.object({ value: z.object({ url: z.string(), mimeType: z.string() }).nullable() }).optional(),
+            audio: z.object({ value: z.object({ url: z.string(), mimeType: z.string() }).nullable() }).optional(),
+          }).optional(),
         }) })),
         edges: z.array(z.object({ source: z.string(), target: z.string(), sourceHandle: z.string(), targetHandle: z.string() })),
       });
@@ -3746,6 +3821,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
       }
 
       const reopenedImage = await skillContexts[0]!.newPage();
+      reopenedImage.setDefaultTimeout(12000);
       await reopenedImage.bringToFront();
       await reopenedImage.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
       await reopenedImage.locator(runImageSelector).setTimeout(12000).click();
@@ -3754,6 +3830,116 @@ test("team members load a published Skill into an empty canvas and retain its ou
       { timeout: 12000 }, imageRunner.id);
       expect((await readGraph(owner.canvasPath)).nodes.filter(node => node.type === "remote-imageGenerationNode")).toHaveLength(1);
       console.log("SKILL_RUNNER_LINKED_IMAGE_E2E_VERIFIED");
+      const demoScreenshots = process.env.TOONFLOW_ADAPTIVE_SKILL_SCREENSHOTS;
+      const adaptiveName = "adaptive-storyboard";
+      await openLibrary(reopenedImage);
+      await reopenedImage.locator(libraryButton("新建技能")).click();
+      await reopenedImage.locator('input[aria-label="技能名称"]').fill(adaptiveName);
+      await reopenedImage.locator('input[aria-label="用途"]').fill("根据输入自动生成文案、图片或配音");
+      await reopenedImage.locator('textarea[aria-label="指令"]').fill(adaptiveInstructions);
+      expect(await reopenedImage.select('select[aria-label="运行结果"]', "auto")).toEqual(["auto"]);
+      const [adaptiveSaved] = await Promise.all([
+        waitLibraryResponse(reopenedImage, "save"), reopenedImage.locator(libraryButton("保存技能")).click(),
+      ]);
+      expect(adaptiveSaved.status()).toBe(200);
+      const adaptiveItem = itemResponse.shape.data.shape.item.extend({ canvasCompatible: z.literal(true) })
+        .parse((await adaptiveSaved.json()).data.item);
+      await reopenedImage.waitForSelector('textarea[aria-label="要处理的文案"]:not([disabled])', { visible: true });
+      await reopenedImage.locator('[role="dialog"]:has(nav[aria-label="技能范围"]) .el-dialog__headerbtn').click();
+      await reopenedImage.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+      const mediaNodeTypes = { text: "remote-textNode", image: "remote-imageGenerationNode", audio: "remote-audioGenerationNode" } as const;
+
+      async function screenshotAdaptive(page: typeof reopenedImage, fileName: string) {
+        if (!demoScreenshots) return;
+        await page.locator('.canvasRuntime:not(.backgroundCanvas) button[aria-label="适应视图"]').click();
+        await page.mouse.move(30, 100);
+        await Bun.sleep(350);
+        await page.screenshot({ path: join(demoScreenshots, fileName) });
+      }
+
+      for (const scenario of adaptiveCases) {
+        if (demoScreenshots) console.log("Adaptive canvas scenario", scenario.name);
+        const page = await skillContexts[0]!.newPage();
+        page.setDefaultTimeout(12000);
+        await page.bringToFront();
+        await page.goto(origin + "/#/workspace", { waitUntil: "domcontentloaded" });
+        await page.waitForSelector(bookSelector, { visible: true });
+        await page.locator('.canvasRuntime:not(.backgroundCanvas) button[aria-label="切换画布"]').click();
+        const entry = await page.waitForFunction(fileName =>
+          Array.from<{ title: string; getClientRects(): { length: number } }>(
+            Reflect.get(globalThis, "document").querySelectorAll(".canvasEntry"),
+          ).find(item => item.title === fileName && item.getClientRects().length),
+        { timeout: 12000 }, scenario.name + ".json");
+        await entry.asElement()!.click();
+        await entry.dispose();
+        await page.waitForFunction(name =>
+          Reflect.get(globalThis, "document").querySelector('.canvasRuntime:not(.backgroundCanvas) button[aria-label="切换画布"]')?.textContent?.trim() === name,
+        { timeout: 12000 }, scenario.name);
+        const canvasPath = join(owner.directory, scenario.name + ".json");
+        await openLibrary(page);
+        await page.locator(`xpath=//button[strong[text()="${adaptiveName}"]]`).click();
+        await page.locator('textarea[aria-label="要处理的文案"]').fill("主题：骑马分镜。");
+        await page.locator(libraryButton("加入画布")).click();
+        await page.waitForSelector('[role="dialog"] nav[aria-label="技能范围"]', { hidden: true });
+        const initial = await readGraph(canvasPath);
+        const runner = initial.nodes.find(node => node.data.workspaceSkill?.id === adaptiveItem.id)!;
+        const input = initial.nodes.find(node => node.data.label === "输入")!;
+        expect(initial.nodes.map(node => node.type)).toEqual(["remote-textNode", "remote-skillNode"]);
+        expect(initial.edges).toEqual([{ source: input.id, sourceHandle: "text", target: runner.id, targetHandle: "in" }]);
+        await page.locator('[data-id="' + input.id + '"] button.editButton:not([disabled])').click();
+        await page.locator('button[aria-label="切换到原文"]').click();
+        await page.locator('textarea[aria-label="编辑文本内容"]').fill(scenario.input);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector(".textEditor", { hidden: true });
+        await page.locator('button[aria-label="关闭对话"]').click();
+        await page.waitForSelector('button.agentButton', { visible: true });
+        if (scenario === adaptiveCases[0]) await screenshotAdaptive(page, "adaptiveBefore.png");
+        const [planned] = await Promise.all([
+          page.waitForResponse(response => new URL(response.url()).pathname === "/api/ai/generate"),
+          page.locator(`xpath=//div[@data-id="${runner.id}"]//button[normalize-space(.)="运行 Skill" and not(@disabled)]`).click(),
+        ]);
+        expect(planned.status()).toBe(200);
+        const finished = await waitForSaved(async () => {
+          const error = await page.$eval('[data-id="' + runner.id + '"]', node => node.querySelector('[role="alert"]')?.textContent?.trim());
+          if (error) throw new Error(error);
+          const graph = await readGraph(canvasPath);
+          const cards = graph.nodes.filter(node => node.id !== runner.id && node.id !== input.id);
+          if (cards.length !== scenario.plan.length) return;
+          for (const step of scenario.plan) {
+            const card = cards.find(node => node.data.label === step.title);
+            if (!card || !(step.kind === "text" ? card.data.textPath : card.data.outputs?.[step.kind]?.value?.url)) return;
+          }
+          return { cards, edges: graph.edges };
+        }, 16000);
+        expect(finished.cards.map(card => card.data.label)).toEqual(scenario.plan.map(step => step.title));
+        let imageIndex = 0;
+        for (const step of scenario.plan) {
+          const card = finished.cards.find(node => node.data.label === step.title)!;
+          expect(card.type).toBe(mediaNodeTypes[step.kind]);
+          const source = "fromText" in step ? finished.cards.find(node => node.data.label === step.fromText)!.id : runner.id;
+          expect(finished.edges.some(edge => edge.source === source && edge.target === card.id)).toBe(true);
+          if (step.kind === "text") {
+            expect(await readFile(join(owner.directory, card.data.textPath!), "utf8")).toBe(step.text);
+          } else {
+            expect(await readFile(join(owner.directory, card.data.outputs![step.kind]!.value!.url)))
+              .toEqual(await readFile(step.kind === "audio" ? audioFixture : adaptiveImageFixtures[imageIndex++]!));
+            await page.waitForFunction((selector, kind) => {
+              const media = Reflect.get(globalThis, "document").querySelector(selector);
+              return kind === "image" ? media?.complete && media.naturalWidth > 0 : media?.readyState >= 2;
+            }, { timeout: 12000 }, '[data-id="' + card.id + '"] ' + (step.kind === "audio" ? "audio" : "img"), step.kind);
+            if (step.kind === "audio") {
+              const selector = '[data-id="' + card.id + '"] ';
+              await page.locator(selector + 'button[aria-label="播放音频"]:not([disabled])').click();
+              await page.waitForFunction(address => Reflect.get(globalThis, "document").querySelector(address)?.currentTime > 0,
+                { timeout: 12000 }, selector + "audio");
+              await page.locator(selector + 'button[aria-label="暂停音频"]').click();
+            }
+          }
+        }
+        await screenshotAdaptive(page, scenario.screenshot);
+        await page.close();
+      }
+      console.log("ADAPTIVE_SKILL_TEXT_IMAGE_AUDIO_CANVAS_E2E_VERIFIED");
       console.log("SKILL_LIBRARY_TEAM_CANVAS_E2E_VERIFIED");
     } finally {
       await Promise.all(skillContexts.map(context => context.close()));
@@ -3764,7 +3950,7 @@ test("team members load a published Skill into an empty canvas and retain its ou
     if (service) await service.exited;
     await rm(root, { recursive: true, force: true });
   }
-}, 90000);
+}, 120000);
 
 test("short, overlong and delayed AAC each stay inside their own video segment", async () => {
   const root = await mkdtemp(join(tmpdir(), "toonflowConcatAudio"));
