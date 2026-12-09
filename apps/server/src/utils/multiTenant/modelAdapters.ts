@@ -7,7 +7,9 @@ import type { ModelPrice, ModelRoute } from "@toonflow/multi-tenant-models/confi
 import { translateMessage } from "@/lib/i18n";
 import { getModelLimits, getModelReasoning, providerSchema } from "@/utils/ai/provider";
 import { getChannel } from "@/utils/channel";
-import { mediaModelsSchema, parseAccountProviderSources, validateMediaProviderSource } from "@/utils/media/provider";
+import { canDeliverOpenRouterReferences } from "@/utils/media/openRouterReferences";
+import { openRouterVideoProviderId } from "@toonflow/providers/media/openRouterVideo";
+import { mediaModelsSchema, parseAccountProviderSources, validateMediaProviderSource, videoInputCapabilities } from "@/utils/media/provider";
 
 const mediaTypeSchema = z.enum(["image", "video", "audio"]);
 const cloudLanguageSchema = providerSchema.extend({ token: z.string().trim().min(1).max(16384).optional() })
@@ -265,6 +267,8 @@ function mediaCapabilities({ route, upstream: { model, secretValues } }: ModelEx
     durationResolutionMap: z.array(z.object({ duration: z.array(z.number().positive()).max(100), resolution: z.array(safeString).max(100) })).max(100).optional(),
     audio: z.union([z.boolean(), z.literal("optional")]).optional(),
     adaptiveFrameRatio: z.boolean().optional(),
+    separateFrameModes: z.boolean().optional(),
+    ...videoInputCapabilities,
     imageSizes: z.array(safeString).max(100).optional(), imageRatios: z.array(z.string().regex(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/)).max(100).optional(),
     maxReferenceImages: mediaModelsSchema.element.shape.maxReferenceImages,
     voices: z.array(z.object({ title: safeString, voice: safeString })).max(1000).optional(),
@@ -289,7 +293,8 @@ const mediaAdapter: ModelAdapter<MediaUpstream, MediaCapabilities, Cloud> = {
         return providers.flatMap(provider => {
           if (provider.kind !== "media" || provider.id.toLowerCase() === "toonflow" || !provider.source) return [];
           const metadata = validateMediaProviderSource(provider.source);
-          return metadata.models.filter(model => model.type === type).map(model => ({ target: "backend" as const,
+          return metadata.models.filter(model => model.type === type
+            && (provider.id !== openRouterVideoProviderId || model.openRouterRequiresHttps !== true || canDeliverOpenRouterReferences())).map(model => ({ target: "backend" as const,
             providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type }));
         });
       },

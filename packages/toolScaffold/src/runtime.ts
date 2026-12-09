@@ -88,6 +88,10 @@ export interface MediaModel {
   type: "image" | "video" | "audio";
   mode?: unknown;
   adaptiveFrameRatio?: boolean;
+  separateFrameModes?: boolean;
+  requirePrompt?: boolean;
+  videoResolutions?: string[];
+  requiredReferences?: { image?: number; video?: number; audio?: number; anyOf?: ("image" | "video" | "audio")[] };
   imageSizes?: string[];
   imageRatios?: string[];
   maxReferenceImages?: number;
