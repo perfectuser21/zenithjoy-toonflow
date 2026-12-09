@@ -5,6 +5,8 @@
         <textarea :value="segment.text" rows="3" maxlength="2000" aria-label="段落文案"
           @input="updateText" />
         <div class="controls">
+          <input :value="segment.speaker ?? ''" maxlength="80" aria-label="说话人" placeholder="说话人（默认配音）"
+            @change="updateSpeaker" />
           <select :value="segment.role" aria-label="段落角色" @change="updateRole">
             <option v-for="role in scriptSegmentRoles" :key="role" :value="role">{{ scriptRoleLabels[role] }}</option>
           </select>
@@ -70,16 +72,21 @@ watch(segment, current => {
 }, { immediate: true, flush: "sync" });
 onScopeDispose(() => pending.value?.abort());
 
-function update(change: Partial<Pick<ScriptSegmentValue, "role" | "text">>) {
+function update(change: Partial<Pick<ScriptSegmentValue, "role" | "text" | "speaker">>) {
   const before = segment.value;
   if (!before) return;
   pending.value?.abort();
-  data.scriptSegment = { id: before.id, role: before.role, text: before.text, ...change, revision: before.revision + 1 };
+  const { aiSuggestion: _suggestion, ...current } = before;
+  data.scriptSegment = { ...current, ...change, revision: before.revision + 1 };
   error.value = "";
 }
 
 function updateText(event: Event) {
   if (event.currentTarget instanceof HTMLTextAreaElement) update({ text: event.currentTarget.value });
+}
+
+function updateSpeaker(event: Event) {
+  if (event.currentTarget instanceof HTMLInputElement) update({ speaker: event.currentTarget.value.trim() || undefined });
 }
 
 function updateRole(event: Event) {
@@ -134,7 +141,8 @@ function acceptSuggestion() {
   padding: 10px;
   textarea { width: 100%; box-sizing: border-box; resize: vertical; color: inherit; background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 5px; }
   .controls { display: flex; gap: 6px; flex-wrap: wrap; }
-  button, select { padding: 4px 7px; color: inherit; background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 5px; }
+  button, select, input { padding: 4px 7px; color: inherit; background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); border-radius: 5px; }
+  input { min-width: 0; width: 138px; }
   p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   [role="alert"] { color: var(--el-color-danger); }
 }

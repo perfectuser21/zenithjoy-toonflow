@@ -16,6 +16,7 @@ import { detectMimeType, readPriceReference } from "@/utils/media/priceReference
 import type { ModelActor } from "@toonflow/multi-tenant-gateway/types";
 import { currentIdentity } from "@/utils/multiTenant/context";
 import { modelGateway } from "@/utils/multiTenant/gateway";
+import { isSpeakerTranscriptionRoute, speakerTranscriptionModel } from "@/utils/multiTenant/modelAdapters";
 import { downloadPublicFile } from "@/utils/workspace/download";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { assertWanReferenceDuration, parseWanProbeDuration } from "@/utils/media/wanDuration";
@@ -24,6 +25,7 @@ import { assertReferenceHash, assertSingleManagedReference, assertVideoHashes, a
 import { aliyunUploadSourceSha256 } from "@/utils/media/aliyunTrustedVersion";
 import { isAuthorizedVoiceCloneRoute, requireAuthorizedProfile } from "@/utils/voiceClone";
 import { verifyEnrolledVoiceBeforeSynthesis } from "@/utils/voiceCloneEnrollment";
+import { verifyCustomVoiceBeforeSynthesis } from "@/utils/voiceCustomEnrollment";
 
 const maxMediaSize = 100 * 1024 * 1024;
 const qwenImage2kSizes = new Map([
@@ -179,11 +181,13 @@ function imageOptions(value: unknown, pattern: RegExp) {
 }
 
 export async function listMediaModels(): Promise<MediaModel[]> {
-  if (modelGateway.enabled()) return modelGateway.catalog(["image", "video", "audio"], currentIdentity(), route => !isAuthorizedVoiceCloneRoute(route));
+  if (modelGateway.enabled()) return modelGateway.catalog(["image", "video", "audio"], currentIdentity(),
+    route => !isAuthorizedVoiceCloneRoute(route) && !isSpeakerTranscriptionRoute(route));
   const installedProviders = await listMediaProviders();
   installedProviders.sort((left, right) => Number(right.id === "toonflow") - Number(left.id === "toonflow"));
   return installedProviders.filter(provider => provider.id !== "toonflow" || !!getAccountProvider()).flatMap(provider => provider.models.flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
+    if (provider.id === "openRouterTts" && model.id === speakerTranscriptionModel) return [];
     const builtIn = (mediaProviders as readonly Provider[]).find(item => item.id === provider.id)?.models.find(item => item.id === model.id);
     return [{
       providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type: model.type,
@@ -510,16 +514,28 @@ async function executeMedia(
         signal?.throwIfAborted();
         requireGenerationMode(task);
         if (!modelRouteCipher) finish = beginGeneration(provider);
+        let authorizedVoice: AudioRequest["authorizedVoice"];
         if (authorizedVoiceClone) {
-          if (actor?.role !== "user") throw Object.assign(new Error("克隆音色任务归属无效"), { status: 403 });
+          if (actor?.role !== "user" || type !== "audio") throw Object.assign(new Error("专属音色任务归属无效"), { status: 403 });
           const profile = await requireAuthorizedProfile(actor.id, authorizedVoiceClone.profileId, directory);
-          if (profile.speakerId !== authorizedVoiceClone.speakerId) throw Object.assign(new Error("克隆音色档案已更新"), { status: 409 });
-          await verifyEnrolledVoiceBeforeSynthesis(profile.id, provider.config.apiKey);
-          await requireAuthorizedProfile(actor.id, profile.id, directory);
+          if (profile.speakerId !== authorizedVoiceClone.speakerId || profile.modelRouteId !== request.modelId || profile.provider !== provider.id) {
+            throw Object.assign(new Error("专属音色档案或模型路由已更新"), { status: 409 });
+          }
+          if ("enrollment" in profile) {
+            if (profile.enrollment.reference.custom?.targetModel !== upstreamRequest.modelId) {
+              throw Object.assign(new Error("专属音色目标模型已变化"), { status: 409 });
+            }
+            await verifyCustomVoiceBeforeSynthesis(profile.enrollment, provider.config.apiKey, provider.config.baseUrl);
+            authorizedVoice = { kind: "custom" };
+          } else {
+            await verifyEnrolledVoiceBeforeSynthesis(profile.id, provider.config.apiKey);
+          }
+          const current = await requireAuthorizedProfile(actor.id, profile.id, directory);
+          if (current.revision !== profile.revision) throw Object.assign(new Error("专属音色档案已更新"), { status: 409 });
         }
         await task?.beforeSubmit?.();
         markSubmitted();
-        const assets = type === "audio" ? await provider.generateAudio!(parameters as AudioRequest)
+        const assets = type === "audio" ? await provider.generateAudio!({ ...(parameters as AudioRequest), ...(authorizedVoice ? { authorizedVoice } : {}) })
           : type === "image" ? await provider.generateImage!(parameters as ImageRequest) : await provider.generateVideo!(parameters as VideoRequest);
         if (mediaType === "video" && provider.id === "aliyun") task?.onProviderResult?.();
         return assets;

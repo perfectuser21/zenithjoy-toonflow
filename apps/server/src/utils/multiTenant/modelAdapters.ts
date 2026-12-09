@@ -50,6 +50,24 @@ function isMinimaxH3PlatformPilot(route: ModelRoute) {
     && route.upstreamModelId === minimaxH3ModelId;
 }
 
+const aliyunModels = new Set(["qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash"]);
+export function supportsCustomVoiceRoute(route: Pick<ModelRoute, "type" | "target" | "providerId" | "upstreamModelId" | "salePrice">) {
+  return route.type === "audio" && route.target === "backend" && route.providerId === "aliyunTts"
+    && route.salePrice.mode === "perRequest" && aliyunModels.has(route.upstreamModelId);
+}
+
+export const speakerTranscriptionModel = "elevenlabs/scribe-v2";
+export const speakerTranscriptionRouteId = "openrouter-speaker-transcription";
+export function isSpeakerTranscriptionRoute(route: Pick<ModelRoute, "type" | "target" | "providerId" | "upstreamModelId">) {
+  return route.type === "audio" && route.target === "backend" && route.providerId === "openRouterTts"
+    && route.upstreamModelId === speakerTranscriptionModel;
+}
+
+const speakerTranscriptionRequest = z.strictObject({
+  kind: z.literal("speakerTranscription"),
+  sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 function validateMediaRoute(route: ModelRoute) {
   if (!isMinimaxH3PlatformPilot(route)) return;
   const { costPrice, salePrice } = route;
@@ -208,6 +226,10 @@ function restoreMedia(value: unknown, route: ModelRoute): MediaUpstream {
 }
 
 function validateMedia({ route, upstream }: ModelExecution<MediaUpstream>, request: unknown) {
+  if (isSpeakerTranscriptionRoute(route)) {
+    if (!speakerTranscriptionRequest.safeParse(request).success) fail("说话人识别须从文案节点提交");
+    return;
+  }
   const parsed = requestSchema.safeParse(request);
   if (!parsed.success) fail("模型参数不在平台允许的范围内");
   const { images, other } = parsed.data;
@@ -277,7 +299,8 @@ function mediaCapabilities({ route, upstream: { model, secretValues } }: ModelEx
     maxReferenceImages: route.type === "image" ? getImageReferenceLimit(route.providerId, model) : undefined,
   });
   if (!safe.success || containsSecret(safe.data, secretValues)) fail("平台模型能力配置无效", 503);
-  return { type: mediaTypeSchema.parse(route.type), supportsPrice: true, ...safe.data, rules: publicRules(model.rules, secretValues) };
+  return { type: mediaTypeSchema.parse(route.type), supportsPrice: true,
+    ...(supportsCustomVoiceRoute(route) ? { supportsCustomVoice: true } : {}), ...safe.data, rules: publicRules(model.rules, secretValues) };
 }
 export type MediaCapabilities = ReturnType<typeof mediaCapabilities>;
 
@@ -338,6 +361,7 @@ const mediaAdapter: ModelAdapter<MediaUpstream, MediaCapabilities, Cloud> = {
   validate: validateMedia,
   maximumUsage(execution, request) {
     validateMedia(execution, request);
+    if (isSpeakerTranscriptionRoute(execution.route)) return { requests: 1 };
     const { duration } = requestSchema.parse(request);
     return { requests: 1, ...(execution.route.type === "video" && duration ? { seconds: duration } : {}) };
   },
