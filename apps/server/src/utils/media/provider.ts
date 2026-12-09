@@ -6,6 +6,7 @@ import { lstat, mkdir, readFile, readdir, unlink, writeAtomicSync } from "@toonf
 import { dirname, join } from "node:path";
 import { createContext, SourceTextModule } from "node:vm";
 import type { AudioConvertOptions, Provider, ProviderTaskData, ProviderTools } from "@toonflow/providers";
+import { openRouterVideoModelsUrl, openRouterVideoProviderId, parseOpenRouterVideoModels } from "@toonflow/providers/media/openRouterVideo";
 import { parse, parseExpression } from "@babel/parser";
 import { z } from "zod";
 import conf from "@/utils/conf";
@@ -25,6 +26,16 @@ const providerIdSchema = z.string().max(96).regex(/^[a-z][a-zA-Z0-9]*$/)
   .refine(value => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(value), "供应商 ID 不能是系统保留文件名");
 export const mediaProviderFileSchema = z.string().refine(value => value.endsWith(".ts") && providerIdSchema.safeParse(value.slice(0, -3)).success, "供应商文件名无效");
 const providerRulesSchema = z.array(z.record(z.string(), z.json()));
+const referenceMinimum = z.number().int().min(1).max(64).optional();
+export const videoInputCapabilities = {
+  requirePrompt: z.boolean().optional(),
+  maxReferenceAssets: z.number().int().positive().max(256).optional(),
+  videoResolutions: z.array(z.string().regex(/^\d{2,4}p$|^\d{1,2}k$/i)).max(32).optional(),
+  requiredReferences: z.strictObject({
+    image: referenceMinimum, video: referenceMinimum, audio: referenceMinimum,
+    anyOf: z.array(z.enum(["image", "video", "audio"])).min(1).max(3).optional(),
+  }).optional(),
+};
 export const mediaModelsSchema = z.array(z.object({
   id: z.string().min(1).max(200).refine(value => !!value.trim()),
   label: z.string().min(1).max(200).refine(value => !!value.trim()),
@@ -34,6 +45,8 @@ export const mediaModelsSchema = z.array(z.object({
   imageRatios: z.array(z.string()).optional(),
   maxReferenceImages: z.number().int().min(0).max(256).optional(),
   adaptiveFrameRatio: z.boolean().optional(),
+  separateFrameModes: z.boolean().optional(),
+  ...videoInputCapabilities,
   durationResolutionMap: z.array(z.object({
     duration: z.array(z.number()),
     resolution: z.array(z.string()),
@@ -496,6 +509,12 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
     signal: AbortSignal.timeout(30000), redirect: "error",
   });
   if (!response.ok) throw new Error(t`获取媒体模型列表失败（HTTP ${response.status}）`);
+  const body: unknown = await response.json();
+  if (provider.id === openRouterVideoProviderId && modelsUrl.href === openRouterVideoModelsUrl) {
+    const models = mediaModelsSchema.parse(parseOpenRouterVideoModels(body));
+    if (!models.length) throw new Error("未获取到 OpenRouter 视频模型，保留原有列表");
+    return saveMediaProvider(fileName, models, provider.revision, apiKey);
+  }
   const result = z.object({ data: z.array(mediaModelsSchema.element.partial({ label: true, type: true }).extend({
     modelInfo: z.object({
       mode: z.array(z.union([z.string().min(1), z.array(z.string().min(1))])).optional(),
@@ -505,7 +524,7 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
       imageRatios: z.array(z.string().min(1)).optional(),
       maxReferenceImages: mediaModelsSchema.element.shape.maxReferenceImages,
     }).catchall(z.json()).optional(),
-  })).max(2000) }).parse(await response.json());
+  })).max(2000) }).parse(body);
   if (!result.data.length) throw new Error("未获取到媒体模型，保留原有列表");
   const requestedType = z.enum(["text", "image", "video", "audio"]).safeParse(modelsUrl.searchParams.get("type"));
   const models = result.data.map(({ modelInfo, ...model }) => {

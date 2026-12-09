@@ -16,6 +16,7 @@
     "./media/openaiImage": "./src/media/openaiImage.ts",
     "./media/minimaxH3": "./src/media/minimaxH3.ts",
     "./media/toApis": "./src/media/toApis.ts",
+    "./media/openRouterVideo": "./src/media/openRouterVideo.ts",
     "./media/volcengineTts": "./src/media/volcengineTts.ts"
   }
 }

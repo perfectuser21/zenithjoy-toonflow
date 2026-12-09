@@ -19,6 +19,7 @@ export type NodeAiModel = {
 };
 export type NodeMediaModel = Omit<MediaModel, "mode"> & {
   routeId?: string;
+  supportsCustomVoice?: boolean;
   mode?: (string | string[])[];
 };
 type ModelIdentity = { providerId: string; modelId: string; routeId?: string };

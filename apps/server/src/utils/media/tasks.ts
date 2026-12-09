@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile, realpath, writeAtomic } from "@toonflow/file";
 import type { ProviderTaskData } from "@toonflow/providers";
 import { minimaxH3ProviderId } from "@toonflow/providers/media/minimaxH3";
 import { toApisProviderId } from "@toonflow/providers/media/toApis";
+import { openRouterVideoProviderId } from "@toonflow/providers/media/openRouterVideo";
 import type { GeneratedMedia, MediaGenerationRequest } from "@toonflow/tools-scaffold/runtime";
 import type { AuthIdentity } from "@toonflow/multi-tenant-auth";
 import type { ModelActor, ModelOutcome } from "@toonflow/multi-tenant-gateway/types";
@@ -18,6 +19,12 @@ import { modelGateway } from "@/utils/multiTenant/gateway";
 import { projectQuotaRoot } from "@/utils/workspace/projectQuota";
 import { readPriceReference } from "@/utils/media/priceReference";
 import { acquireMediaLease, beginMediaExecution, publishMediaCheckpoint, readMediaLease, releaseMediaLease, renewMediaLease, type MediaLease } from "@/utils/media/mediaLease";
+
+const durableVideoProviders = new Set([minimaxH3ProviderId, openRouterVideoProviderId, toApisProviderId]);
+
+export function requiresDurableMediaTask(providerId: unknown) {
+  return typeof providerId === "string" && durableVideoProviders.has(providerId);
+}
 
 const maxRecordSize = 16 * 1024 * 1024;
 const maxBlobSize = 140 * 1024 * 1024;
@@ -281,7 +288,7 @@ async function load(cwd: string, taskId: string, key: string, owner?: AuthIdenti
 async function resumable(task: MediaTask) {
   const { checkpoint, state } = task.record;
   if (state !== "running" && state !== "interrupted") return false;
-  if ([minimaxH3ProviderId, toApisProviderId].includes(String(checkpoint.providerData?.kind))) return checkpoint.providerData?.state === "accepted";
+  if (requiresDurableMediaTask(checkpoint.providerData?.kind)) return checkpoint.providerData?.state === "accepted";
   if (checkpoint.providerData || checkpoint.assets?.length) return true;
   if (!checkpoint.assetCount || checkpoint.files?.length !== checkpoint.assetCount) return false;
   for (const file of checkpoint.files) {
@@ -294,12 +301,11 @@ async function resumable(task: MediaTask) {
 
 function hasUnknownProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
   return checkpoint.providerData?.state === "submitting"
-    && [minimaxH3ProviderId, toApisProviderId, "volcengineVoiceClone"].includes(String(checkpoint.providerData.kind));
+    && (requiresDurableMediaTask(checkpoint.providerData.kind) || checkpoint.providerData.kind === "volcengineVoiceClone");
 }
 
 function hasProtectedProviderSubmission(checkpoint: MediaGenerationCheckpoint) {
-  return [minimaxH3ProviderId, toApisProviderId].includes(String(checkpoint.providerData?.kind))
-    || hasUnknownProviderSubmission(checkpoint);
+  return requiresDurableMediaTask(checkpoint.providerData?.kind) || hasUnknownProviderSubmission(checkpoint);
 }
 
 function publicData(task: MediaTask) {
@@ -466,8 +472,8 @@ async function execute(task: MediaTask, resume: boolean) {
         if (task.executionLease && !await renewMediaLease(task.executionLease)) throw new Error("媒体任务租约已失效");
         const accepted = record.mediaType === "video" && (
           !record.checkpoint.providerData && patch.providerData?.kind === "aliyunWanVideo"
-          || record.checkpoint.providerData?.state === "submitting"
-            && [minimaxH3ProviderId, toApisProviderId].includes(String(patch.providerData?.kind)) && patch.providerData?.state === "accepted"
+          || record.checkpoint.providerData?.state === "submitting" && requiresDurableMediaTask(patch.providerData?.kind)
+            && patch.providerData?.kind === record.checkpoint.providerData.kind && patch.providerData.state === "accepted"
         );
         Object.assign(record.checkpoint, patch);
         await persist(task);

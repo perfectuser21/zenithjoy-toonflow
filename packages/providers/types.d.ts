@@ -20,9 +20,14 @@ interface ProviderModel<TRules extends readonly ProviderFormRule[] = readonly Pr
   associationSkills?: string;
   audio?: "optional" | boolean;
   adaptiveFrameRatio?: boolean;
+  separateFrameModes?: boolean;
+  requirePrompt?: boolean;
+  videoResolutions?: string[];
+  requiredReferences?: { image?: number; video?: number; audio?: number; anyOf?: ("image" | "video" | "audio")[] };
   imageSizes?: string[];
   imageRatios?: string[];
   maxReferenceImages?: number;
+  maxReferenceAssets?: number;
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
   voices?: { title: string; voice: string }[];
   /** 模型专属的 form-create JSON 规则，节点表单值作为 request.other 传入。 */
@@ -169,6 +174,8 @@ type AudioRequest = MediaRequest & {
   images?: MediaInput[];
   /** 系统或已复刻的音色标识，由供应商映射到平台的音色参数。 */
   voice?: string;
+  /** 由服务端校验工作区音色档案后提供。 */
+  authorizedVoice?: { kind: "custom" };
   /** 语速倍率，1 为正常语速；供应商负责转换平台的语速刻度。 */
   speed?: number;
   /** 音量增益，单位 dB，0 为原始音量；供应商负责转换平台的音量刻度。 */

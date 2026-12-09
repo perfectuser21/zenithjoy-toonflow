@@ -1,11 +1,23 @@
 <template>
   <section class="scriptVoicePanel" aria-label="文案配音">
+    <div v-if="speakers.length" class="voiceOptions">
+      <label>
+        说话人
+        <select v-model="speakerSelection" aria-label="配音说话人" :disabled="generating">
+          <option value="">默认配音</option>
+          <option v-for="speaker in speakers" :key="speaker" :value="speaker">{{ speaker }}</option>
+        </select>
+      </label>
+      <button v-if="activeSpeaker && hasActiveOverride" type="button" :disabled="generating" @click="clearSpeakerVoice">
+        使用默认音色
+      </button>
+    </div>
     <div class="voiceOptions">
       <label>
         配音方式
         <select v-model="mode" aria-label="配音方式" :disabled="generating">
           <option value="preset">预设音色</option>
-          <option value="clone">授权克隆音色</option>
+          <option value="clone">已保存音色</option>
         </select>
       </label>
       <template v-if="mode === 'preset'">
@@ -27,20 +39,20 @@
         </label>
       </template>
       <label v-else>
-        授权克隆音色
+        已保存的设计或克隆音色
         <select v-model="profileId" aria-label="授权克隆音色" :disabled="generating || loadingProfiles">
-          <option value="">选择授权克隆音色</option>
+          <option value="">选择已保存音色</option>
           <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
         </select>
       </label>
-      <button type="button" :disabled="generating || !source" @click="generatePreview">生成分段试听</button>
+      <button type="button" :disabled="generating || creatingCustomVoice || !source" @click="generatePreview">生成分段试听</button>
       <button v-if="generating" type="button" @click="controller?.abort()">停止生成试听</button>
     </div>
 
     <p v-if="mode === 'preset' && !loadingModels && !models.length && !error" role="status">当前没有可用的预设音色。请在模型设置中配置，或联系管理员开通。</p>
     <p v-if="mode === 'clone' && !loadingProfiles && !profiles.length && !error" role="status">这个工作区暂无可用的授权克隆音色。</p>
-    <p v-if="mode === 'clone' && !reference && !profiles.length && !error" role="status">要登记原声音色，请连接已上传的 100 MB 以内的 MP4 参考视频。</p>
-    <div v-if="mode === 'clone' && reference" class="voicePlayback" aria-label="参考视频音色">
+    <p v-if="mode === 'clone' && !activeSpeaker && !reference && !profiles.length && !error" role="status">要登记原声音色，请连接已上传的 100 MB 以内的 MP4 参考视频。</p>
+    <div v-if="mode === 'clone' && !activeSpeaker && canEnrollReference" class="voicePlayback" aria-label="参考视频音色">
       <p v-if="enrollment" role="status">{{ enrollmentMessages[enrollment.state] }}</p>
       <label v-if="canStartEnrollment">
         <input v-model="enrollmentConsent" type="checkbox" :disabled="loadingEnrollment" />
@@ -54,6 +66,8 @@
           :disabled="generating || loadingEnrollment" @click="requestEnrollment('revokeEnrollment')">撤销 Toonflow 使用授权</button>
       </div>
     </div>
+    <scriptCustomVoiceForm v-model:working="creatingCustomVoice" v-model:pending="pendingCustomVoice" :models="models" :draft="draft" :speaker="activeSpeaker" :disabled="generating"
+      @ready="useCustomProfile" />
     <p v-if="generating" role="status">{{ progress }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
 
@@ -62,7 +76,7 @@
         分段试听
         <select v-model="selectedSegmentId" aria-label="分段试听">
           <option v-for="(segment, index) in preview.segments" :key="segment.id" :value="segment.id">
-            第 {{ index + 1 }} 段 · {{ segment.duration.toFixed(2) }} 秒
+            第 {{ index + 1 }} 段{{ draft.segments[index]?.speaker ? ' · ' + draft.segments[index]?.speaker : '' }} · {{ segment.duration.toFixed(2) }} 秒
           </option>
         </select>
       </label>
@@ -76,7 +90,7 @@ import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue
 import { useNodeId } from "@vue-flow/core";
 import { z } from "@toonflow/nodes-scaffold/runtime";
 import {
-  getNodeModelIdentity, getNodeModelKey, useNodeAi, useNodeModelSelection, type NodeMediaModel,
+  findNodeModel, getNodeModelIdentity, getNodeModelKey, useNodeAi, type NodeMediaModel,
 } from "@toonflow/nodes-scaffold/nodeAi";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
@@ -84,26 +98,67 @@ import {
   generateScriptVoicePreview, isScriptVoicePreviewCurrent, type ScriptVoicePreview, type ScriptVoicePreviewSource,
 } from "@toonflow/node-audio-generation/scriptVoicePreview";
 import type { ScriptDraftValue } from "@toonflow/nodes-scaffold/values";
-import type { ScriptVoiceSelection } from "./scriptVoiceState";
+import { getContentRevision } from "@toonflow/node-shared/contentRevision";
+import type { CustomVoicePending, ScriptVoiceChoice, ScriptVoiceSelection } from "./scriptVoiceState";
+import scriptCustomVoiceForm from "./scriptCustomVoiceForm.vue";
+import { cloneRequest, enrollmentSchema } from "./voiceEnrollmentClient";
 
 const props = defineProps<{ draft: ScriptDraftValue }>();
 const preview = defineModel<ScriptVoicePreview>("preview");
 const selection = defineModel<ScriptVoiceSelection>("selection", { required: true });
+const pendingCustomVoice = defineModel<CustomVoicePending>("pendingCustomVoice");
 const id = useNodeId();
 const getPersistence = useNodePersistence();
 const files = useNodeFiles();
 const ai = useNodeAi({ onModelsChanged: loadModels });
 const models = shallowRef<NodeMediaModel[]>([]);
 const loadingModels = ref(true);
-const modelKey = computed({ get: () => selection.value.modelKey, set: modelKey => { selection.value = { ...selection.value, modelKey }; } });
-const voiceId = computed({ get: () => selection.value.voiceId, set: voiceId => { selection.value = { ...selection.value, voiceId }; } });
-const mode = computed({ get: () => selection.value.mode, set: mode => { selection.value = { ...selection.value, mode }; } });
-const profileId = computed({ get: () => selection.value.profileId, set: profileId => { selection.value = { ...selection.value, profileId }; } });
+const speakers = computed(() => [...new Set(props.draft.segments.flatMap(segment => segment.speaker ? [segment.speaker] : []))]);
+const speakerSelection = ref("");
+const activeSpeaker = computed(() => speakers.value.includes(speakerSelection.value) ? speakerSelection.value : "");
+const hasActiveOverride = computed(() => selection.value.speakerVoices.some(entry => entry.speaker === activeSpeaker.value));
+
+function choiceFor(speaker: string): ScriptVoiceChoice {
+  return selection.value.speakerVoices.find(entry => entry.speaker === speaker)?.choice ?? selection.value;
+}
+
+function setChoiceFor(speaker: string, change: Partial<ScriptVoiceChoice>) {
+  if (!speaker) {
+    selection.value = { ...selection.value, ...change };
+    return;
+  }
+  const { mode, modelKey, voiceId, profileId } = choiceFor(speaker);
+  const retained = selection.value.speakerVoices.filter(entry => entry.speaker !== speaker && speakers.value.includes(entry.speaker));
+  selection.value = { ...selection.value, speakerVoices: [...retained, { speaker, choice: { mode, modelKey, voiceId, profileId, ...change } }] };
+}
+
+function clearSpeakerVoice() {
+  selection.value = { ...selection.value, speakerVoices: selection.value.speakerVoices.filter(entry => entry.speaker !== activeSpeaker.value) };
+}
+
+const activeChoice = computed(() => choiceFor(activeSpeaker.value));
+const model = computed(() => findNodeModel(models.value, activeChoice.value.modelKey));
+const voices = computed(() => model.value?.voices ?? []);
+const modelKey = computed({
+  get: () => model.value ? getNodeModelKey(model.value) : "",
+  set: value => {
+    const next = findNodeModel(models.value, value);
+    setChoiceFor(activeSpeaker.value, { modelKey: value, voiceId: next?.voices?.[0]?.voice ?? "" });
+  },
+});
+const voiceId = computed({
+  get: () => activeChoice.value.voiceId || voices.value[0]?.voice || "",
+  set: value => setChoiceFor(activeSpeaker.value, { voiceId: value }),
+});
+const mode = computed({
+  get: () => activeChoice.value.mode,
+  set: value => setChoiceFor(activeSpeaker.value, { mode: value }),
+});
+const profileId = computed({
+  get: () => activeChoice.value.profileId,
+  set: value => setChoiceFor(activeSpeaker.value, { profileId: value }),
+});
 const profileSchema = z.object({ id: z.uuid(), name: z.string().min(1), revision: z.number().int().positive() });
-const enrollmentSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.enum(["available", "unavailable"]), id: z.never().optional() }),
-  z.object({ state: z.enum(["reserved", "submitting", "ready", "failed", "revoked"]), id: z.uuid() }),
-]);
 const enrollmentMessages = {
   available: "可从当前参考视频克隆原声音色。",
   unavailable: "此工作区暂无可用的参考音色额度，请联系管理员。",
@@ -114,6 +169,7 @@ const enrollmentMessages = {
   revoked: "Toonflow 已撤销对此参考音色的使用授权。",
 };
 const reference = computed(() => props.draft.referenceVideo);
+const canEnrollReference = computed(() => !!reference.value && speakers.value.length <= 1);
 const enrollment = shallowRef<z.infer<typeof enrollmentSchema>>();
 const enrollmentRequest = shallowRef<AbortController>();
 const loadingEnrollment = computed(() => !!enrollmentRequest.value);
@@ -121,38 +177,70 @@ const enrollmentConsent = ref(false);
 const canStartEnrollment = computed(() => enrollment.value?.state === "available" || enrollment.value?.state === "reserved");
 const audioAssetSchema = z.object({ path: z.string().min(1), mimeType: z.string().startsWith("audio/"), duration: z.number().finite().positive() });
 const profiles = shallowRef<z.infer<typeof profileSchema>[]>([]);
-const activeProfile = computed(() => profiles.value.find(profile => profile.id === profileId.value));
 const profileRequest = shallowRef<AbortController>();
 const loadingProfiles = computed(() => profileRequest.value !== undefined);
 const controller = shallowRef<AbortController>();
 const generating = computed(() => controller.value !== undefined);
+const creatingCustomVoice = ref(false);
 const progress = ref("");
 const error = ref("");
 const selectedSegmentId = ref(preview.value?.segments[0]?.id ?? "");
-const model = useNodeModelSelection(models, modelKey);
-const voices = computed(() => model.value?.voices ?? []);
-const source = computed<ScriptVoicePreviewSource | undefined>(() => {
-  const choice = model.value;
-  const { draft } = props;
-  const segments = draft.segments.map(segment => ({ id: segment.id, text: segment.text.trim() }));
-  if (!segments.length || segments.some(segment => !segment.text)) return;
-  const version = [draft.revision];
-  if (mode.value === "clone") {
-    const profile = activeProfile.value;
+const needsProfiles = computed(() => mode.value === "clone" || props.draft.segments.some(segment => choiceFor(segment.speaker ?? "").mode === "clone"));
+type SegmentBinding = NonNullable<ScriptVoicePreviewSource["segments"][number]["binding"]>;
+
+function resolveVoice(choice: ScriptVoiceChoice): SegmentBinding | undefined {
+  if (choice.mode === "clone") {
+    const profile = profiles.value.find(item => item.id === choice.profileId);
     if (!profile || loadingProfiles.value) return;
     return {
-      scriptVersion: JSON.stringify([...version, profile.id, profile.revision]),
+      providerId: "authorizedClone", modelId: profile.id, revision: profile.revision,
       voice: { type: "clone", voice: profile.id, authorized: true },
-      segments,
     };
   }
-  if (!choice || !voices.value.some(voice => voice.voice === voiceId.value)) return;
-  return {
-    scriptVersion: JSON.stringify([...version, getNodeModelKey(choice)]),
-    voice: { type: "preset", voice: voiceId.value },
-    segments,
-  };
+  const route = findNodeModel(models.value, choice.modelKey);
+  const voice = choice.voiceId || route?.voices?.[0]?.voice;
+  if (!route || !voice || !route.voices?.some(item => item.voice === voice)) return;
+  return { ...getNodeModelIdentity(route), voice: { type: "preset", voice } };
+}
+
+const source = computed<ScriptVoicePreviewSource | undefined>(() => {
+  const { draft } = props;
+  const segments = draft.segments.map(({ id, text }) => ({ id, text: text.trim() }));
+  if (!segments.length || segments.some(segment => !segment.text)) return;
+  if (draft.segments.some(segment => segment.speaker)) {
+    const bindings = draft.segments.map(segment => resolveVoice(choiceFor(segment.speaker ?? "")));
+    if (bindings.some(binding => !binding)) return;
+    return {
+      scriptVersion: JSON.stringify([draft.revision, "speaker-voices"]),
+      voice: bindings[0]!.voice,
+      segments: segments.map((segment, index) => ({ ...segment, binding: bindings[index]! })),
+    };
+  }
+  const binding = resolveVoice(selection.value);
+  if (!binding) return;
+  const scriptVersion = binding.voice.type === "clone"
+    ? [draft.revision, binding.voice.voice, binding.revision]
+    : [draft.revision, JSON.stringify([binding.providerId, binding.modelId])];
+  return { scriptVersion: JSON.stringify(scriptVersion), voice: binding.voice, segments };
 });
+
+const speakerVoiceIdentity = computed(() => source.value?.segments.some(segment => segment.binding)
+  ? JSON.stringify(source.value.segments.map(({ id, binding }) =>
+      [id, binding?.providerId, binding?.modelId, binding?.voice.type, binding?.voice.voice, binding?.revision]))
+  : "");
+const speakerVoiceKey = ref("");
+watch(speakerVoiceIdentity, async (identity, _, onCleanup) => {
+  let obsolete = false;
+  onCleanup(() => { obsolete = true; });
+  speakerVoiceKey.value = "";
+  if (!identity) return;
+  try {
+    const key = await getContentRevision(new TextEncoder().encode(identity).buffer);
+    if (!obsolete) speakerVoiceKey.value = key;
+  } catch (cause) {
+    if (!obsolete) showError(cause);
+  }
+}, { immediate: true, flush: "sync" });
 const selectedSegmentIndex = computed(() => preview.value?.segments.findIndex(segment => segment.id === selectedSegmentId.value) ?? -1);
 const previewFile = computed(() => {
   const segment = preview.value?.segments[selectedSegmentIndex.value];
@@ -160,47 +248,29 @@ const previewFile = computed(() => {
 });
 const previewUrl = files.useFileUrl(previewFile, showError);
 
-watch(voices, (choices, previous) => {
-  if (choices === previous || choices.some(voice => voice.voice === voiceId.value)) return;
-  voiceId.value = choices[0]?.voice ?? "";
-}, { flush: "sync" });
-
 watch(source, (current, previous) => {
   if (JSON.stringify(current) === JSON.stringify(previous)) return;
   controller.value?.abort();
   if ((current || !loadingModels.value && !loadingProfiles.value) && (!current || !isScriptVoicePreviewCurrent(preview.value, current))) preview.value = undefined;
 }, { flush: "sync" });
 
-watch(mode, kind => {
-  error.value = "";
-  if (kind === "clone") void loadProfiles();
+watch([mode, activeSpeaker], () => { error.value = ""; });
+watch(needsProfiles, needed => {
+  if (needed) void loadProfiles();
   else profileRequest.value?.abort();
 });
-watch([mode, reference], ([kind, current]) => {
+watch([mode, reference, activeSpeaker, canEnrollReference], ([kind, current, speaker, canEnroll]) => {
   enrollmentRequest.value?.abort();
   enrollmentRequest.value = undefined;
   enrollment.value = undefined;
   enrollmentConsent.value = false;
-  if (kind === "clone" && current) void requestEnrollment("enrollmentStatus");
+  if (kind === "clone" && current && !speaker && canEnroll) void requestEnrollment("enrollmentStatus");
 }, { immediate: true });
-
-async function cloneRequest<T>(path: string, body: unknown, schema: z.ZodType<T>, signal: AbortSignal): Promise<T> {
-  const response = await fetch("/api/ai/media/voiceClone/" + path, {
-    method: "POST", signal,
-    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-    body: JSON.stringify(body),
-  });
-  const envelope = z.object({ data: schema.optional(), message: z.string().optional() }).safeParse(await response.json());
-  if (!response.ok || !envelope.success || envelope.data.data === undefined) {
-    throw new Error(envelope.success && envelope.data.message || "无法使用授权克隆音色");
-  }
-  return envelope.data.data;
-}
 
 async function requestEnrollment(action: "enrollmentStatus" | "startEnrollment" | "revokeEnrollment") {
   const source = reference.value;
   const binding = getPersistence?.();
-  if (!source || !binding || loadingEnrollment.value) return;
+  if (!source || !binding || !canEnrollReference.value || activeSpeaker.value || loadingEnrollment.value) return;
   const current = new AbortController();
   enrollmentRequest.value = current;
   error.value = "";
@@ -213,7 +283,10 @@ async function requestEnrollment(action: "enrollmentStatus" | "startEnrollment" 
     ensureCurrent(binding, current.signal);
     if (reference.value !== source) return;
     enrollment.value = status;
-    if (status.state === "ready" || status.state === "revoked") await loadProfiles(status.state === "ready" ? status.id : undefined);
+    if (status.state === "ready" || status.state === "revoked") {
+      await loadProfiles();
+      if (status.state === "ready" && profiles.value.some(profile => profile.id === status.id)) setChoiceFor("", { profileId: status.id });
+    }
   } catch (value) {
     if (!current.signal.aborted) showError(value);
   } finally {
@@ -221,19 +294,24 @@ async function requestEnrollment(action: "enrollmentStatus" | "startEnrollment" 
   }
 }
 
-async function loadProfiles(preferredId?: string) {
+async function useCustomProfile(profileId: string, speaker: string) {
+  if (speaker && !speakers.value.includes(speaker)) return;
+  const needed = needsProfiles.value;
+  setChoiceFor(speaker, { mode: "clone", profileId });
+  if (needed) await loadProfiles();
+}
+
+async function loadProfiles() {
   const binding = getPersistence?.();
   if (!binding) return showError(new Error("请先打开一个已保存的工作区画布"));
   profileRequest.value?.abort();
   const current = new AbortController();
   profileRequest.value = current;
-  profiles.value = [];
-  profileId.value = "";
   try {
     const choices = await cloneRequest("list", { directory: binding.directory }, z.array(profileSchema), current.signal);
     ensureCurrent(binding, current.signal);
     profiles.value = choices;
-    profileId.value = choices.find(profile => profile.id === preferredId)?.id ?? choices[0]?.id ?? "";
+    if (mode.value === "clone" && !profileId.value && choices[0]) profileId.value = choices[0].id;
   } catch (value) {
     if (!current.signal.aborted) showError(value);
   } finally {
@@ -249,7 +327,9 @@ async function loadModels() {
   loadingModels.value = true;
   try {
     models.value = (await ai.getMediaModels()).filter(choice => choice.type === "audio" && choice.voices?.length);
-    if (!modelKey.value && models.value[0]) modelKey.value = getNodeModelKey(models.value[0]);
+    if (!selection.value.modelKey && models.value[0]) {
+      setChoiceFor("", { modelKey: getNodeModelKey(models.value[0]), voiceId: models.value[0].voices?.[0]?.voice ?? "" });
+    }
   } catch (value) {
     if (!(value instanceof Error && value.name === "AbortError")) showError(value);
   } finally {
@@ -268,24 +348,32 @@ function ensureCurrent(binding: NodePersistenceContext, signal: AbortSignal) {
 function voiceSelectionKey() {
   const current = source.value;
   if (!current) return;
+  if (speakerVoiceIdentity.value) return speakerVoiceKey.value ? `speaker-voices:${speakerVoiceKey.value}` : undefined;
+  const binding = resolveVoice(selection.value);
+  if (!binding) return;
   return JSON.stringify(current.voice.type === "clone"
-    ? [current.voice.type, current.voice.voice, activeProfile.value?.revision]
-    : [current.voice.type, current.voice.voice, modelKey.value]);
+    ? [current.voice.type, current.voice.voice, binding.revision]
+    : [current.voice.type, current.voice.voice, JSON.stringify([binding.providerId, binding.modelId])]);
 }
 
 function getBatchVoice() {
   const snapshot = source.value;
   const draftRevision = props.draft.revision;
-  const choice = model.value;
+  const baseVoice = resolveVoice(selection.value);
   const binding = getPersistence?.();
   const key = voiceSelectionKey();
   const existing = preview.value;
-  if (!snapshot || !binding || !id || !key || generating.value) return;
+  if (!snapshot || !binding || !id || !key || generating.value || creatingCustomVoice.value) return;
   return {
     key,
     async synthesize(segments: ScriptVoicePreviewSource["segments"], signal: AbortSignal) {
       if (voiceSelectionKey() !== key) throw new Error("音色已变化，请恢复本批次使用的音色");
-      const draft = { ...snapshot, segments };
+      const byId = new Map(snapshot.segments.map(segment => [segment.id, segment.binding]));
+      const draft = { ...snapshot, segments: segments.map(({ id, text }) => {
+        if (!byId.has(id)) throw new Error("混剪稿包含未绑定音色的段落");
+        const binding = byId.get(id);
+        return { id, text, ...(binding ? { binding } : {}) };
+      }) };
       if (existing && isScriptVoicePreviewCurrent(existing, draft)) return existing;
       if (controller.value) throw new Error("此配音节点正在生成，请稍后重试");
       signal.throwIfAborted();
@@ -295,7 +383,7 @@ function getBatchVoice() {
       controller.value = current;
       progress.value = "正在为混剪生成分段配音…";
       try {
-        return await synthesize(draft, choice, binding, current.signal, () => {
+        return await synthesize(draft, baseVoice, binding, current.signal, () => {
           if (voiceSelectionKey() !== key || props.draft.revision !== draftRevision) throw new Error("文案或音色已变化，请重新生成");
         });
       } finally {
@@ -313,19 +401,23 @@ function currentPreview() {
 
 defineExpose({ voiceSelectionKey, getBatchVoice, currentPreview });
 
-function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel | undefined,
+function synthesize(snapshot: ScriptVoicePreviewSource, baseVoice: SegmentBinding | undefined,
   binding: NodePersistenceContext, signal: AbortSignal, onSegment: () => void) {
+  const first = snapshot.segments[0]?.binding ?? baseVoice;
+  if (!first) throw new Error("请先为文案选择音色");
   return generateScriptVoicePreview(snapshot, {
-    ...(choice ? getNodeModelIdentity(choice) : { providerId: "authorizedClone", modelId: snapshot.voice.voice }),
+    providerId: first.providerId,
+    modelId: first.modelId,
     prompt: snapshot.segments[0]?.text ?? "文案配音",
     directory: binding.directory,
     outputDirectory: `assets/${id}`,
   }, async (request, segment) => {
     ensureCurrent(binding, signal);
     onSegment();
-    if (snapshot.voice.type === "clone") {
+    const selected = segment.binding?.voice ?? snapshot.voice;
+    if (selected.type === "clone") {
       const audio = await cloneRequest("synthesize", {
-        directory: binding.directory, profileId: snapshot.voice.voice,
+        directory: binding.directory, profileId: selected.voice,
         taskId: crypto.randomUUID(), segments: [segment.text], resultFormat: "asset",
       }, audioAssetSchema, signal);
       ensureCurrent(binding, signal);
@@ -339,9 +431,9 @@ function synthesize(snapshot: ScriptVoicePreviewSource, choice: NodeMediaModel |
 }
 
 async function generatePreview() {
-  const choice = model.value;
   const snapshot = source.value;
-  if (generating.value || !snapshot || (snapshot.voice.type === "preset" && !choice)) return;
+  const baseVoice = resolveVoice(selection.value);
+  if (generating.value || creatingCustomVoice.value || !snapshot) return;
   const binding = getPersistence?.();
   if (!binding || !id) return showError(new Error("请先打开一个已保存的工作区画布"));
 
@@ -353,7 +445,7 @@ async function generatePreview() {
   progress.value = "正在准备分段配音…";
   let segmentNumber = 0;
   try {
-    const result = await synthesize(snapshot, choice, binding, signal, () => {
+    const result = await synthesize(snapshot, baseVoice, binding, signal, () => {
       progress.value = `正在生成第 ${++segmentNumber} / ${snapshot.segments.length} 段…`;
     });
     const latest = source.value;
@@ -370,7 +462,7 @@ async function generatePreview() {
 
 onMounted(() => {
   void loadModels();
-  if (mode.value === "clone") void loadProfiles(profileId.value);
+  if (needsProfiles.value) void loadProfiles();
 });
 onScopeDispose(() => {
   enrollmentRequest.value?.abort();

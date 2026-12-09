@@ -9,6 +9,8 @@ export type ScriptSegment = {
   role: ScriptSegmentRole;
   text: string;
   revision: number;
+  speaker?: string;
+  sourceAudioRange?: { start: number; end: number };
   aiSuggestion?: ScriptSuggestion;
 };
 export type ScriptDocument = {
@@ -76,10 +78,10 @@ export function createScriptDocument(
   source: ScriptSource,
   originalText: string,
   createId: () => string = () => crypto.randomUUID(),
-  suggested?: { role: ScriptRole; text: string }[],
+  suggested?: Pick<ScriptSegment, "role" | "text" | "speaker" | "sourceAudioRange">[],
 ): ScriptDocument {
   const text = readText(originalText, "原稿", maxTextLength).trim();
-  const parts = suggested ?? splitText(text).map(value => ({ role: "unclassified" as const, text: value }));
+  const parts: Pick<ScriptSegment, "role" | "text" | "speaker" | "sourceAudioRange">[] = suggested ?? splitText(text).map(value => ({ role: "unclassified" as const, text: value }));
   if (parts.length > maxSegments || parts.some(part => !part.text.trim() || part.text.length > maxSegmentLength)) {
     throw new Error("稿件最多 100 段，单段最多 2000 字");
   }
@@ -89,6 +91,8 @@ export function createScriptDocument(
     originalText: text,
     segments: parts.map(part => ({
       id: createId(), role: readSegmentRole(part.role), text: part.text.trim(), revision: 0,
+      ...(part.speaker ? { speaker: readText(part.speaker, "说话人", 80).trim() } : {}),
+      ...(part.sourceAudioRange ? { sourceAudioRange: part.sourceAudioRange } : {}),
     })),
   };
 }
@@ -125,7 +129,12 @@ export function parseScriptDocument(value: unknown): ScriptDocument {
       aiSuggestion = { text: readText(suggestion.text, "AI 建议", maxSegmentLength), segmentRevision: suggestion.segmentRevision as number };
     }
     const role = readSegmentRole(segment.role);
-    return { id, role, text, revision: segment.revision as number, ...(aiSuggestion ? { aiSuggestion } : {}) };
+    const speaker = segment.speaker === undefined ? undefined : readText(segment.speaker, "说话人", 80).trim();
+    const range = segment.sourceAudioRange as ScriptSegment["sourceAudioRange"];
+    if (range !== undefined && (!range || !Number.isFinite(range.start) || !Number.isFinite(range.end)
+      || range.start < 0 || range.end <= range.start)) throw new Error("保存的参考音频范围无效");
+    return { id, role, text, revision: segment.revision as number, ...(speaker ? { speaker } : {}),
+        ...(range ? { sourceAudioRange: { start: range.start, end: range.end } } : {}), ...(aiSuggestion ? { aiSuggestion } : {}) };
   });
   return { version: 1, source: parseSource(document.source), originalText: readText(document.originalText, "原稿", maxTextLength), segments };
 }

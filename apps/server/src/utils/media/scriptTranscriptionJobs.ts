@@ -1,5 +1,6 @@
 import { errorFromCause } from "@/lib/responseFormat";
 import { transcribeWorkspaceVideo, type TranscriptionProgress } from "./scriptTranscription";
+import type { SpeakerTranscriptionContext } from "./scriptDiarization";
 
 type Source = Parameters<typeof transcribeWorkspaceVideo>[1];
 type Transcript = Awaited<ReturnType<typeof transcribeWorkspaceVideo>>;
@@ -37,14 +38,15 @@ function logJob(jobId: string, result: JobState, elapsedMs?: number) {
 }
 
 export function startScriptTranscription({
-  key, jobId, directory, source, authorize,
+  key, jobId, directory, source, authorize, actor,
 }: {
-  key: string; jobId: string; directory: string; source: Source; authorize: () => Promise<void>;
+  key: string; jobId: string; directory: string; source: Source; authorize: () => Promise<void>; actor?: SpeakerTranscriptionContext["actor"];
 }): JobState {
   const existing = findJob(key, directory);
   if (existing) {
-    if (existing.source.path !== source.path || existing.source.revision !== source.revision) {
-      throw reject("这个转写任务已绑定另一份视频", 409);
+    if (existing.source.path !== source.path || existing.source.revision !== source.revision
+      || Boolean(existing.source.identifySpeakers) !== Boolean(source.identifySpeakers)) {
+      throw reject("这个转写任务已绑定另一份视频或转写方式", 409);
     }
     return existing.result;
   }
@@ -60,7 +62,7 @@ export function startScriptTranscription({
   logJob(jobId, job.result);
   void transcribeWorkspaceVideo(directory, source, job.controller.signal, authorize, progress => {
     if (job.result.state === "running") job.result = { state: "running", progress };
-  }).then(transcript => {
+  }, { actor: actor ?? null, requestId: jobId }).then(transcript => {
     if (job.result.state === "running") job.result = { state: "succeeded", transcript };
   }, cause => {
     if (job.result.state === "running") {

@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { and, asc, count, desc, eq, getTableColumns, inArray, like, ne, or, sql } from "drizzle-orm";
 import { mysqlSchema, varchar } from "drizzle-orm/mysql-core";
 import { mysqlAdmin, mysqlBackgroundJob, mysqlBillingLedger, mysqlMashupRun, mysqlMaterial, mysqlModelRouting, mysqlOrganization, mysqlSettings, mysqlSkillLibrary, mysqlSourceMapping, mysqlUser, mysqlUserProviderGuard, mysqlUserProviderKey, mysqlVoiceCloneEnrollment, mysqlVoiceCloneProfile, enrollmentProfile, normalizeVoiceCloneSpeaker, mysqlWallet, mysqlWebSession } from "./schema";
+import type { VoiceCloneEnrollment } from "./schema";
 import type { AdminDatabase, WalletRecord } from "./schema";
 import { backgroundJobKeySchema, backgroundJobCreateSchema, backgroundJobLeaseSchema, backgroundJobRenewSchema, backgroundJobUpdateSchema, backgroundJobReleaseSchema } from "./backgroundJobs";
 import type { DataSource } from "./index";
@@ -186,6 +187,15 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
       try { return (await db.select().from(mysqlVoiceCloneEnrollment).where(eq(mysqlVoiceCloneEnrollment.id, id)).limit(1))[0]; }
       catch (error) { if (errorCode(error) !== "ER_NO_SUCH_TABLE") throw error; }
     },
+    async listReadyVoiceCloneEnrollments(ownerId, workspaceHash) {
+      try {
+        return await db.select().from(mysqlVoiceCloneEnrollment).where(and(eq(mysqlVoiceCloneEnrollment.ownerId, ownerId),
+          eq(mysqlVoiceCloneEnrollment.workspaceHash, workspaceHash), eq(mysqlVoiceCloneEnrollment.state, "ready")));
+      } catch (error) {
+        if (errorCode(error) !== "ER_NO_SUCH_TABLE") throw error;
+        return [];
+      }
+    },
     async hasVoiceCloneEnrollmentForSpeaker(speakerId, excludingProfileId) {
       const filter = and(enrolledSpeaker(speakerId), excludingProfileId ? ne(mysqlVoiceCloneEnrollment.id, excludingProfileId) : undefined);
       try {
@@ -221,16 +231,23 @@ export function connectMysql(config: Extract<DataSource, { provider: "mysql" }>[
       });
     },
     async transitionVoiceCloneEnrollment(record, transition) {
-      const checkpoint = transition.to === "submitting"
-        ? { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore }
-        : transition.to === "ready" ? { vendorCreatedAt: transition.vendorCreatedAt } : {};
+      const custom = record.reference.custom;
+      let checkpoint: Partial<VoiceCloneEnrollment> = {};
+      if (transition.from === "reserved" && transition.to === "submitting") {
+        checkpoint = { submittedAt: transition.submittedAt, remainingBefore: transition.remainingBefore };
+      } else if (transition.to === "submitting" && transition.from === "submitting" && custom) {
+        checkpoint = { reference: { ...record.reference, speakerId: transition.speakerId } };
+      } else if (transition.to === "ready") {
+        checkpoint = { vendorCreatedAt: transition.vendorCreatedAt };
+        if (custom) checkpoint.reference = { ...record.reference, custom: { ...custom, vendorRevision: transition.vendorRevision } };
+      }
       return db.transaction(async tx => {
         const [result] = await tx.update(mysqlVoiceCloneEnrollment).set({ state: transition.to, revision: record.revision + 1, ...checkpoint })
           .where(and(eq(mysqlVoiceCloneEnrollment.id, record.id), eq(mysqlVoiceCloneEnrollment.revision, record.revision),
             eq(mysqlVoiceCloneEnrollment.state, transition.from)));
         if (result.affectedRows !== 1) return false;
-        if (transition.to === "ready") await tx.insert(mysqlVoiceCloneProfile).values(enrollmentProfile(record, transition.at));
-        if (transition.to === "revoked" && transition.from === "ready") {
+        if (transition.to === "ready" && !custom) await tx.insert(mysqlVoiceCloneProfile).values(enrollmentProfile(record, transition.at));
+        if (transition.to === "revoked" && transition.from === "ready" && !custom) {
           await tx.update(mysqlVoiceCloneProfile).set({ revokedAt: transition.at, revision: sql`${mysqlVoiceCloneProfile.revision} + 1` })
             .where(eq(mysqlVoiceCloneProfile.id, record.id));
         }

@@ -11,6 +11,9 @@ function uniqueSegments(segments: { id: string }[]) {
 
 export const scriptSegmentSchema = z.object({
   id: idSchema, role: z.enum(scriptSegmentRoles), text: z.string().max(2000), revision: z.int().nonnegative(),
+  speaker: z.string().trim().min(1).max(80).optional(),
+  sourceAudioRange: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() })
+    .refine(range => range.end > range.start).optional(),
 });
 export const scriptDraftSchema = z.object({
   revision: revisionSchema,
