@@ -31,6 +31,20 @@ export function renewCopiedScriptSegments(nodes: readonly Node[]) {
 export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>) {
   // 复制产生新节点，不能继承原节点的供应商任务身份。
   if (node.data) delete node.data.mediaTask;
+  const cards = node.data?.adaptiveRun?.cards;
+  if (Array.isArray(cards)) {
+    for (const card of cards) {
+      if (typeof card?.id !== "string") continue;
+      const id = ids.get(card.id);
+      if (id) card.id = id;
+    }
+  }
+  const slot = node.data?.skillOutputSlot;
+  if (typeof slot?.sourceId === "string" && typeof slot.cardId === "string") {
+    const sourceId = ids.get(slot.sourceId);
+    const cardId = ids.get(slot.cardId);
+    if (sourceId && cardId) Object.assign(slot, { sourceId, cardId });
+  }
   const remapReference = (value: string) => {
     try {
       const reference = JSON.parse(decodeURIComponent(value));
