@@ -45,6 +45,7 @@ const activeInstance = computed(() => instances.get(activeKey.value));
 const canvasId = computed(() => activeInstance.value?.canvasId ?? "");
 const canvasReady = computed(() => activeInstance.value?.canvasReady ?? false);
 const canvasInteractive = computed(() => activeInstance.value?.canvasInteractive ?? false);
+const nodeMenuReady = computed(() => activeInstance.value?.nodeMenuReady ?? false);
 const canvasListReady = computed(() => activeInstance.value?.canvasListReady ?? false);
 // 只记录真正处于前台且已载入的画布，覆盖菜单、文件树和重命名等入口。
 watch([canvasId, canvasInteractive, activeKey], ([id, ready]) => {
@@ -426,7 +427,7 @@ const mentionSource: MentionCanvasSource = {
   },
 };
 
-defineExpose({ canvasId, canvasReady, canvasInteractive, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
+defineExpose({ canvasId, canvasReady, canvasInteractive, nodeMenuReady, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
   addNodeAtPointer: () => activeInstance.value?.addNodeAtPointer(),
   openNodeSearch: () => activeInstance.value?.openNodeSearch(),
   mentionSource,

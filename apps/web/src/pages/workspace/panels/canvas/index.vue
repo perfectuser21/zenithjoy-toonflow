@@ -102,8 +102,11 @@
       <nodeMenu
         :key="JSON.stringify(['nodeMenu', project?.directory, canvasId])"
         ref="nodeMenuRef"
-        :remoteNodes="availableNodes"
-        :disabled="!active || settingsVisible || !project?.directory || !canvasInteractive"
+        :remoteNodes="nodeOptions"
+        :availableNodes="availableNodes"
+        :prepareNode="prepareMenuNode"
+        :canvasInteractive="canvasInteractive"
+        :disabled="!active || settingsVisible || !project?.directory || !nodeMenuReady"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
         :canUndo="canUndo"
@@ -236,7 +239,8 @@ const selectionToolbarRef = ref<InstanceType<typeof selectionToolbar>>();
 const nodeSearchRef = ref<InstanceType<typeof nodeSearch>>();
 const nodeTypes = shallowRef<NodeTypesObject>({ canvasGroup: markRaw(groupNode) });
 const nodeConfigs = shallowRef<Record<string, Record<string, unknown>>>({});
-const nodeOptions = ref<{ type: string; label: string }[]>([]);
+const nodeManifest = shallowRef<{ type: string; label: string; name: string; url: string; requiresTiptapHost?: boolean }[]>([]);
+const nodeOptions = computed(() => nodeManifest.value.map(({ type, label }) => ({ type, label })));
 const nodeLoads = shallowReactive(new Map<string, Promise<void>>());
 const nodeReloads = new Set<string>();
 const handledPluginEvents = new WeakSet<Event>();
@@ -459,7 +463,8 @@ function getCanvasContext() {
 }
 const workspaceAssetNodes = inject<(() => { id: string; data?: unknown }[])>("workspaceAssetNodes", () => canvasHistory.getRetainedNodes());
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
-const canvasInteractive = computed(() => !!canvasId.value && (nodeListDiscovered.value || !nodeListLoading.value)
+const nodeMenuReady = computed(() => !!canvasId.value && (nodeListDiscovered.value || !nodeListLoading.value));
+const canvasInteractive = computed(() => nodeMenuReady.value
   && nodeOptions.value.every(({ type }) => !priorityNodeTypes.value.has(type) || !!nodeTypes.value[type] || !!nodeErrors.value[type]));
 provide("canvas", getCanvasContext);
 provide<() => NodePersistenceContext | undefined>("nodePersistence", () => {
@@ -514,7 +519,7 @@ provide<() => NodePersistenceContext | undefined>("nodePersistence", () => {
     },
   };
 });
-defineExpose({ canvasId, canvasReady, canvasInteractive, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+defineExpose({ canvasId, canvasReady, canvasInteractive, nodeMenuReady, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   getCanvases: (signal?: AbortSignal) => {
     if (!canvasMenuRef.value) throw new Error("画布菜单尚未就绪");
@@ -777,7 +782,7 @@ function createEmptyNode(type: string) {
 }
 
 function addNodeAtPointer() {
-  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasInteractive.value) return;
+  if (!props.active || props.settingsVisible || !project.value?.directory || !nodeMenuReady.value) return;
   const rect = canvasElement.value?.getBoundingClientRect();
   if (!rect) return;
   const position = pointerPosition ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -1439,6 +1444,23 @@ async function loadNode(name: string, url: string, force = false, requiresTiptap
   return nodeLoad;
 }
 
+async function prepareMenuNode(type: string) {
+  const node = nodeManifest.value.find(option => option.type === type);
+  if (!node) throw new Error("节点已停用或卸载");
+  const signal = canvasController.signal;
+  const activeCanvas = canvasId.value;
+  const isCurrent = () => !signal.aborted && props.active && !props.settingsVisible && canvasId.value === activeCanvas
+    && nodeManifest.value.some(option => option.type === type);
+  try {
+    await loadNode(node.name, node.url, false, node.requiresTiptapHost);
+  } catch (error) {
+    if (!isCurrent()) return false;
+    throw error;
+  }
+  await nextTick();
+  return isCurrent();
+}
+
 async function loadRemoteNodes(reloadName?: string, requireReload = false) {
   if (reloadName) nodeReloads.add(reloadName);
   const requestId = ++loadRequest;
@@ -1465,8 +1487,10 @@ async function loadRemoteNodes(reloadName?: string, requireReload = false) {
     });
     nodeConfigs.value = Object.fromEntries(nodes.map(node => [`remote-${node.name}`, node.config ?? {}]));
     const enabledNodes = nodes.filter(node => node.enabled !== false);
-    // 节点各自加载完成后即可出现在菜单中，不等待其他节点的脚本。
-    nodeOptions.value = enabledNodes.map(node => ({ type: `remote-${node.name}`, label: node.displayName }))
+    nodeManifest.value = enabledNodes.map(({ name, displayName, url, requiresTiptapHost }) => ({
+      type: `remote-${name}`, label: displayName, name, url,
+      requiresTiptapHost: typeof requiresTiptapHost === "boolean" ? requiresTiptapHost : undefined,
+    }))
       .sort((left, right) => left.type.localeCompare(right.type));
     nodeListDiscovered.value = true;
     if (requireReload && !enabledNodes.some(node => node.name === reloadName)) throw new Error("节点类型未启用或尚未加载，请先查询 getCanvas");
