@@ -109,6 +109,7 @@ import apiMartSource from "@toonflow/providers/media/apiMart?raw";
 import metasoSource from "@toonflow/providers/media/metaso?raw";
 import compshareSource from "@toonflow/providers/media/compshare?raw";
 import minimaxH3Source from "@toonflow/providers/media/minimaxH3?raw";
+import toApisSource from "@toonflow/providers/media/toApis?raw";
 import "element-plus/es/components/alert/style/css";
 import "element-plus/es/components/button/style/css";
 import "element-plus/es/components/dialog/style/css";
@@ -133,6 +134,7 @@ const presets = [
   { kind: "media", id: "metaso", label: "秘塔", source: metasoSource },
   { kind: "media", id: "compshare", label: "优刻得", source: compshareSource },
   { kind: "media", id: "minimaxH3", label: "MiniMax H3 官方国内", source: minimaxH3Source },
+  { kind: "media", id: "toApis", label: "ToAPIs", source: toApisSource },
 ];
 const availablePresets = computed(() => presets.filter(item => item.kind === props.kind));
 const method = ref("manual");
