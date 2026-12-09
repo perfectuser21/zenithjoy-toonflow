@@ -25,24 +25,26 @@ const canvasId = nodeId.optional();
 const cursor = z.string().min(1).max(4096).optional();
 const nodeIds = z.array(nodeId).min(1).max(20);
 
-export const canvasSkillOutputKindSchema = z.enum(["text", "image"]);
+export const canvasSkillOutputKindSchema = z.enum(["text", "image", "auto"]);
 const canvasSkillResultShape = {
   instructions: z.string().trim().min(1).max(16000),
   outputTitles: z.array(z.string().trim().min(1).max(120)).min(1).max(12)
-    .refine(titles => new Set(titles).size === titles.length, "画布输出卡名称不能重复"),
+    .refine(titles => new Set(titles).size === titles.length, "画布输出卡名称不能重复").optional(),
   canvasOutputKind: canvasSkillOutputKindSchema.optional(),
 };
-const hasValidImageTitle = (skill: { canvasOutputKind?: string; outputTitles: string[] }) =>
-  skill.canvasOutputKind !== "image" || skill.outputTitles.length === 1;
-const invalidImageTitle = "直接出图需要一个输出卡标题";
+const hasValidOutputTitles = (skill: { canvasOutputKind?: string; outputTitles?: string[] }) => {
+  if (skill.canvasOutputKind === "auto") return skill.outputTitles === undefined;
+  return skill.canvasOutputKind === "image" ? skill.outputTitles?.length === 1 : !!skill.outputTitles?.length;
+};
+const invalidOutputTitles = "自动编排无需声明输出卡标题，文本需要 1 至 12 个标题，直接出图需要一个标题";
 
 export const workspaceSkillRequestSchema = z.strictObject({
   skillName: z.string().trim().min(1).max(64),
   sourceText: z.string().trim().min(1).max(16000),
 });
 export const workspaceSkillCanvasSchema = workspaceSkillRequestSchema.extend(canvasSkillResultShape)
-  .refine(hasValidImageTitle, invalidImageTitle);
-export const canvasSkillResultSchema = z.strictObject(canvasSkillResultShape).refine(hasValidImageTitle, invalidImageTitle);
+  .refine(hasValidOutputTitles, invalidOutputTitles);
+export const canvasSkillResultSchema = z.strictObject(canvasSkillResultShape).refine(hasValidOutputTitles, invalidOutputTitles);
 
 export const librarySkillCanvasSchema = canvasSkillResultSchema.safeExtend({
   id: z.string().min(1).max(512),

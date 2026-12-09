@@ -49,11 +49,12 @@
             </el-form-item>
             <el-form-item label="运行结果">
               <select v-model="draft.outputKind" class="outputKind" :disabled="busy" aria-label="运行结果">
+                <option value="auto">由 AI 自动编排</option>
                 <option value="text">文本卡片</option>
                 <option value="image">直接出图</option>
               </select>
             </el-form-item>
-            <el-form-item :label="draft.outputKind === 'image' ? '图片卡片标题' : '画布输出卡片（每行一个标题）'">
+            <el-form-item v-if="draft.outputKind !== 'auto'" :label="draft.outputKind === 'image' ? '图片卡片标题' : '画布输出卡片（每行一个标题）'">
               <el-input v-model="draft.outputTitles" type="textarea" :rows="draft.outputKind === 'image' ? 1 : 3"
                 :placeholder="draft.outputKind === 'image' ? '生成图片' : '文本结果'" aria-label="画布输出卡片" />
             </el-form-item>
@@ -87,7 +88,7 @@
             <el-input v-model="sourceText" type="textarea" :rows="3" maxlength="16000" :disabled="busy" placeholder="可选，粘贴要处理的文案" aria-label="要处理的文案" />
             <el-button type="primary" :loading="busy" @click="loadCanvas">加入画布</el-button>
           </div>
-          <p v-else-if="canvasId && !detail.item.canvasCompatible && !detail.item.archived" class="muted">在 SKILL.md 中声明画布输出卡片后，才能加入画布。</p>
+          <p v-else-if="canvasId && !detail.item.canvasCompatible && !detail.item.archived" class="muted">在 SKILL.md 中选择自动编排或声明固定输出卡片后，即可加入画布。</p>
         </template>
         <p v-else-if="!error" class="muted">选择技能查看内容</p>
       </section>
@@ -163,7 +164,7 @@ const canCreate = computed(() => activeScope.value === "personal" || (activeScop
 const canPublish = computed(() => detail.value?.item.scope === "personal" && detail.value.item.editable && !detail.value.item.archived && targets.value.length > 0);
 const canLoad = computed(() => props.canvasId && props.loadIntoCanvas && detail.value?.item.canvasCompatible && !detail.value.item.archived);
 const outputTitles = computed(() => {
-  if (draft.value?.mode !== "create") return [];
+  if (draft.value?.mode !== "create" || draft.value.outputKind === "auto") return [];
   const titles = draft.value.outputTitles.split("\n").map(title => title.trim()).filter(Boolean);
   if (titles.length) return titles;
   return [draft.value.outputKind === "image" ? "生成图片" : "文本结果"];
@@ -175,8 +176,9 @@ const draftContent = computed(() => {
   const { name, description, instructions } = value;
   if (!name.trim() || !description.trim() || !instructions.trim()) return "";
   const titles = outputTitles.value;
-  const kind = value.outputKind === "image" ? "\n  canvasOutputKind: image" : "";
-  const metadata = titles.length ? `\nmetadata:\n  canvasOutputCards: ${JSON.stringify(titles)}${kind}` : "";
+  const metadata = value.outputKind === "auto"
+    ? "\nmetadata:\n  canvasOutputKind: auto"
+    : `\nmetadata:\n  canvasOutputCards: ${JSON.stringify(titles)}${value.outputKind === "image" ? "\n  canvasOutputKind: image" : ""}`;
   return `---\nname: ${JSON.stringify(name.trim())}\ndescription: ${JSON.stringify(description.trim())}${metadata}\n---\n\n${instructions.trim()}`;
 });
 const dirty = computed(() => {
@@ -184,7 +186,7 @@ const dirty = computed(() => {
   if (!value) return false;
   if (value.mode === "edit") return value.content !== value.original;
   if (value.mode === "import") return Boolean(value.content);
-  return Boolean(value.name || value.description || value.instructions || value.outputTitles || value.outputKind === "image");
+  return Boolean(value.name || value.description || value.instructions || value.outputTitles || value.outputKind !== "auto");
 });
 
 onBeforeUnmount(() => session.abort());
@@ -274,7 +276,7 @@ async function startDraft(content?: string) {
   if ((scope !== "personal" && scope !== "project") || !canCreate.value || !await confirmDiscard()) return;
   clearSelection();
   draft.value = content === undefined
-    ? { mode: "create", scope, name: "", description: "", instructions: "", outputTitles: "", outputKind: "text" }
+    ? { mode: "create", scope, name: "", description: "", instructions: "", outputTitles: "", outputKind: "auto" }
     : { mode: "import", scope, content };
 }
 
