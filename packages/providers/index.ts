@@ -7,7 +7,10 @@ import compshare from "./src/media/compshare";
 import openaiImage from "./src/media/openaiImage";
 import minimaxH3 from "./src/media/minimaxH3";
 import volcengineTts from "./src/media/volcengineTts";
+import volcengineSeedTts from "./src/media/volcengineSeedTts";
 import volcengine from "./src/media/volcengine";
+import aliyun from "./src/media/aliyun";
+import openRouterTts from "./src/media/openRouterTts";
 
 export type Provider = ProviderDefinition;
 export type ProviderPrice = NonNullable<Awaited<ReturnType<NonNullable<Provider["getPrice"]>>>>;
@@ -20,7 +23,7 @@ export type AudioConvertOptions = Parameters<ProviderTools["audio"]["convert"]>[
 export type { FfmpegFactory, FfmpegCommand } from "@toonflow/ffmpeg/types";
 
 export const languageProviders = [deepSeek] as const;
-export const mediaProviders = [apiMart, metaso, compshare, openaiImage, minimaxH3, volcengineTts, volcengine] as const;
+export const mediaProviders = [apiMart, metaso, compshare, openaiImage, minimaxH3, aliyun, openRouterTts, volcengineTts, volcengineSeedTts, volcengine] as const;
 
 const imageReferenceLimits = new Map<string, ReadonlyMap<string, number>>([
   ["aliyun", new Map([
