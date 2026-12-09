@@ -1,12 +1,10 @@
 import { z } from "@toonflow/nodes-scaffold/runtime";
 
 export const scriptVoiceSelectionSchema = z.object({
-  mode: z.enum(["preset", "design", "clone"]).default("preset"),
+  mode: z.enum(["preset", "clone"]).default("preset"),
   modelKey: z.string().default(""),
   voiceId: z.string().default(""),
   profileId: z.string().default(""),
-  designDescription: z.string().default(""),
-  designVoiceId: z.string().default(""),
 });
 
 export type ScriptVoiceSelection = z.infer<typeof scriptVoiceSelectionSchema>;

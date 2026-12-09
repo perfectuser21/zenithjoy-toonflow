@@ -242,8 +242,7 @@ export default {
     const voices = request.model.endsWith("plus")
       ? ["longanlingxin_v3.1", "longanhuan_v3.1", "longanfengyue_v3.1"]
       : ["longanlingxin_v3.1", "longanhuan_v3.1", "longanfengyue_v3.1", "xunanchuan_v3.1"];
-    const designedVoice = new RegExp(`^${request.model}-vd-[A-Za-z0-9]+-[A-Za-z0-9_-]+$`).test(voice ?? "");
-    if (!voice || !voices.includes(voice) && !designedVoice) throw new Error("请选择受支持的 Qwen Audio 音色");
+    if (!voice || !voices.includes(voice)) throw new Error("请选择受支持的 Qwen Audio 系统音色");
     const { apiKey, baseUrl } = configuration(this);
     const data = await requestJson(this, `${baseUrl}/api/v1/services/audio/tts/SpeechSynthesizer`, {
       method: "POST", signal: signalFor(this, 5 * 60 * 1000),
