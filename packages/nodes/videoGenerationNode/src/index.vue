@@ -243,15 +243,6 @@ const mediaCounts = computed(() => ({
   video: refList.value.filter((item) => item.dataType === "VIDEO").length,
   audio: refList.value.filter((item) => item.dataType === "AUDIO").length,
 }));
-const frameRoleHint = computed(() => {
-  const image = mediaCounts.value.image;
-  if (selectedModel.value?.separateFrameModes) {
-    const roles = selectedMode.value === "endFrameOptional" ? "首帧" : selectedMode.value === "startFrameOptional" ? "尾帧" : "首帧和尾帧";
-    const target = selectedMode.value === "startEndRequired" ? 2 : 1;
-    return `当前模式只使用 ${target} 张图片作为${roles}（${image}/${target}），不能与参考素材混用。要使用参考图，请切换到混合参考模式。`;
-  }
-  return `首尾帧图片 ${image}/2 张。${selectedMode.value === "startFrameOptional" ? "单张作为尾帧，两张按顺序作为首帧和尾帧" : "按顺序作为首帧和尾帧"}，不能与参考素材混用。`;
-});
 const referenceTypes = [
   { type: "image", label: "图片", unit: "张" },
   { type: "video", label: "视频", unit: "段" },
@@ -270,6 +261,16 @@ const wanReferenceDurationHint = computed(() => {
   return modelId === "wan3.0-video" || modelId === "wan3.0-video-prime";
 });
 const matchingModes = computed(() => getMatchingModes(selectedModel.value));
+const frameRoleHint = computed(() => {
+  const image = mediaCounts.value.image;
+  if (selectedModel.value?.separateFrameModes) {
+    const roles = selectedMode.value === "endFrameOptional" ? "首帧" : selectedMode.value === "startFrameOptional" ? "尾帧" : "首帧和尾帧";
+    const target = selectedMode.value === "startEndRequired" ? 2 : 1;
+    const referenceHint = matchingModes.value.some(Array.isArray) ? "要使用参考图，请切换到混合参考模式。" : "";
+    return `当前模式只使用 ${target} 张图片作为${roles}（${image}/${target}），不能与参考素材混用。${referenceHint}`;
+  }
+  return `首尾帧图片 ${image}/2 张。${selectedMode.value === "startFrameOptional" ? "单张作为尾帧，两张按顺序作为首帧和尾帧" : "按顺序作为首帧和尾帧"}，不能与参考素材混用。`;
+});
 const frameHasExtraMedia = computed(() => mediaCounts.value.image > 2 || mediaCounts.value.video > 0 || mediaCounts.value.audio > 0);
 const referenceModeError = computed(() => {
   if (frameMode.value && frameHasExtraMedia.value) {
