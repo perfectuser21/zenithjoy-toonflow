@@ -335,7 +335,7 @@ watch([selectedModel, () => data.value.duration], ([choice]) => {
   if (!ratios.includes(data.value.ratio)) data.value.ratio = ratios.includes("9:16") ? "9:16" : ratios[0] ?? "";
   if (choice.audio !== "optional") data.value.generateAudio = choice.audio === true;
 }, { flush: "sync" });
-const modelGroups = computed(() => groupNodeModels(models.value));
+const modelGroups = computed(() => groupNodeModels(models.value.filter(choice => getMatchingModes(choice).length)));
 function getGenerationPrompt(prompt: string, references = refList.value) {
   return [
     prompt.trim(),

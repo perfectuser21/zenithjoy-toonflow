@@ -57,6 +57,7 @@
           <div class="referenceLimit">参考图 {{ referenceCount }} / {{ referenceLimit }} 张</div>
           <div v-if="referenceLimitError" class="referenceLimitError" role="alert">{{ referenceLimitError }}</div>
         </template>
+        <div v-if="editor?.mode !== 'inpaint' && referenceModeError" class="referenceLimitError" role="alert">{{ referenceModeError }}</div>
         <div class="promptFooter">
           <el-select
             v-if="editor?.mode !== 'inpaint'"
@@ -94,12 +95,12 @@
             :disabled="generating || deleting || !selectedModel" />
           <el-button v-if="editor?.mode === 'inpaint'" class="confirmButton" type="primary" :icon="IconCheck" :loading="editor.busy" :disabled="deleting || uploading || !generationPrompt" @click="confirmInpaint().catch(error => showNodeError(error, '重绘节点创建失败'))">确认</el-button>
           <div v-else class="generationActions">
-            <mediaPrice v-if="priceInput && !referenceLimitError" :input="{ ...priceInput, mediaType: 'image' }" :supported="selectedModel?.supportsPrice === true" />
+            <mediaPrice v-if="priceInput && !referenceLimitError && !referenceModeError" :input="{ ...priceInput, mediaType: 'image' }" :supported="selectedModel?.supportsPrice === true" />
             <el-button v-if="pendingRecovery" class="sendButton" :icon="IconPlayerStop" :loading="cancelling" :disabled="deleting || uploading" title="放弃任务" aria-label="放弃任务" @click="generationState.cancel().catch(error => showNodeError(error, '停止生成失败'))" />
             <el-button
               class="sendButton"
               :icon="generating ? IconPlayerStop : IconArrowUp"
-              :disabled="cancelling || deleting || uploading || (!generating && (editor?.busy || (!pendingRecovery && (!generationPrompt || !selectedModel || !!referenceLimitError))))"
+              :disabled="cancelling || deleting || uploading || (!generating && (editor?.busy || (!pendingRecovery && (!generationPrompt || !selectedModel || !!referenceLimitError || !!referenceModeError))))"
               :title="generating ? '停止生成' : pendingRecovery ? '复查任务' : '生成图片'"
               :aria-label="generating ? '停止生成' : pendingRecovery ? '复查任务' : '生成图片'"
               @click="generating ? generationState.cancel().catch(error => showNodeError(error, '停止生成失败')) : startGeneration().catch((error) => showNodeError(error, '图片生成失败'))" />
@@ -204,7 +205,12 @@ let modelsRequest: Promise<void> | undefined;
 watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型读取失败")); });
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
 const { sizeOptions, ratioOptions } = useImageModelForm(data, selectedModel);
-const modelGroups = computed(() => groupNodeModels(models.value));
+const compatibleModels = computed(() => models.value.filter((choice) => {
+  const count = refList.value.filter(item => item.dataType === "IMAGE" && item.value).length;
+  const mode = count === 0 ? "text" : count === 1 ? "singleImage" : "multiReference";
+  return choice.mode?.includes(mode) && (choice.maxReferenceImages === undefined || count <= choice.maxReferenceImages);
+}));
+const modelGroups = computed(() => groupNodeModels(compatibleModels.value));
 const generationPrompt = computed(() =>
   [
     (editor.value?.mode === "inpaint" ? data.value.inpaintPrompt : data.value.prompt).trim(),
@@ -249,6 +255,8 @@ const referenceLimitError = computed(() => {
   if (limit === undefined || count <= limit) return "";
   return `${selectedModel.value?.label}最多支持 ${limit} 张参考图，当前 ${count} 张，请减少 ${count - limit} 张。`;
 });
+const referenceModeError = computed(() => selectedModel.value && !compatibleModels.value.includes(selectedModel.value)
+  ? `${selectedModel.value.label}不支持当前参考图模式，请重新选择模型。` : "");
 const outputFile = computed(() => outputs.value.image?.dataType === "IMAGE" ? outputs.value.image.value : undefined);
 const inpaintGuideUrl = files.useFileUrl(
   () => data.value.inpaint?.guide ? { url: data.value.inpaint.guide, mimeType: "image/png" } : undefined,
@@ -358,6 +366,7 @@ async function startGeneration() {
   if (references.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
   if (!input) throw new Error("请先选择图片模型");
   if (referenceLimitError.value) throw new Error(referenceLimitError.value);
+  if (referenceModeError.value) throw new Error(referenceModeError.value);
   const workspace = files.getWorkspaceFiles();
   const controller = new AbortController();
   const inpaintData = data.value.inpaint;
