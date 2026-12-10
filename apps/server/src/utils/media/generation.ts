@@ -6,6 +6,9 @@ import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { getImageReferenceLimit, mediaProviders, type Provider, type ProviderTaskData } from "@toonflow/providers";
 import { minimaxH3ProviderId, minimaxH3VideoUrl } from "@toonflow/providers/media/minimaxH3";
+import { toApisProviderId } from "@toonflow/providers/media/toApis";
+import { openRouterReferenceRequiresHttps, openRouterVideoProviderId } from "@toonflow/providers/media/openRouterVideo";
+import { canDeliverOpenRouterReferences, publishOpenRouterReference } from "@/utils/media/openRouterReferences";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import conf from "@/utils/conf";
 import { getAccountProvider } from "@/utils/ai/provider";
@@ -188,13 +191,19 @@ export async function listMediaModels(): Promise<MediaModel[]> {
   return installedProviders.filter(provider => provider.id !== "toonflow" || !!getAccountProvider()).flatMap(provider => provider.models.flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     if (provider.id === "openRouterTts" && model.id === speakerTranscriptionModel) return [];
+    if (provider.id === openRouterVideoProviderId && model.openRouterRequiresHttps === true && !canDeliverOpenRouterReferences()) return [];
     const builtIn = (mediaProviders as readonly Provider[]).find(item => item.id === provider.id)?.models.find(item => item.id === model.id);
     return [{
       providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type: model.type,
       supportsPrice: "supportsPrice" in provider && provider.supportsPrice === true,
       rules: model.rules,
-      mode: model.mode, durationResolutionMap: model.durationResolutionMap, audio: model.audio, adaptiveFrameRatio: model.adaptiveFrameRatio,
+      mode: model.mode, durationResolutionMap: model.durationResolutionMap, audio: model.audio, adaptiveFrameRatio: model.adaptiveFrameRatio, separateFrameModes: model.separateFrameModes,
       ...(model.type === "audio" ? { voices: model.voices } : {}),
+      ...(model.type === "video" ? {
+        imageRatios: imageOptions(model.imageRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/),
+        requirePrompt: model.requirePrompt, videoResolutions: model.videoResolutions, requiredReferences: model.requiredReferences,
+        maxReferenceAssets: model.maxReferenceAssets,
+      } : {}),
       ...(model.type === "image" ? {
         maxReferenceImages: getImageReferenceLimit(provider.id, model),
         imageSizes: imageOptions(Array.isArray(model.imageSizes) ? model.imageSizes : builtIn?.imageSizes, /^[^\u0000-\u001f\u007f]+$/),
@@ -263,7 +272,7 @@ function resumableAssets(assets: MediaAsset[], mediaType: "image" | "video" | "a
 async function prepareRequest<T>(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest,
   read: (cwd: string, reference: MediaReference, type: string, signal?: AbortSignal) => Promise<T>, signal?: AbortSignal) {
   // ACT: 仅向已适配引用映射的内置供应商传递，其他第三方适配器仍接收原有公共参数。
-  const referenceOrder = mediaType === "video" && ["toonflow", "apiMart", "metaso", "compshare", "aliyun", minimaxH3ProviderId].includes(request.providerId) ? request.referenceOrder : undefined;
+  const referenceOrder = mediaType === "video" && ["toonflow", "apiMart", "metaso", "compshare", "aliyun", minimaxH3ProviderId, openRouterVideoProviderId, toApisProviderId].includes(request.providerId) ? request.referenceOrder : undefined;
   if (referenceOrder) {
     const media = { image: request.images, video: request.videos, audio: request.audios };
     for (const [index, reference] of referenceOrder.entries()) {
@@ -360,7 +369,7 @@ async function preparePriceRequest(directory: string | undefined, mediaType: "im
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
     const prepared = await prepareRequest(directory, mediaType, request, readPriceReference, combined);
-    if (prepared.type === "video" && request.providerId !== minimaxH3ProviderId) delete prepared.referenceOrder;
+    if (prepared.type === "video" && ![minimaxH3ProviderId, toApisProviderId, openRouterVideoProviderId].includes(request.providerId)) delete prepared.referenceOrder;
     return prepared;
   }
   catch (error) {
@@ -430,7 +439,7 @@ async function executeMedia(
   const authorizedVoiceClone = (request as MediaGenerationRequest & {
     authorizedVoiceClone?: { profileId: string; speakerId: string };
   }).authorizedVoiceClone;
-  if (!request.prompt.trim()) invalid("请输入生成提示词");
+  if (mediaType !== "video" && !request.prompt.trim()) invalid("请输入生成提示词");
   const modelRouteCipher = task?.modelRouteCipher;
   const directory = await realpath(cwd);
   const outputDirectory = request.outputDirectory ?? "assets/generated";
@@ -495,6 +504,10 @@ async function executeMedia(
       const { provider, request: upstreamRequest } = await configuredProvider(request, mediaType, signal, directory,
         task ? data => task.save({ providerData: data }) : undefined, false, modelRouteCipher, task?.actor, task?.legacyTaskOwnerId,
         async () => { await task?.beforeNetwork?.(); await beforeManagedNetwork?.(); }, task?.onWanSubmit, task?.taskId);
+      if (mediaType === "video" && !request.prompt.trim()
+        && (provider.id !== openRouterVideoProviderId || provider.models.find(model => model.id === upstreamRequest.modelId)?.requirePrompt !== false)) {
+        invalid("请输入生成提示词");
+      }
       const generate = mediaType === "image" ? provider.generateImage : mediaType === "video" ? provider.generateVideo : provider.generateAudio;
       if (typeof generate !== "function") invalid(t`此供应商不支持${translateMessage({ image: "图片", video: "视频", audio: "音频" }[mediaType])}生成`);
       const rules = Array.isArray(provider.rules) ? provider.rules : [];
@@ -507,7 +520,12 @@ async function executeMedia(
       const submit = async (reader: (cwd: string, reference: MediaReference, type: string, signal?: AbortSignal) => Promise<MediaInput>, afterPrepare?: () => void) => {
         let prepared: Awaited<ReturnType<typeof prepareRequest<MediaInput>>>;
         try {
-          prepared = await prepareRequest(directory, mediaType, upstreamRequest, reader, signal);
+          prepared = await prepareRequest(directory, mediaType, upstreamRequest, async (cwd, reference, type, active) => {
+            const input = await reader(cwd, reference, type, active);
+            if (provider.id === openRouterVideoProviderId && input.type === "base64" && (type === "video" || type === "audio")
+              && openRouterReferenceRequiresHttps(upstreamRequest.modelId, type)) return publishOpenRouterReference(input);
+            return input;
+          }, signal);
           if (videoHashes) assertVideoHashes("videos" in prepared ? prepared.videos : undefined, videoHashes, uploadedVideoHashes);
         } finally { afterPrepare?.(); }
         const { type, ...parameters } = prepared;

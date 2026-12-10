@@ -13,8 +13,9 @@ import { getRuntimePlatform } from "@/lib/platform";
 import initializePlugins, { initializeHostedSharedCanvasNodes, initializeTrustedNodes } from "@/utils/plugins/initialize";
 import { languageRequest, setLocaleFallback, translateError, translateMessage } from "@/lib/i18n";
 import { detectLocale, normalizeLocale } from "@toonflow/i18n";
+import { openRouterReferenceGetPath, readOpenRouterReference } from "@/utils/media/openRouterReferences";
 
-const autoInstallProviders = ["apiMart.ts", "metaso.ts", "compshare.ts", "minimaxH3.ts", "aliyunTts.ts", "openRouterTts.ts", "volcengineTts.ts", "volcengineSeedTts.ts"];
+const autoInstallProviders = ["apiMart.ts", "metaso.ts", "compshare.ts", "minimaxH3.ts", "openRouterVideo.ts", "toApis.ts", "aliyunTts.ts", "openRouterTts.ts", "volcengineTts.ts", "volcengineSeedTts.ts"];
 declare const __toonflowWebHashes__: Record<string, string> | undefined;
 const trustedWebHashes = typeof __toonflowWebHashes__ === "undefined" ? {} : __toonflowWebHashes__;
 const hashedWebAssetCache = "public, max-age=31536000, immutable";
@@ -103,6 +104,7 @@ export async function createApp({
   if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
   if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
   const app = express();
+  app.get(openRouterReferenceGetPath, readOpenRouterReference);
   app.locals.appVersion = appVersion;
   // ACT: 内置身份取自当前发行包的目录，不依赖作者或安装记录；更新后的同名插件仍属于内置插件。
   app.locals.builtinPlugins = Object.fromEntries(await Promise.all(

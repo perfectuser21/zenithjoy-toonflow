@@ -2,8 +2,8 @@
   <el-popover v-model:visible="settingsVisible" trigger="click" placement="top-start" width="min(340px, calc(100vw - 24px))" :disabled="disabled" :showArrow="false" :popperStyle="{ padding: '14px' }">
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="视频生成设置">
-        <span v-if="!adaptiveRatio" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ [model?.providerId === 'autoDl' ? selectedModeLabel : '', adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
+        <span v-if="!adaptiveRatio && ratios.length" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
+        <span>{{ [model?.providerId === 'autoDl' || model?.separateFrameModes ? selectedModeLabel : '', adaptiveRatio ? '跟随输入图' : ratio, resolution, duration ? `${duration}秒` : ''].filter(Boolean).join(' · ') }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>
@@ -28,8 +28,8 @@
         </div>
       </div>
       <div v-if="adaptiveRatio" class="sectionLabel">视频比例跟随输入图</div>
-      <div v-else class="sectionLabel">{{ model?.imageRatios?.length ? '支持的比例' : '视频比例' }}</div>
-      <div v-if="!adaptiveRatio" class="ratioOptions" role="group" aria-label="视频比例">
+      <div v-else-if="ratios.length" class="sectionLabel">{{ model?.imageRatios?.length ? '支持的比例' : '视频比例' }}</div>
+      <div v-if="!adaptiveRatio && ratios.length" class="ratioOptions" role="group" aria-label="视频比例">
         <el-button v-for="item in ratios" :key="item" class="ratioButton" :disabled="disabled" :aria-label="`比例 ${item}`" :aria-pressed="ratio === item" @click="ratio = item">
           <span class="ratioContent">
             <span class="ratioShape" :style="ratioStyle(item)" aria-hidden="true" />
@@ -65,10 +65,10 @@ const other = defineModel<Record<string, unknown>>("other", { required: true });
 const modeLabels: Record<string, string> = {
   text: "文生视频", singleImage: "单图参考", startEndRequired: "首尾帧必填", endFrameOptional: "尾帧可选", startFrameOptional: "首帧可选",
 };
-const autoDlLabels: Record<string, string> = { endFrameOptional: "首帧生视频", startFrameOptional: "尾帧生视频", startEndRequired: "首尾帧生视频" };
+const separateFrameModeLabels: Record<string, string> = { endFrameOptional: "首帧生视频", startFrameOptional: "尾帧生视频", startEndRequired: "首尾帧生视频" };
 const modes = computed(() => (props.model?.mode ?? []).map(item => ({
   value: JSON.stringify(item),
-  label: Array.isArray(item) ? "混合参考" : (props.model?.providerId === "autoDl" ? autoDlLabels[item] : undefined) ?? modeLabels[item] ?? item,
+  label: Array.isArray(item) ? "混合参考" : ((props.model?.providerId === "autoDl" || props.model?.separateFrameModes) ? separateFrameModeLabels[item] : undefined) ?? modeLabels[item] ?? item,
 })));
 const selectedModeLabel = computed(() => modes.value.find(item => item.value === mode.value)?.label);
 const referenceSummary = computed(() => {
@@ -79,7 +79,7 @@ const referenceSummary = computed(() => {
 });
 const mappings = computed(() => props.model?.durationResolutionMap ?? []);
 const durations = computed(() => [...new Set(mappings.value.flatMap(item => item.duration))].sort((a, b) => a - b));
-const resolutions = computed(() => resolutionsFor(duration.value));
+const resolutions = computed(() => props.model?.videoResolutions ?? resolutionsFor(duration.value));
 
 function resolutionsFor(value: number | undefined) {
   return [...new Set(mappings.value.filter(item => value !== undefined && item.duration.includes(value)).flatMap(item => item.resolution))];
