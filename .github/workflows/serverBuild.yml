@@ -832,6 +832,24 @@ jobs:
                       self.assertEqual(result['remainingBytes'], -1)
                       self.assertEqual(result['estimatedPayloadBytes'], quantum)
 
+              def test_worker_image_id_survives_absence_and_daemon_errors_remain_fatal(self):
+                  missing = 'sha256:' + '1' * 64
+                  current = 'sha256:' + '2' * 64
+                  with tempfile.TemporaryDirectory() as directory:
+                      files = [Path(directory) / name for name in ('old.env', 'active.env')]
+                      for file, digest in zip(files, (missing, current)):
+                          file.write_text('TOONFLOW_TRIM_IMAGE=' + digest)
+                      config = {'releaseImageRetention': {'workerEnvironments': files}}
+                      absent = subprocess.CalledProcessError(1, 'docker', stderr='No such image: ' + missing)
+                      stopped = subprocess.CalledProcessError(1, 'docker', stderr='Cannot connect to the Docker daemon')
+                      with patch.object(releaseImageRetention, 'rootFile', side_effect=lambda path, **_: path):
+                          with patch.object(releaseImageRetention, 'command',
+                                            side_effect=[absent, json.dumps([{'Id': current}])]):
+                              self.assertEqual(releaseImageRetention.pinnedImages(config), {missing, current})
+                          with patch.object(releaseImageRetention, 'command', side_effect=stopped):
+                              with self.assertRaises(subprocess.CalledProcessError):
+                                  releaseImageRetention.pinnedImages(config)
+
               def test_superseded_image_requires_a_matching_completed_cutover(self):
                   name = 'app-before-122-1'
                   image = 'sha256:old'
