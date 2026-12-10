@@ -273,6 +273,9 @@ const frameRoleHint = computed(() => {
 });
 const frameHasExtraMedia = computed(() => mediaCounts.value.image > 2 || mediaCounts.value.video > 0 || mediaCounts.value.audio > 0);
 const referenceModeError = computed(() => {
+  if (selectedModel.value && !matchingModes.value.length) {
+    return `${selectedModel.value.label}不支持当前素材模式，请重新选择模型。`;
+  }
   if (frameMode.value && frameHasExtraMedia.value) {
     return matchingModes.value.some(Array.isArray)
       ? "首尾帧最多使用两张图片。要用全部素材，请切换到混合参考模式，首尾帧将由模型生成。"
@@ -621,6 +624,7 @@ nodeTools.register({
     if (args.resolution !== undefined && !resolutions.includes(args.resolution)) throw new Error(`当前时长不支持分辨率 ${args.resolution}，可选：${resolutions.join("、")}`);
     const resolution = args.resolution ?? (resolutions.includes(data.value.resolution) ? data.value.resolution : resolutions[0] ?? "");
     const matchingModes = getMatchingModes(choice);
+    if (!matchingModes.length) throw new Error("所选模型不支持当前素材模式，请重新选择模型");
     if (args.mode !== undefined && !matchingModes.some((item) => JSON.stringify(item) === JSON.stringify(args.mode))) throw new Error("所选模式不受当前模型支持或不适用于当前引用，请根据模型能力及已连接素材选择");
     const targetMode = args.mode ?? (choice === selectedModel.value ? selectedMode.value : matchingModes[0]);
     const followsInput = choice.adaptiveFrameRatio === true && frameModes.includes(String(targetMode));
