@@ -40,3 +40,5 @@ Thumbs.db
 /.claude/skills/skillsSourceInstallLock/
 /.claude/skills/.skills-source-state.json
 /.claude/skills/.skills-source/
+/.dev-lock.*
+/.dev-mode.*
