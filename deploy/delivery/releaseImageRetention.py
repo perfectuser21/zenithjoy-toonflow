@@ -39,7 +39,15 @@ def pinnedImages(config):
         pin = images[0][0]
         require(re.fullmatch(imagePattern, pin) or re.fullmatch(r'sha256:[a-f0-9]{64}', pin),
                 'worker image pin must be immutable')
-        pins.add(json.loads(command('docker', 'image', 'inspect', pin))[0]['Id'])
+        try:
+            details = command('docker', 'image', 'inspect', pin)
+        except subprocess.CalledProcessError as error:
+            if (not pin.startswith('sha256:') or error.returncode != 1
+                    or not (error.stderr or '').strip().endswith('No such image: ' + pin)):
+                raise
+            pins.add(pin)
+        else:
+            pins.add(json.loads(details)[0]['Id'])
     return pins
 
 
