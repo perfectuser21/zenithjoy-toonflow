@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from releaseHost import inspect, resolvedTransaction
+from releaseImageRetention import archiveOne, restoreImage
 from releasePolicy import publicOrigins
 from verifyBusiness import rootFile, rootJson, require
 from stagingBackupArchive import CosArchive, archiveKey, formatName
@@ -356,6 +357,10 @@ def main():
     if arguments == ['--audit']:
         print(json.dumps(backupAudit(config)), flush=True)
         return
+    if len(arguments) == 3 and arguments[0] == '--restore-image':
+        archive = CosArchive(environment=environment)
+        print(json.dumps(restoreImage(config, archive, arguments[1], Path(arguments[2]))))
+        return
     if len(arguments) == 3 and arguments[0] in ('--restore', '--restore-failed'):
         archive = CosArchive(environment=environment)
         print(json.dumps(restore(config, archive, arguments[1], Path(arguments[2]), environment=environment,
@@ -366,6 +371,8 @@ def main():
         archive = CosArchive(environment=environment)
         with lock(Path(config['stateDirectory']) / 'backupRetention.lock'):
             result = run(config, archive, environment=environment)
+            if config.get('releaseImageRetention'):
+                result['retiredImages'] = archiveOne(config, archive, completedBackups, lock, atomicJson)
     except Exception:
         print(json.dumps({'audit': backupAudit(config)}), flush=True)
         raise

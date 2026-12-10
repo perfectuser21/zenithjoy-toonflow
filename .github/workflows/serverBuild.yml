@@ -78,7 +78,7 @@ jobs:
           PY
           fi
           python3 -B - <<'PY'
-          from contextlib import ExitStack, redirect_stdout
+          from contextlib import ExitStack, nullcontext, redirect_stdout
           import hashlib
           import io
           import json
@@ -88,7 +88,7 @@ jobs:
           import unittest
           import hashlib
           import wave
-          from unittest.mock import patch
+          from unittest.mock import Mock, patch
 
           import sys
           sys.path.insert(0, 'deploy/delivery')
@@ -96,8 +96,9 @@ jobs:
           import backupVolume
           import syncCanvasRelease
           import stagingBackupRetention
+          import releaseImageRetention
           from restoreVolume import parseQuotaRow
-          from volumeSnapshot import capsuleSize
+          from volumeSnapshot import backupCapacity, capsuleSize, quantum, reserve
           from verifyProductSwap import verifySavedSwap
           import releaseHost
           import verifyGeneration
@@ -305,11 +306,17 @@ jobs:
               def test_backup_failure_resolves_without_switching(self):
                   self.assertEqual(self.release(candidate_passes=True, backupFails=True), ('old', ['verified']))
 
-              def release(self, candidate_passes, preflight=False, backupFails=False):
-                  with tempfile.TemporaryDirectory() as state:
-                      return self.drive_release(Path(state), candidate_passes, preflight, backupFails)
+              def test_insufficient_backup_space_blocks_image_import(self):
+                  for preflight in (False, True):
+                      with self.subTest(preflight=preflight):
+                          self.assertEqual(self.release(candidate_passes=False, preflight=preflight,
+                                                        storageFits=False), ('old', []))
 
-              def drive_release(self, state, candidate_passes, preflight, backupFails):
+              def release(self, candidate_passes, preflight=False, backupFails=False, storageFits=True):
+                  with tempfile.TemporaryDirectory() as state:
+                      return self.drive_release(Path(state), candidate_passes, preflight, backupFails, storageFits)
+
+              def drive_release(self, state, candidate_passes, preflight, backupFails, storageFits):
                   (state / 'identity.json').write_text('{"environment":"production"}')
                   (state / 'quotaHelper').write_bytes(b'')
                   config = {
@@ -331,6 +338,7 @@ jobs:
                       request['operation'] = 'preflight'
                   public = 'old'
                   verification = []
+                  imageImports = []
 
                   def candidate(*_):
                       if not candidate_passes:
@@ -367,7 +375,8 @@ jobs:
                       rootFile=lambda path, executable=False: path, rootJson=lambda *_a, **_k: business,
                       validateBusinessConfig=lambda *_: None, validateGenerationConfig=lambda *_: None,
                       validateCosTransfer=lambda *_: None, validateCosIdentity=lambda *_: None,
-                      validateReceipt=lambda *_: None, ensureImage=lambda *_: None,
+                      validateReceipt=lambda *_: None, ensureImage=lambda *_: imageImports.append('import'),
+                      backupCapacity=lambda *_: {'remainingBytes': 1 if storageFits else -1},
                       inspect=lambda *_: {'Id': public, 'Image': public, 'Config': {'Image': public},
                                          'State': {'Running': True}}, imageId=lambda *_: 'candidate',
                   ), patch.object(releaseHost, 'verifyProductionCandidate', candidate, create=True), patch.object(
@@ -377,13 +386,18 @@ jobs:
                   ) as output:
                       try:
                           releaseHost.main()
-                      except RuntimeError:
-                          if backupFails:
+                      except RuntimeError as error:
+                          if not storageFits:
+                              self.assertEqual(str(error), '备份空间不足')
+                          elif backupFails:
                               self.assertTrue(releaseHost.resolvedTransaction(state, state / '42-1.json', 'production'))
                           elif candidate_passes or preflight:
                               raise
-                      if preflight:
+                      else:
+                          self.assertTrue(storageFits)
+                      if preflight and storageFits:
                           self.assertTrue(json.loads(output.getvalue())['productionCandidateGate'])
+                  self.assertEqual(imageImports, ['import'] if storageFits and not preflight else [])
                   self.assertEqual((state / '42-1.json').exists(), candidate_passes)
                   return public, verification
 
@@ -802,6 +816,113 @@ jobs:
                   self.assertFalse(self.source.exists())
                   self.assertEqual(json.loads(persisted.read_text())['capsuleSha256'], self.manifest['capsuleSha256'])
                   self.assertTrue(self.latest.exists())
+
+              def test_live_payload_is_used_for_peak_and_disk_deficit(self):
+                  with tempfile.TemporaryDirectory() as folder:
+                      volume = Path(folder) / 'live.ext4'
+                      with volume.open('wb') as target:
+                          target.write(b'data')
+                          target.truncate(4 * quantum)
+                      config = {'volumeImage': str(volume), 'backupDirectory': folder,
+                                'backupCapsuleBytes': 2 * reserve}
+                      expected = 322 * quantum + reserve
+                      with patch('volumeSnapshot.availableSpace', return_value=expected - 1):
+                          result = backupCapacity(config)
+                      self.assertEqual(result['requiredBytes'], expected)
+                      self.assertEqual(result['remainingBytes'], -1)
+                      self.assertEqual(result['estimatedPayloadBytes'], quantum)
+
+              def test_worker_image_id_survives_absence_and_daemon_errors_remain_fatal(self):
+                  missing = 'sha256:' + '1' * 64
+                  current = 'sha256:' + '2' * 64
+                  with tempfile.TemporaryDirectory() as directory:
+                      files = [Path(directory) / name for name in ('old.env', 'active.env')]
+                      for file, digest in zip(files, (missing, current)):
+                          file.write_text('TOONFLOW_TRIM_IMAGE=' + digest)
+                      config = {'releaseImageRetention': {'workerEnvironments': files}}
+                      absent = subprocess.CalledProcessError(1, 'docker', stderr='No such image: ' + missing)
+                      stopped = subprocess.CalledProcessError(1, 'docker', stderr='Cannot connect to the Docker daemon')
+                      with patch.object(releaseImageRetention, 'rootFile', side_effect=lambda path, **_: path):
+                          with patch.object(releaseImageRetention, 'command',
+                                            side_effect=[absent, json.dumps([{'Id': current}])]):
+                              self.assertEqual(releaseImageRetention.pinnedImages(config), {missing, current})
+                          with patch.object(releaseImageRetention, 'command', side_effect=stopped):
+                              with self.assertRaises(subprocess.CalledProcessError):
+                                  releaseImageRetention.pinnedImages(config)
+
+              def test_superseded_image_requires_a_matching_completed_cutover(self):
+                  name = 'app-before-122-1'
+                  image = 'sha256:old'
+                  old = {'Name': '/' + name, 'Image': image, 'State': {'Status': 'exited'},
+                         'HostConfig': {'ReadonlyRootfs': True}, 'Config': {'Image': 'old'}}
+                  transactions = {name: {'predecessorId': image, 'predecessorImage': 'old'}}
+                  self.assertTrue(releaseImageRetention.retirementTarget(old, transactions,
+                                                                         {'new', 'latest'}, {'old'}))
+                  self.assertFalse(releaseImageRetention.retirementTarget(old, transactions, {image}, {'old'}))
+                  self.assertFalse(releaseImageRetention.retirementTarget(old, {}, set(), {'old'}))
+
+              def test_capsule_ceiling_is_checked_against_live_filesystem(self):
+                  with tempfile.TemporaryDirectory() as folder:
+                      volume = Path(folder) / 'live.ext4'
+                      volume.write_bytes(b'data')
+                      config = {'volumeImage': str(volume), 'backupDirectory': folder,
+                                'backupCapsuleBytes': 256 * quantum}
+                      with self.assertRaisesRegex(RuntimeError, 'configured backup capsule too small'):
+                          backupCapacity(config)
+
+              def test_cold_image_key_is_scoped_and_distinct_from_capsule_keys(self):
+                  receipt = {'imageId': 'sha256:' + 'a' * 64, 'capsuleSha256': 'b' * 64}
+                  self.assertEqual(stagingBackupRetention.archiveKey(receipt, 'production'),
+                                   'aivideoReleaseBackups/hz/retention/images/' + 'a' * 64 + '/' + 'b' * 64 + '.zj')
+                  with self.assertRaisesRegex(RuntimeError, 'invalid archived image identity'):
+                      stagingBackupRetention.archiveKey({**receipt, 'imageId': '../other'})
+
+              def test_retirement_ignores_legacy_receipts_and_does_not_repeat_completed_work(self):
+                  latest = {'runId': '123', 'runAttempt': '1', 'image': 'new'}
+                  old = {'runId': '121', 'runAttempt': '1', 'image': 'old'}
+                  completed = {'122': {'request': old}, '123': {'request': latest}}
+                  with tempfile.TemporaryDirectory() as directory:
+                      state = Path(directory)
+                      (state / 'historicalContainer-app-before-120-1.json').write_text('{}')
+                      receipt = state / 'retiredImageReceipt-app-before-122-1.json'
+                      receipt.write_text(json.dumps({'format': 'canvas-archived-image-v1',
+                                                    'request': old, 'imageArchive': {'imageId': 'old-id'}}))
+                      def read(path, **_):
+                          return json.loads(path.read_text())
+                      def write(path, value):
+                          path.write_text(json.dumps(value))
+                      def docker(*args):
+                          if args[:3] == ('docker', 'image', 'inspect'):
+                              raise subprocess.CalledProcessError(1, args, stderr='No such image')
+                          return ''
+                      with patch.multiple(releaseImageRetention, rootJson=read, command=Mock(side_effect=docker),
+                                          inspect=Mock(side_effect=[{'Image': 'new-id'}, {'Image': 'rollback-id'}] * 2),
+                                          pinnedImages=lambda _: set()):
+                          options = ({'container': 'app', 'stateDirectory': directory},
+                                     lambda _: ('123', completed), lambda _: nullcontext(), write)
+                          self.assertEqual(releaseImageRetention.finishArchived(*options), ['app-before-122-1'])
+                          self.assertTrue(json.loads(receipt.read_text())['retired'])
+                          self.assertEqual(releaseImageRetention.finishArchived(*options), [])
+
+              def test_archive_readback_failure_keeps_local_image(self):
+                  name = 'app-before-122-1'
+                  request = {'image': 'registry/image@sha256:' + 'a' * 64}
+                  old = {'Image': 'sha256:' + 'a' * 64, 'Id': 'original'}
+                  candidate = (name, old, request)
+                  archive = Mock()
+                  archive.verify.side_effect = RuntimeError('archive readback failed')
+                  commandMock = Mock()
+                  with tempfile.TemporaryDirectory() as directory, patch.multiple(
+                          releaseImageRetention, finishArchived=lambda *_: [], privateDirectory=lambda _: directory,
+                          exportCommand=lambda _: (),
+                          boundedArchive=lambda _command, path, _maximum: path.write_bytes(b'OCI fixture'),
+                          verifyArchive=Mock(), candidates=Mock(return_value=iter([candidate])),
+                          command=commandMock):
+                      with self.assertRaisesRegex(RuntimeError, 'archive readback failed'):
+                          releaseImageRetention.archiveOne({'stateDirectory': directory}, archive,
+                                                           lambda _: ('current', {}),
+                                                           lambda _: nullcontext(), Mock())
+                      commandMock.assert_not_called()
 
           unittest.main()
           PY

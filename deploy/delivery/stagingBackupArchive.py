@@ -1,6 +1,7 @@
 """Authenticated, compressed cold archives in environment-specific private COS prefixes."""
 import hashlib
 import os
+import re
 import struct
 import zlib
 from urllib.request import Request, urlopen
@@ -18,6 +19,12 @@ archivePrefixes = {'staging': 'aivideoReleaseBackups/hk/retention',
 
 
 def archiveKey(receipt, environment='staging'):
+    if 'imageId' in receipt:
+        image = receipt['imageId']
+        digest = receipt['capsuleSha256']
+        require(re.fullmatch(r'sha256:[a-f0-9]{64}', image) and re.fullmatch(r'[a-f0-9]{64}', digest),
+                'invalid archived image identity')
+        return f"{archivePrefixes[environment]}/images/{image[7:]}/{digest}.zj"
     return f"{archivePrefixes[environment]}/{receipt['backupId']}/{receipt['capsuleSha256']}.zj"
 
 

@@ -17,6 +17,7 @@ from releasePolicy import generationProfile, imagePattern, publicOrigins, public
 from verifyBusiness import (newPublicClient, publicClient, rootJson, validateBusinessConfig,
                             verifyContainer, verifyPublicCandidate, localClient)
 from verifyGeneration import studioGenerationCase, validateGenerationConfig
+from volumeSnapshot import backupCapacity
 
 configPath = Path('/etc/aivideo/release.json')
 diagnosticPath = None
@@ -355,10 +356,18 @@ def main():
             require(publicReceipt(authoritative) == publicReceipt(request['stagingReceipt']), '香港回执与只读见证不一致')
         execution = run(['systemctl', 'show', config['service'], '--property=ExecStart', '--value'])
         require('/usr/bin/docker start -a ' + config['container'] in execution, '服务尚未接入固定容器启动模式')
+        # Check live backup headroom before admitting a new image. Readiness
+        # checks it again after image import, and the backup still reserves itself.
+        diagnosticPhase = 'backup_capacity'
+        storage = backupCapacity(config)
+        if storage['remainingBytes'] < 0:
+            print(json.dumps({'phase': diagnosticPhase, 'environment': request['environment'],
+                              **storage}), file=sys.stderr)
+            raise RuntimeError('备份空间不足')
         # preflight 无拉取、停机、创建事务或写入业务数据。
         if operation == 'preflight':
             preflight = {'environment':request['environment'], 'sourceSha':request['sourceSha'],
-                         'image':request['image'], 'result':'ready', 'deployed':False}
+                         'image':request['image'], 'result':'ready', 'deployed':False, 'backupCapacity':storage}
             if request['environment'] == 'production':
                 rootJson(config.get('productionCandidateConfig', ''), private=True)
                 preflight['productionCandidateGate'] = True
