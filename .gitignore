@@ -42,3 +42,4 @@ Thumbs.db
 /.claude/skills/.skills-source/
 /.dev-lock.*
 /.dev-mode.*
+/.dev-tools/
