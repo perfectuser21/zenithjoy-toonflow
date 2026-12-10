@@ -78,7 +78,7 @@ export type ModelRunInput<Upstream, Value> = {
   execution: ModelExecution<Upstream>;
   context: ModelRequestContext;
   execute(chargeId: string | undefined): Promise<{ value: Value; outcome: ModelOutcome }>;
-  failure(): ModelOutcome;
+  failure(): Promise<ModelOutcome> | ModelOutcome;
 };
 export type ModelReservationRelease = { released: boolean; snapshot: BillingSnapshot };
 export type { BillingCredit, BillingReleaseMetadata, BillingUsage };

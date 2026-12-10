@@ -217,6 +217,8 @@ export function streamAi(
   });
   return Object.assign(stream, {
     billingUsage: usageTracker.usage,
+    billingOutcome: usageTracker.outcome,
+    billingDiagnostic: usageTracker.diagnostic,
     upstreamSubmitted: usageTracker.submitted,
     upstreamRejected: usageTracker.rejected,
   });
