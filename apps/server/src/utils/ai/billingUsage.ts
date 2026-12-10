@@ -210,7 +210,7 @@ export function createBillingUsageTracker(protocol: string) {
     async usage() {
       const results = await observed();
       // ACT: 一次逻辑请求只能有一次成功上游响应；多次成功无法确认计费范围，保留预占人工处理。
-      return results.length === 1 ? results[0]?.usage : undefined;
+      return results.length === 1 && results[0]?.terminalStatus !== "failed" ? results[0]?.usage : undefined;
     },
     async outcome(delivered: boolean) {
       if (!submitted) return { kind: "notSubmitted" } as const;
