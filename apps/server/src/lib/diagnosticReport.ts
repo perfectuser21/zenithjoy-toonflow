@@ -6,6 +6,26 @@ const workspaceReasons = new Set(["WORKSPACE_NOT_FOUND", "ENOENT", "ENOTDIR", "E
 const upstreamCodePattern = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
 const upstreamRequestIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
+type TextModelFailureDiagnostic = {
+  event: "canvasTextModelFailure";
+  requestId: string;
+  path: "agent" | "generate";
+  stage: "request" | "upstream" | "billing" | "cancelled";
+  providerId: string;
+  modelId: string;
+  routeId: string;
+  routeRevision: number;
+  routeTarget: string;
+  cancelled: boolean;
+  submitted: boolean;
+  httpStatus?: number;
+  upstreamRequestId?: string;
+  providerReasonCode?: string;
+  terminalStatus?: "completed" | "incomplete" | "failed";
+  terminalUsage: "known" | "missing";
+  billingStatus?: string;
+};
+
 export const browserCanvasDiagnosticSchema = z.strictObject({ stage: z.enum(["load", "render", "save"]) });
 
 export function workspaceErrorDiagnostic(path: string, status: number, cause: unknown) {
@@ -23,6 +43,10 @@ export function reportDiagnostic(event: { event: string }) {
   const diagnosticId = randomUUID();
   console.info(JSON.stringify({ ...event, diagnosticId }));
   return diagnosticId;
+}
+
+export function reportTextModelFailure(event: TextModelFailureDiagnostic) {
+  return reportDiagnostic(event);
 }
 
 export function aliyunImageFailure(value: unknown) {

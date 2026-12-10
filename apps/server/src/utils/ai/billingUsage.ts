@@ -3,6 +3,14 @@ import { raceWithAbortSignal } from "@earendil-works/pi-ai/utils/abort";
 type TextBillingUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };
 type WireObject = Record<string, unknown>;
 type FetchResponse = Pick<Awaited<ReturnType<typeof fetch>>, "body"> & { headers: { get(name: string): string | null } };
+type TextBillingObservation = {
+  usage?: TextBillingUsage;
+  terminalStatus?: "completed" | "incomplete" | "failed";
+  providerReasonCode?: string;
+};
+
+const providerReasonCodePattern = /^[a-zA-Z0-9_.-]{1,64}$/;
+const upstreamRequestIdPattern = /^(?:req_)?[a-zA-Z0-9_-]{8,128}$/;
 
 function object(value: unknown): WireObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as WireObject : undefined;
@@ -45,7 +53,7 @@ function anthropicUsage(value: unknown): TextBillingUsage | undefined {
   return { input, output, cacheRead, cacheWrite };
 }
 
-async function readWireUsage(response: FetchResponse, protocol: string, signal?: AbortSignal): Promise<TextBillingUsage | undefined> {
+async function readWireUsage(response: FetchResponse, protocol: string, signal?: AbortSignal): Promise<TextBillingObservation | undefined> {
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();
@@ -57,6 +65,8 @@ async function readWireUsage(response: FetchResponse, protocol: string, signal?:
   let complete = false;
   let ended = false;
   let usage: TextBillingUsage | undefined;
+  let terminalStatus: TextBillingObservation["terminalStatus"];
+  let providerReasonCode: string | undefined;
   let anthropicInput: WireObject | undefined;
   let anthropicStarted = false;
   let anthropicOutput = false;
@@ -82,6 +92,11 @@ async function readWireUsage(response: FetchResponse, protocol: string, signal?:
       if (isJson || ["response.completed", "response.incomplete", "response.failed"].includes(type)) {
         const result = isJson ? object(item.response) ?? item : object(item.response);
         usage = openAiUsage(result?.usage, true);
+        const status = isJson && typeof result?.status === "string" ? result.status : type.replace(/^response\./, "");
+        terminalStatus = ["completed", "incomplete", "failed"].includes(status)
+          ? status as TextBillingObservation["terminalStatus"] : undefined;
+        const code = object(result?.error)?.code ?? object(item.error)?.code;
+        providerReasonCode = typeof code === "string" && providerReasonCodePattern.test(code) ? code : undefined;
         complete = true;
         ended = true;
       }
@@ -143,7 +158,7 @@ async function readWireUsage(response: FetchResponse, protocol: string, signal?:
       if (chunk.done) break;
       consume(decoder.decode(chunk.value, { stream: true }));
       // ACT: 协议终结后不等连接关闭；缺少可靠用量仍交网关保留预占，不能按零结算。
-      if (ended || complete && usage) return complete ? usage : undefined;
+      if (ended || complete && usage) return complete ? { usage, terminalStatus, providerReasonCode } : undefined;
     }
     consume(decoder.decode(), true);
     if (isJson) accept(JSON.parse(buffer));
@@ -152,9 +167,9 @@ async function readWireUsage(response: FetchResponse, protocol: string, signal?:
       dispatch();
     }
     finished = true;
-    return complete ? usage : undefined;
+    return complete ? { usage, terminalStatus, providerReasonCode } : undefined;
   } catch {
-    return complete ? usage : undefined;
+    return complete ? { usage, terminalStatus, providerReasonCode } : undefined;
   } finally {
     // ACT: 只取消旁路 clone；解析预算失败不取消 SDK 消费的原响应。
     if (!finished) void reader.cancel().catch(() => undefined);
@@ -165,7 +180,10 @@ async function readWireUsage(response: FetchResponse, protocol: string, signal?:
 export function createBillingUsageTracker(protocol: string) {
   let submitted = false;
   let rejected = false;
-  const observations: Promise<TextBillingUsage | undefined>[] = [];
+  let httpStatus: number | undefined;
+  let upstreamRequestId: string | undefined;
+  const observations: Promise<TextBillingObservation | undefined>[] = [];
+  const observed = () => Promise.all(observations);
   return {
     fetch(request: typeof fetch): typeof fetch {
       return Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -177,6 +195,9 @@ export function createBillingUsageTracker(protocol: string) {
         submitted = true;
         rejected = false;
         const response = await request(input, init);
+        httpStatus = response.status;
+        const responseRequestId = response.headers.get("x-request-id");
+        upstreamRequestId = responseRequestId && upstreamRequestIdPattern.test(responseRequestId) ? responseRequestId : undefined;
         rejected = !response.ok;
         if (response.ok) {
           const signal = init?.signal === undefined ? inputRequest?.signal : init.signal;
@@ -187,9 +208,28 @@ export function createBillingUsageTracker(protocol: string) {
       }, request);
     },
     async usage() {
-      const results = await Promise.all(observations);
+      const results = await observed();
       // ACT: 一次逻辑请求只能有一次成功上游响应；多次成功无法确认计费范围，保留预占人工处理。
-      return results.length === 1 ? results[0] : undefined;
+      return results.length === 1 && results[0]?.terminalStatus !== "failed" ? results[0]?.usage : undefined;
+    },
+    async outcome(delivered: boolean) {
+      if (!submitted) return { kind: "notSubmitted" } as const;
+      if (rejected) return { kind: "rejected", delivered } as const;
+      const results = await observed();
+      return results.length === 1 && results[0]?.terminalStatus === "failed"
+        ? { kind: "failed", delivered } as const : { kind: "unknown" } as const;
+    },
+    async diagnostic() {
+      const results = await observed();
+      const observation = results.length === 1 ? results[0] : undefined;
+      return {
+        submitted,
+        ...(httpStatus === undefined ? {} : { httpStatus }),
+        ...(upstreamRequestId ? { upstreamRequestId } : {}),
+        ...(observation?.providerReasonCode ? { providerReasonCode: observation.providerReasonCode } : {}),
+        ...(observation?.terminalStatus ? { terminalStatus: observation.terminalStatus } : {}),
+        terminalUsage: observation?.usage ? "known" as const : "missing" as const,
+      };
     },
     submitted: () => submitted,
     rejected: () => rejected,
