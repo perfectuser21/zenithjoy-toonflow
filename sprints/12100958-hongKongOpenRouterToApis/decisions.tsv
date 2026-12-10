@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-12-10T01:49:18Z	frame	选择 figure-it-out 并冻结四类生成验收	改动跨文本、媒体、多租户网关与真实外部服务，需要按可验证单元推进	Brain task result.coding_pathway_selection	open
+2026-12-10T01:55:00Z	baseline	复用 master 的 PR #172，不重复旧 PR #170	固定基线已包含 OpenRouter 视频全模式与 ToAPIs Seedance 2	commit 61e4cd62f6c263fece2cb12958568f050a6e06b8	verified
+2026-12-10T01:58:00Z	scope	ToAPIs 模型按密钥动态过滤，执行层只声明已核实协议	官方目录受令牌与站点过滤，静态全量暴露会误导用户	https://docs.toapis.com/docs/zh/api-reference/chat/list-models	open
+2026-12-10T01:59:00Z	audio	不伪造 ToAPIs 自定义音色复刻	官方 Seed TTS 3.0 明确当前未开放克隆接口	https://docs.toapis.com/docs/zh/api-reference/audios/seed-tts-3-0/speech	verified
+2026-12-10T02:35:00Z	verification	类型、回归与构建均通过	服务端及前端类型检查通过，29 个相关回归用例通过，独立服务构建通过	bun run --cwd apps/server typecheck; bun run --cwd apps/web typecheck; bun test; bun run --cwd apps/server build	verified

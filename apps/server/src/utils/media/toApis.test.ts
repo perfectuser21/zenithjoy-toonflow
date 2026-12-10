@@ -58,9 +58,9 @@ test("ToAPIs Seedance 2 maps frame and reference modes without retrying unknown 
   });
   expect(saves).toEqual([
     { kind: "toApis", state: "submitting" },
-    { kind: "toApis", state: "accepted", taskId: "task_1", apiOrigin: "https://api.toapis.cn", deadline: expect.any(Number) },
+    { kind: "toApis", state: "accepted", taskId: "task_1", apiOrigin: "https://api.toapis.cn", accountHash: expect.any(String), deadline: expect.any(Number) },
     { kind: "toApis", state: "submitting" },
-    { kind: "toApis", state: "accepted", taskId: "task_2", apiOrigin: "https://api.toapis.cn", deadline: expect.any(Number) },
+    { kind: "toApis", state: "accepted", taskId: "task_2", apiOrigin: "https://api.toapis.cn", accountHash: expect.any(String), deadline: expect.any(Number) },
   ]);
 
   for (const invalid of [
