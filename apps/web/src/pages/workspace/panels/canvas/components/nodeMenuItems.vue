@@ -128,12 +128,11 @@ function hasKeyboardFocus(): boolean {
   return [...childMenus.values()].some(child => child.hasKeyboardFocus());
 }
 
-async function focusItem(event: MouseEvent, item?: NodeMenuItem) {
+function focusItem(event: MouseEvent, item?: NodeMenuItem) {
   const button = event.currentTarget as HTMLButtonElement;
   keyboardNavigation = false;
   openGroupId.value = item && !item.type ? item.id : undefined;
-  await nextTick();
-  focusButton(button);
+  button.focus({ preventScroll: true });
 }
 
 async function openGroup(id: string, keyboard = false) {
