@@ -246,9 +246,10 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
   const stream = createAssistantMessageEventStream();
   try {
     signal.throwIfAborted();
+    const requestId = crypto.randomUUID();
     const response = await fetch("/api/ai/generate", {
       method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-      body: JSON.stringify({ providerId, modelId, context, directory, references, reasoningBudget, requestId: crypto.randomUUID() }), signal,
+      body: JSON.stringify({ providerId, modelId, context, directory, references, reasoningBudget, requestId }), signal,
     });
     if (!response.ok) await readResult(response);
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("AI 未返回预期的 SSE 数据流，无法接收生成内容。");
@@ -259,7 +260,10 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
         signal.throwIfAborted();
         if (done) throw new Error("AI 数据流提前结束，生成内容可能不完整，请重试。");
         const event = JSON.parse(value.data);
-        if (event.type === "error") throw new Error(event.message || "AI 生成失败");
+        if (event.type === "error") {
+          const message = event.message || "AI 生成失败";
+          throw new Error(event.requestId === requestId ? `${message}（请求编号 ${requestId}）` : message);
+        }
         if (event.type === "text" || event.type === "reasoning") onEvent?.(event);
         if (event.type !== "done") continue;
         const message = event.message as AssistantMessage;
