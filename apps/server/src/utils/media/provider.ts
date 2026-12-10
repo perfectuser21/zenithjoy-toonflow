@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { createContext, SourceTextModule } from "node:vm";
 import type { AudioConvertOptions, Provider, ProviderTaskData, ProviderTools } from "@toonflow/providers";
 import { openRouterVideoModelsUrl, openRouterVideoProviderId, parseOpenRouterVideoModels } from "@toonflow/providers/media/openRouterVideo";
+import { openRouterImageModelsUrl, openRouterImageProviderId, parseOpenRouterImageModels } from "@toonflow/providers/media/openRouterImage";
+import { parseToApisModels, toApisProviderId } from "@toonflow/providers/media/toApis";
 import { parse, parseExpression } from "@babel/parser";
 import { z } from "zod";
 import conf from "@/utils/conf";
@@ -503,7 +505,15 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
   if (revision !== provider.revision) invalid("供应商文件已被修改，请刷新页面后再获取", 409);
   if (!provider.modelsUrl) invalid("供应商未配置 modelsUrl");
   const apiKey = getMediaProviderApiKey(provider.id);
-  const modelsUrl = new URL(provider.modelsUrl);
+  let modelsUrl = new URL(provider.modelsUrl);
+  if (provider.id === toApisProviderId) {
+    const configuredBaseUrl: unknown = conf.get(`settings.mediaProviderConfigs.${provider.id}.baseUrl`);
+    const origin = typeof configuredBaseUrl === "string" ? configuredBaseUrl.trim().replace(/\/$/, "") : "https://api.toapis.cn";
+    if (!["https://api.toapis.cn", "https://api.toapis.com", "https://toapis.cn", "https://toapis.com"].includes(origin)) {
+      invalid("ToAPIs 站点须为官方 HTTPS 地址");
+    }
+    modelsUrl = new URL("/v1/models?type=all", origin);
+  }
   const response = await fetch(modelsUrl, {
     headers: { Accept: "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
     signal: AbortSignal.timeout(30000), redirect: "error",
@@ -513,6 +523,16 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
   if (provider.id === openRouterVideoProviderId && modelsUrl.href === openRouterVideoModelsUrl) {
     const models = mediaModelsSchema.parse(parseOpenRouterVideoModels(body));
     if (!models.length) throw new Error("未获取到 OpenRouter 视频模型，保留原有列表");
+    return saveMediaProvider(fileName, models, provider.revision, apiKey);
+  }
+  if (provider.id === openRouterImageProviderId && modelsUrl.href === openRouterImageModelsUrl) {
+    const models = mediaModelsSchema.parse(parseOpenRouterImageModels(body));
+    if (!models.length) throw new Error("未获取到当前 OpenRouter 密钥可用的图片模型，保留原有列表");
+    return saveMediaProvider(fileName, models, provider.revision, apiKey);
+  }
+  if (provider.id === toApisProviderId) {
+    const models = mediaModelsSchema.parse(parseToApisModels(body));
+    if (!models.length) throw new Error("未获取到当前 ToAPIs 密钥可用的媒体模型，保留原有列表");
     return saveMediaProvider(fileName, models, provider.revision, apiKey);
   }
   const result = z.object({ data: z.array(mediaModelsSchema.element.partial({ label: true, type: true }).extend({
