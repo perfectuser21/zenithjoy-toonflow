@@ -1,0 +1,24 @@
+{
+  "facts": [
+    "服务端和前端类型检查通过，29 个相关回归通过，服务端完整构建通过。",
+    "候选复用固定 master 基线中的 OpenRouter 视频和 ToAPIs Seedance 2，没有重复实现 PR #173 的配音 UI、数据库结构或未开放的 ToAPIs 自定义音色克隆。",
+    "实际密钥普通账号端到端读回、Toonflow PR regression 与香港测试部署仍待受保护合并流程验收。"
+  ],
+  "evidence": [
+    {
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/c449a1ec-b9d5-4321-aad9-2e1e4db191f8/repository/sprints/12100958-hongKongOpenRouterToApis/decisions.tsv",
+      "sha256": "8121c3a4b95007ddb733baa7d2e760b277175edbb23f16db16950d176c6b0c6f",
+      "command": "bun run --cwd apps/server typecheck; bun run --cwd apps/web typecheck; bun test <three related suites>; bun run --cwd apps/server build",
+      "result": "PASS: typecheck, 29/29 regression cases, and standalone build"
+    },
+    {
+      "path": "/private/var/lib/cecelia/poteto-coding-6688380dd7/worktrees/toonflow-managed/c449a1ec-b9d5-4321-aad9-2e1e4db191f8/repository/sprints/12100958-hongKongOpenRouterToApis/prepPrd.md",
+      "sha256": "c1967a1fdf942fcf9495020ca93487d46809045dc2b2d5d95b5430c6eb6f5e49",
+      "command": "git diff 61e4cd62f6c263fece2cb12958568f050a6e06b8...HEAD -- packages/providers apps/server",
+      "result": "PASS: scope excludes PR #173 voice UI and database implementation"
+    }
+  ],
+  "dod_evidence": {
+    "不重复实现 PR #173 已有配音能力，冲突能力以当前 master 和已登记 rollout 基线处理": "c1967a1fdf942fcf9495020ca93487d46809045dc2b2d5d95b5430c6eb6f5e49"
+  }
+}
