@@ -55,8 +55,7 @@
         <div v-if="isAutoDlModel && selectedMode === 'endFrameOptional'" class="referenceHint">连接一张图片作为首帧。</div>
         <div v-else-if="isAutoDlModel && selectedMode === 'startFrameOptional'" class="referenceHint">连接一张图片作为尾帧。</div>
         <div v-else-if="frameMode" class="referenceHint">
-          首尾帧图片 {{ mediaCounts.image }}/2 张。
-          {{ selectedMode === "startFrameOptional" ? "单张作为尾帧，两张按顺序作为首帧和尾帧" : "按顺序作为首帧和尾帧" }}，不能与参考素材混用。
+          {{ frameRoleHint }}
         </div>
         <div v-if="referenceLimits.length" class="referenceHint">
           <span>混合参考</span>
@@ -64,6 +63,7 @@
             {{ label }} {{ frameMode ? `最多 ${limit}` : `${mediaCounts[type]}/${limit}` }} {{ unit }}
           </span>
           <span>合计最多 {{ referenceTotalLimit }} 个</span>
+          <span v-if="selectedModel?.separateFrameModes && Array.isArray(selectedMode)">图片只作为参考图，不会作为首帧或尾帧</span>
           <span v-if="isAutoDlModel && Array.isArray(selectedMode)">视频和音频各合计最多 15 秒</span>
           <span v-if="wanReferenceDurationHint && !frameMode">视频、音频各合计最多 15 秒</span>
         </div>
@@ -261,6 +261,16 @@ const wanReferenceDurationHint = computed(() => {
   return modelId === "wan3.0-video" || modelId === "wan3.0-video-prime";
 });
 const matchingModes = computed(() => getMatchingModes(selectedModel.value));
+const frameRoleHint = computed(() => {
+  const image = mediaCounts.value.image;
+  if (selectedModel.value?.separateFrameModes) {
+    const roles = selectedMode.value === "endFrameOptional" ? "首帧" : selectedMode.value === "startFrameOptional" ? "尾帧" : "首帧和尾帧";
+    const target = selectedMode.value === "startEndRequired" ? 2 : 1;
+    const referenceHint = matchingModes.value.some(Array.isArray) ? "要使用参考图，请切换到混合参考模式。" : "";
+    return `当前模式只使用 ${target} 张图片作为${roles}（${image}/${target}），不能与参考素材混用。${referenceHint}`;
+  }
+  return `首尾帧图片 ${image}/2 张。${selectedMode.value === "startFrameOptional" ? "单张作为尾帧，两张按顺序作为首帧和尾帧" : "按顺序作为首帧和尾帧"}，不能与参考素材混用。`;
+});
 const frameHasExtraMedia = computed(() => mediaCounts.value.image > 2 || mediaCounts.value.video > 0 || mediaCounts.value.audio > 0);
 const referenceModeError = computed(() => {
   if (frameMode.value && frameHasExtraMedia.value) {
