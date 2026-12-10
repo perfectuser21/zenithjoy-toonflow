@@ -16,6 +16,7 @@ const ratios = ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"] as cons
 const resolutions = ["480p", "720p", "1080p", "4k"] as const;
 const imageModels = new Set(["minimax-h3-image", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
 const ttsModelId = "doubao-seed-tts-3-0";
+const voiceCloneModelId = "doubao-seed-tts-3-0-voice-clone";
 const audioModelId = "doubao-seed-audio-1-5";
 const musicModelId = "suno";
 const minimaxModels = new Set(["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max"]);
@@ -29,7 +30,7 @@ export function parseToApisModels(value: unknown): ProviderModel[] {
     const model = object(item);
     const id = typeof model.id === "string" ? model.id.trim() : "";
     const known = imageModels.has(id) ? "image" : videoModels.has(id) ? "video"
-      : [ttsModelId, audioModelId, musicModelId].includes(id) ? "audio" : undefined;
+      : [ttsModelId, voiceCloneModelId, audioModelId, musicModelId].includes(id) ? "audio" : undefined;
     if (!id || !known) return [];
     const existing = builtInModels.find(entry => entry.id === id);
     return [{ ...existing, id, label: existing?.label ?? id, type: known } satisfies ProviderModel];
@@ -370,6 +371,7 @@ const builtInModels = [
     mode: ["text", "endFrameOptional", "startEndRequired", ["imageReference:10", "videoReference:5", "audioReference:5"]] as VideoMode[],
     audio: "optional" as const, imageRatios: ["adaptive", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], videoResolutions: ["480p", "720p", "1080p"] })),
   { id: ttsModelId, label: "Seed TTS 3.0", type: "audio", voices: ttsVoices },
+  { id: voiceCloneModelId, label: "Seed TTS 3.0 Voice Clone", type: "audio" },
   { id: audioModelId, label: "Seed Audio 1.5", type: "audio" },
   { id: musicModelId, label: "Suno Music", type: "audio" },
 ] satisfies ProviderModel[];
@@ -433,18 +435,22 @@ export default {
     const apiOrigin = authorizedOrigin(this);
     const text = typeof (request.text ?? request.prompt) === "string" ? (request.text ?? request.prompt)!.trim() : "";
     if (!text) failed("ToAPIs 音频提示词不能为空");
-    if (request.model === ttsModelId) {
-      if (request.audios?.length || request.images?.length || request.authorizedVoice) {
-        failed("ToAPIs Seed TTS 3.0 当前不支持参考素材或自定义复刻音色");
+    if (request.model === ttsModelId || request.model === voiceCloneModelId) {
+      if (request.audios?.length || request.images?.length) {
+        failed("ToAPIs Seed TTS 3.0 当前不支持画布参考素材");
       }
       const voice = request.voice?.trim();
-      if (!voice || !ttsVoices.some(item => item.voice === voice)) failed("请选择 ToAPIs Seed TTS 3.0 的预置音色");
+      if (request.model === voiceCloneModelId) {
+        if (request.authorizedVoice?.kind !== "custom" || !voice) failed("ToAPIs 复刻音色须使用本人已授权的音色档案");
+      } else if (request.authorizedVoice || !voice || !ttsVoices.some(item => item.voice === voice)) {
+        failed("请选择 ToAPIs Seed TTS 3.0 的预置音色");
+      }
       const format = request.format === "opus" ? "ogg_opus" : request.format ?? "mp3";
       if (!["mp3", "pcm", "ogg_opus"].includes(format)) failed("ToAPIs Seed TTS 3.0 不支持该输出格式");
       const response = await this.tool.fetch(`${apiOrigin}/v1/audio/speech`, {
         method: "POST", redirect: "error", signal: this.signal,
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: ttsModelId, input: text, voice, response_format: format,
+        body: JSON.stringify({ model: request.model, input: text, voice, response_format: format,
           ...(request.speed === undefined ? {} : { speed: request.speed }),
           metadata: { language_code: request.language ?? "auto", ...(request.sampleRate ? { sample_rate: request.sampleRate } : {}),
             text_normalization: request.normalizeText ?? true } }),
