@@ -87,9 +87,9 @@ def main():
     production = config['environment'] == 'production'
     # Hashing the 30 GiB production source happens in the same bounded copy.
     copyTimeout = 300 if production else 90
-    # Hangzhou's 30 GiB backing file can take over 160 s to compare under disk contention.
-    compareTimeout = 250 if production else 160
     thawTimeout = 660 if production else 300
+    # The 30 GiB production comparison exceeded 250 s. Reserve 50 s for freeze, fsync and thaw.
+    compareTimeout = thawTimeout - copyTimeout - 50 if production else 160
     restoreTimeout = 480 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
     key = request.get('attemptedBackupId', str(time.time_ns()))
