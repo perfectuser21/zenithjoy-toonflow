@@ -85,11 +85,11 @@ def main():
     request = json.load(sys.stdin)
     requireQuotaVolume(config)
     production = config['environment'] == 'production'
-    # Hashing the 30 GiB production source happens in the same bounded copy.
-    copyTimeout = 300 if production else 90
-    thawTimeout = 660 if production else 300
-    # The 30 GiB production comparison exceeded 250 s. Reserve 50 s for freeze, fsync and thaw.
-    compareTimeout = thawTimeout - copyTimeout - 50 if production else 160
+    # A 30 GiB production volume with 17 GiB of payload exceeded 300 s during copy.
+    copyTimeout = 480 if production else 90
+    compareTimeout = 450 if production else 160
+    # Keep a separate minute for freeze, fsync and thaw under the independent watchdog.
+    thawTimeout = copyTimeout + compareTimeout + 60 if production else 300
     restoreTimeout = 480 if production else 300
     # 只能由控制器调用；输入不控制任何宿主路径、unit 名称或命令。
     key = request.get('attemptedBackupId', str(time.time_ns()))
