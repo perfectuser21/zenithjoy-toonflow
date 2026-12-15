@@ -1,5 +1,5 @@
 export type MashupClip = { name: string; url: string; mimeType: string };
-export type MashupGroup = { name: string; clips: MashupClip[] };
+export type MashupGroup = { port?: string; name: string; clips: MashupClip[] };
 export const groupNames = Array.from("ABCDEFGHIJKLMNO");
 
 export function mashupFilename(clips: MashupClip[], index: number) {
