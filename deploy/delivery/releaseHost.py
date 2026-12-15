@@ -386,7 +386,8 @@ def main():
         transaction['attemptedBackupId'] = attemptedBackupId
         atomicJson(journal, transaction)
         # 备份成功后持续停写直到切换，避免回退备份遗漏期间的新数据。
-        backupTimeout = 1200 if request['environment'] == 'production' else 900
+        # Include the pre-freeze scan, independent recovery checks and final capsule hashes.
+        backupTimeout = 2700 if request['environment'] == 'production' else 900
         backup = json.loads(run([config['backupCommand']],
                                 input=json.dumps({**request, 'attemptedBackupId': attemptedBackupId}),
                                 timeout=backupTimeout, acceptedExit=23))
