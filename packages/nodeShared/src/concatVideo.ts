@@ -8,7 +8,7 @@ import {
 const concatInputLimit = 100 * 1024 * 1024;
 export const maxConcatOutputBytes = 200 * 1024 * 1024;
 const outputSizeError = "成片超过工作区单文件 200 MB 限制";
-export const maxConcatClips = 6;
+export const maxConcatClips = 15;
 
 export async function prepareConcatClip(
   { blob, workspace, path }: {
@@ -214,7 +214,7 @@ export async function concatVideo(
   { resolution }: { resolution?: "1080p" } = {},
 ): Promise<Blob> {
   signal?.throwIfAborted();
-  if (clips.length < 2 || clips.length > maxConcatClips) throw new Error("请选择 2 至 6 个视频片段");
+  if (clips.length < 2 || clips.length > maxConcatClips) throw new Error(`请选择 2 至 ${maxConcatClips} 个视频片段`);
   if (clips.some(clip => !clip.size || clip.size > concatInputLimit)) {
     throw new Error("每个视频须为不超过 100 MB 的非空文件");
   }

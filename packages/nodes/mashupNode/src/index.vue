@@ -1,7 +1,7 @@
 <template>
   <nodeSkeleton v-bind="nodeProps" class="mashupNode" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="selected?.name">
     <div class="mashupContent nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
-      <p class="hint">按组顺序拼接并导出 1080P，横竖屏跟随每条成片的第一段，各段画面等比缩放。支持 AAC 原声和无声片段混用。</p>
+      <p class="hint">最多 15 组，按组顺序拼接并导出 1080P，横竖屏跟随每条成片的第一段，各段画面等比缩放。支持 AAC 原声和无声片段混用。</p>
       <fieldset :disabled="busy">
         <section v-for="(group, slot) in state.groups" :key="slot" class="mediaGroup" @dragover.prevent.stop @drop.prevent.stop="addFiles(slot, $event.dataTransfer?.files)">
           <div><strong>{{ group.name }}</strong><span>{{ groups[slot].length }} 个片段</span>
@@ -18,12 +18,25 @@
           <button v-if="state.groups.length < groupNames.length" @click="addGroup">增加一组</button>
           <button v-if="state.groups.length > 2" :disabled="Boolean(groups.at(-1)?.length)" @click="state.groups.pop()">移除末尾空组</button>
         </div>
-        <label class="count">共 {{ count }} 种组合 · 导出数量
-          <input v-model.number="state.limit" type="number" min="1" :max="count" :placeholder="String(count)" aria-label="导出数量" />
+        <p class="hint">{{ state.groups.length }} 组 · {{ Number.isSafeInteger(count) ? count.toLocaleString() : '超过 9,007 万亿' }} 种组合</p>
+        <label>选片方式
+          <select v-model="state.order" :disabled="!!active?.results.length">
+            <option value="balanced">均衡轮换</option><option value="ordered">顺序组合</option>
+          </select>
         </label>
+        <p class="hint">同一组素材按进度去重，改动分组或素材顺序会重新计数。</p>
+        <label class="count">每批数量
+          <input v-model.number="state.limit" type="number" min="1" :max="maximum" :disabled="resuming" :placeholder="String(limit)" aria-label="导出数量" />
+        </label>
+        <p v-if="active" class="hint">已选 {{ active.results.length }} 条 · {{ resuming ? '本批目标累计 ' + active.target + ' 条' : maximum ? '下批最多 ' + maximum + ' 条' : '组合已用完' }}</p>
+        <p v-if="maximum && !canRun && !resuming">请输入 1 至 {{ maximum }} 的整数</p>
+        <div v-if="missing" class="actions">
+          <span>补回本批已删除的 {{ missing }} 条</span>
+          <button @click="run(false, true)">生成成片</button>
+        </div>
         <div class="actions">
-          <button :disabled="!count" @click="run(true)">预览第一条</button>
-          <button class="run" :disabled="!canRun" @click="run(false)">{{ unfinished ? '继续生成' : '生成成片' }}</button>
+          <button :disabled="!count || !!active?.results.length" @click="run(true)">预览第一条</button>
+          <button class="run" :disabled="!canRun" @click="run(false)">{{ resuming || active?.previewOnly ? '继续生成' : active ? '生成下一批' : '生成成片' }}</button>
         </div>
       </fieldset>
       <div v-if="busy" role="status">{{ progress }} <button v-if="running" @click="running.abort()">暂停</button></div>
@@ -36,7 +49,8 @@
           <button v-if="canPromote" type="button" :disabled="busy || !selected" @click="promoteSelected">转为素材</button>
           <button type="button" :disabled="busy || !selected" @click="deleteSelected">删除成片</button>
         </div>
-        <button :disabled="busy" @click="downloadBatch">下载 {{ results.length }} 条成片 ZIP</button>
+        <button v-if="results.length > currentResults.length && results.length <= 1000" :disabled="busy" @click="downloadBatch(true)">下载全部 {{ results.length }} 条</button>
+        <button v-if="currentResults.length" :disabled="busy" @click="downloadBatch(false)">下载 {{ currentResults.length }} 条成片 ZIP</button>
       </template>
     </div>
   </nodeSkeleton>
@@ -48,7 +62,7 @@ import { ElMessageBox } from "element-plus";
 import { nodeSkeleton, uploadNodeFile, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import { combinationCount, groupNames, renderBatch, type MashupClip, type MashupGroup } from "./mashupBatch";
+import { balancedAt, mashupFilename, combinationCount, groupNames, renderBatch, type MashupClip, type MashupGroup } from "./mashupBatch";
 import { concatVideo, prepareConcatClip } from "@toonflow/node-shared/concatVideo";
 import { downloadZip } from "./mashupDownload";
 
@@ -63,12 +77,14 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 const outputResolution = "1080p";
-type Batch = { key: string; target: number; results: (MashupClip | null)[]; previewOnly?: boolean; resolution?: typeof outputResolution };
-type MashupState = { groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch };
+type Batch = { start?: number; key: string; target: number; results: (MashupClip | null)[]; previewOnly?: boolean; resolution?: typeof outputResolution };
+type MashupState = { order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch };
 const { id, node, nodeProps, files, outputs, handles, nodeEvent } = useNode({ label: "批量混剪" });
 const persisted = node.data as typeof node.data & { mashup?: MashupState };
-persisted.mashup ??= { groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "" };
+persisted.mashup ??= { order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "" };
 const state = persisted.mashup;
+state.order ??= "ordered";
+if (state.groups[4]?.name === "eval") state.groups[4].name = "E";
 const { getTargetValues } = useNodeInputs();
 const getPersistence = useNodePersistence();
 const busy = ref(false);
@@ -104,19 +120,32 @@ const groups = computed(() => state.groups.map((group, slot) => {
   return clips;
 }));
 const count = computed(() => combinationCount(groups.value));
-const limit = computed(() => state.limit === "" ? count.value : state.limit);
-const canRun = computed(() => Number.isSafeInteger(limit.value) && limit.value > 0 && limit.value <= count.value);
-const batchKey = computed(() => JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url))));
-const unfinished = computed(() => state.batch?.resolution === outputResolution && state.batch.key === batchKey.value
-  && state.batch.results.length > 0 && state.batch.results.length < limit.value);
+const batchKey = computed(() => {
+  const paths = JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url)));
+  return state.order === "balanced" ? "balanced:" + paths : paths;
+});
+const active = computed(() => state.batch?.resolution === outputResolution && state.batch.key === batchKey.value ? state.batch : undefined);
+const missing = computed(() => {
+  const batch = active.value;
+  if (!batch || batch.results.length < batch.target) return 0;
+  return batch.results.slice(batch.start ?? 0, batch.target).filter(clip => clip === null).length;
+});
+const resuming = computed(() => !!active.value && !active.value.previewOnly && active.value.results.length < active.value.target);
+const startIndex = computed(() => active.value && !active.value.previewOnly ? active.value.results.length : 0);
+const maximum = computed(() => Math.min(200, Math.max(0, count.value - startIndex.value)));
+const limit = computed(() => state.limit === "" ? Math.min(10, maximum.value) : state.limit);
+const canRun = computed(() => resuming.value ? active.value!.target <= count.value : (Number.isSafeInteger(limit.value) && limit.value > 0 && limit.value <= maximum.value));
+const currentResults = computed(() => state.batch?.results.slice(state.batch.start ?? 0, state.batch.target).filter(clip => clip !== null) ?? []);
 watchEffect(() => {
   const batch = state.batch;
   outputs.value.videos = !running.value && batch && !batch.previewOnly && batch.key === batchKey.value
-    && batch.target === limit.value && batch.results.length >= batch.target && results.value.length > 0
-    ? { dataType: "VIDEO_BATCH", value: results.value } : undefined;
+    && batch.results.length >= batch.target && currentResults.value.length > 0
+    ? { dataType: "VIDEO_BATCH", value: currentResults.value } : undefined;
 });
 function showError(reason: unknown) { error.value = reason instanceof Error ? reason.message : String(reason); }
-function addGroup() { state.groups.push({ name: groupNames[state.groups.length], clips: [] }); }
+function addGroup() {
+  state.groups.push({ name: groupNames[state.groups.length], clips: [] });
+}
 function pickFiles(slot: number, event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
@@ -149,8 +178,8 @@ async function addFiles(slot: number, list?: ArrayLike<File>) {
     await saved.save();
   } catch (reason) { showError(reason); } finally { busy.value = false; }
 }
-async function run(first: boolean) {
-  if (busy.value || (!first && !canRun.value)) return;
+async function run(first: boolean, restore = false) {
+  if (busy.value || (restore ? !missing.value : !first && !canRun.value)) return;
   const controller = new AbortController();
   const signal = controller.signal;
   running.value = controller; busy.value = true; error.value = ""; notice.value = ""; progress.value = "准备混剪…";
@@ -158,26 +187,31 @@ async function run(first: boolean) {
     const workspace = files.getWorkspaceFiles();
     const saved = binding();
     const snapshot = groups.value.map(clips => clips.map(clip => ({ ...clip })));
-    const target = first ? 1 : limit.value;
-    if (state.batch?.key !== batchKey.value || state.batch.resolution !== outputResolution) {
-      state.batch = { key: batchKey.value, target, results: [], previewOnly: first, resolution: outputResolution };
-      selectedIndex.value = 0;
+    const key = batchKey.value;
+    const prior = active.value;
+    const continuing = prior && (resuming.value || restore);
+    const startIndexForBatch = continuing ? prior.start ?? 0 : startIndex.value;
+    let target = startIndexForBatch + limit.value;
+    if (first) target = 1;
+    else if (continuing) target = Math.min(prior.target, startIndex.value + 200);
+    if (!prior && state.batch?.results.some(Boolean)) {
+      const confirmed = await ElMessageBox.confirm("素材已改变。重新计数后，原成片将不再显示在此节点。请先下载需要的成片。", "开始新组合", { type: "warning" }).then(() => true, () => false);
+      if (!confirmed) return;
+      ensureCurrent(saved);
     }
-    const batch = state.batch!;
-    if (!first) {
-      batch.target = target;
-      batch.previewOnly = false;
-    }
-    if (first || selectedIndex.value >= target) selectedIndex.value = 0;
+    if (key !== batchKey.value) throw Error("素材已变化，请重新生成");
+    state.batch = { key, start: startIndexForBatch, target, results: prior?.results ?? [], previewOnly: first, resolution: outputResolution };
+    const batch = state.batch;
+    state.selectedIndex = batch.results.slice(0, startIndexForBatch).filter(Boolean).length;
     await saved.save(signal);
     const lastClip: { url: string; blob: Blob }[] = [];
     const normalized = new Map<string, Blob>();
     let normalizedBytes = 0;
-    const start = first || batch.results.length >= target ? 0 : batch.results.length;
+    const start = restore ? startIndexForBatch : batch.results.length;
     await renderBatch(snapshot, target, start, async (clips, index) => {
       if (batch.results[index]) return;
       signal.throwIfAborted(); ensureCurrent(saved);
-      progress.value = '正在生成 ' + (index + 1) + ' / ' + target;
+      progress.value = '正在生成 ' + (index + 1 - startIndexForBatch) + ' / ' + (target - startIndexForBatch);
       const blobs: Blob[] = [];
       for (const [slot, clip] of clips.entries()) {
         signal.throwIfAborted();
@@ -197,12 +231,12 @@ async function run(first: boolean) {
       }
       const output = await concatVideo(blobs, signal, { resolution: outputResolution });
       signal.throwIfAborted(); ensureCurrent(saved);
-      const name = String(index + 1).padStart(3, "0") + "_" + clips.map(clip => clip.name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]/gu, "_").slice(0, 24)).join("-") + ".mp4";
+      const name = mashupFilename(clips, index);
       const url = await uploadNodeFile(workspace, id, new File([output], name, { type: "video/mp4" }));
       ensureCurrent(saved);
       batch.results[index] = { name, url, mimeType: "video/mp4" };
       await saved.save();
-    });
+    }, state.order === "balanced" ? balancedAt : undefined);
   } catch (reason) {
     if (signal.aborted) error.value = "已暂停，已完成的视频可直接查看或下载";
     else showError(reason);
@@ -255,10 +289,10 @@ async function deleteSelected() {
   } catch (reason) { showError(reason); } finally { busy.value = false; }
 }
 
-async function downloadBatch() {
+async function downloadBatch(all: boolean) {
   if (busy.value || !results.value.length) return;
   busy.value = true; error.value = ""; notice.value = ""; progress.value = "正在打包成片…";
-  try { await downloadZip(files.getWorkspaceFiles(), results.value); }
+  try { await downloadZip(files.getWorkspaceFiles(), all ? results.value : currentResults.value); }
   catch (reason) { showError(reason); } finally { busy.value = false; }
 }
 onScopeDispose(() => running.value?.abort());
