@@ -120,7 +120,10 @@ const groups = computed(() => state.groups.map((group, slot) => {
   return clips;
 }));
 const count = computed(() => combinationCount(groups.value));
-const batchKey = computed(() => JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url))));
+const batchKey = computed(() => {
+  const paths = JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url)));
+  return state.order === "balanced" ? "balanced:" + paths : paths;
+});
 const active = computed(() => state.batch?.resolution === outputResolution && state.batch.key === batchKey.value ? state.batch : undefined);
 const missing = computed(() => {
   const batch = active.value;
@@ -184,6 +187,7 @@ async function run(first: boolean, restore = false) {
     const workspace = files.getWorkspaceFiles();
     const saved = binding();
     const snapshot = groups.value.map(clips => clips.map(clip => ({ ...clip })));
+    const key = batchKey.value;
     const prior = active.value;
     const continuing = prior && (resuming.value || restore);
     const startIndexForBatch = continuing ? prior.start ?? 0 : startIndex.value;
@@ -195,7 +199,8 @@ async function run(first: boolean, restore = false) {
       if (!confirmed) return;
       ensureCurrent(saved);
     }
-    state.batch = { key: batchKey.value, start: startIndexForBatch, target, results: prior?.results ?? [], previewOnly: first, resolution: outputResolution };
+    if (key !== batchKey.value) throw Error("素材已变化，请重新生成");
+    state.batch = { key, start: startIndexForBatch, target, results: prior?.results ?? [], previewOnly: first, resolution: outputResolution };
     const batch = state.batch;
     state.selectedIndex = batch.results.slice(0, startIndexForBatch).filter(Boolean).length;
     await saved.save(signal);

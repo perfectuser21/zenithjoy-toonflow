@@ -15,21 +15,18 @@ export function mashupFilename(clips: MashupClip[], index: number) {
 
 // 各位只根据低位做循环移位，可从低到高还原序号。等长组每轮都遍历全部素材。
 export function balancedAt(groups: readonly MashupClip[][], index: number) {
-  const pivot = groups.findIndex(group => group.length > 1);
-  const first = groups[pivot]?.length ?? 1;
-  const turn = index % first;
-  let prefix = 0;
-  let factor = 1;
-  return groups.map((group, slot) => {
-    const digit = index % group.length;
-    index = Math.floor(index / group.length);
-    const offset = slot <= pivot + 1 ? 0 : (Math.imul(prefix, 2654435761 ^ (slot * 7919)) >>> 0);
-    const pick = slot <= pivot ? digit : (digit + turn + offset) % group.length;
-    if (slot > pivot) {
-      prefix += factor * digit;
-      factor *= group.length;
-    }
-    return group[pick];
+  const digits: number[] = [];
+  return groups.map(group => {
+    const size = group.length;
+    if (size === 1) return group[0];
+    const digit = index % size;
+    index = Math.floor(index / size);
+    // 前两位按 1、组号加权，令相邻等长组每 n² 条覆盖所有搭配。
+    const slot = digits.length;
+    let offset = 0;
+    for (let i = slot - 1; i >= 0; i--) offset = (offset * slot + digits[i]) % size;
+    digits.push(digit);
+    return group[(digit + offset) % size];
   });
 }
 
