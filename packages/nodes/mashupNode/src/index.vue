@@ -30,6 +30,10 @@
         </label>
         <p v-if="active" class="hint">已选 {{ active.results.length }} 条 · {{ resuming ? '本批目标累计 ' + active.target + ' 条' : maximum ? '下批最多 ' + maximum + ' 条' : '组合已用完' }}</p>
         <p v-if="maximum && !canRun && !resuming">请输入 1 至 {{ maximum }} 的整数</p>
+        <div v-if="missing" class="actions">
+          <span>补回本批已删除的 {{ missing }} 条</span>
+          <button @click="run(false, true)">生成成片</button>
+        </div>
         <div class="actions">
           <button :disabled="!count || !!active?.results.length" @click="run(true)">预览第一条</button>
           <button class="run" :disabled="!canRun" @click="run(false)">{{ resuming || active?.previewOnly ? '继续生成' : active ? '生成下一批' : '生成成片' }}</button>
@@ -118,9 +122,14 @@ const groups = computed(() => state.groups.map((group, slot) => {
 const count = computed(() => combinationCount(groups.value));
 const batchKey = computed(() => JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url))));
 const active = computed(() => state.batch?.resolution === outputResolution && state.batch.key === batchKey.value ? state.batch : undefined);
+const missing = computed(() => {
+  const batch = active.value;
+  if (!batch || batch.results.length < batch.target) return 0;
+  return batch.results.slice(batch.start ?? 0, batch.target).filter(clip => clip === null).length;
+});
 const resuming = computed(() => !!active.value && !active.value.previewOnly && active.value.results.length < active.value.target);
 const startIndex = computed(() => active.value && !active.value.previewOnly ? active.value.results.length : 0);
-const maximum = computed(() => Math.min(200, count.value - startIndex.value));
+const maximum = computed(() => Math.min(200, Math.max(0, count.value - startIndex.value)));
 const limit = computed(() => state.limit === "" ? Math.min(10, maximum.value) : state.limit);
 const canRun = computed(() => resuming.value ? active.value!.target <= count.value : (Number.isSafeInteger(limit.value) && limit.value > 0 && limit.value <= maximum.value));
 const currentResults = computed(() => state.batch?.results.slice(state.batch.start ?? 0, state.batch.target).filter(clip => clip !== null) ?? []);
@@ -166,8 +175,8 @@ async function addFiles(slot: number, list?: ArrayLike<File>) {
     await saved.save();
   } catch (reason) { showError(reason); } finally { busy.value = false; }
 }
-async function run(first: boolean) {
-  if (busy.value || (!first && !canRun.value)) return;
+async function run(first: boolean, restore = false) {
+  if (busy.value || (restore ? !missing.value : !first && !canRun.value)) return;
   const controller = new AbortController();
   const signal = controller.signal;
   running.value = controller; busy.value = true; error.value = ""; notice.value = ""; progress.value = "准备混剪…";
@@ -175,23 +184,27 @@ async function run(first: boolean) {
     const workspace = files.getWorkspaceFiles();
     const saved = binding();
     const snapshot = groups.value.map(clips => clips.map(clip => ({ ...clip })));
-    const startIndexForBatch = resuming.value ? active.value!.start ?? startIndex.value : startIndex.value;
-    const target = first ? 1 : resuming.value ? Math.min(active.value!.target, startIndex.value + 200) : startIndexForBatch + limit.value;
-    if (!active.value && state.batch?.results.some(Boolean)) {
+    const prior = active.value;
+    const continuing = prior && (resuming.value || restore);
+    const startIndexForBatch = continuing ? prior.start ?? 0 : startIndex.value;
+    let target = startIndexForBatch + limit.value;
+    if (first) target = 1;
+    else if (continuing) target = Math.min(prior.target, startIndex.value + 200);
+    if (!prior && state.batch?.results.some(Boolean)) {
       const confirmed = await ElMessageBox.confirm("素材已改变。重新计数后，原成片将不再显示在此节点。请先下载需要的成片。", "开始新组合", { type: "warning" }).then(() => true, () => false);
       if (!confirmed) return;
       ensureCurrent(saved);
     }
-    state.batch = { key: batchKey.value, start: startIndexForBatch, target, results: active.value?.results ?? [], previewOnly: first, resolution: outputResolution };
+    state.batch = { key: batchKey.value, start: startIndexForBatch, target, results: prior?.results ?? [], previewOnly: first, resolution: outputResolution };
     const batch = state.batch;
     state.selectedIndex = batch.results.slice(0, startIndexForBatch).filter(Boolean).length;
     await saved.save(signal);
     const lastClip: { url: string; blob: Blob }[] = [];
     const normalized = new Map<string, Blob>();
     let normalizedBytes = 0;
-    const start = batch.results.length;
+    const start = restore ? startIndexForBatch : batch.results.length;
     await renderBatch(snapshot, target, start, async (clips, index) => {
-
+      if (batch.results[index]) return;
       signal.throwIfAborted(); ensureCurrent(saved);
       progress.value = '正在生成 ' + (index + 1 - startIndexForBatch) + ' / ' + (target - startIndexForBatch);
       const blobs: Blob[] = [];
