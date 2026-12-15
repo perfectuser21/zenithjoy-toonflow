@@ -3,9 +3,11 @@
     <div class="mashupContent nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
       <p class="hint">最多 15 组，按组顺序拼接并导出 1080P，横竖屏跟随每条成片的第一段，各段画面等比缩放。支持 AAC 原声和无声片段混用。</p>
       <fieldset :disabled="busy">
-        <section v-for="(group, slot) in state.groups" :key="slot" class="mediaGroup" @dragover.prevent.stop @drop.prevent.stop="addFiles(slot, $event.dataTransfer?.files)">
+        <section v-for="(group, slot) in state.groups" :key="group.port" class="mediaGroup" @dragover.prevent.stop @drop.prevent.stop="addFiles(slot, $event.dataTransfer?.files)">
           <div><strong>{{ group.name }}</strong><span>{{ groups[slot].length }} 个片段</span>
             <label class="filePicker">添加视频<input type="file" accept="video/*" multiple :aria-label="group.name + ' 组视频'" @change="pickFiles(slot, $event)" /></label>
+            <button type="button" class="removeGroup" :aria-label="'删除 ' + group.name + ' 组'" :disabled="state.groups.length <= 2"
+              :title="state.groups.length <= 2 ? '最少保留两组' : '删除此组'" @click="removeGroup(slot)">删除组</button>
           </div>
           <ul v-if="groups[slot].length">
             <li v-for="(clip, index) in groups[slot]" :key="clip.url"><span :title="clip.name">{{ clip.name }}</span>
@@ -16,9 +18,12 @@
         </section>
         <div class="actions">
           <button v-if="state.groups.length < groupNames.length" @click="addGroup">增加一组</button>
-          <button v-if="state.groups.length > 2" :disabled="Boolean(groups.at(-1)?.length)" @click="state.groups.pop()">移除末尾空组</button>
+          <span v-if="state.groups.length === 2" class="hint">至少保留两组</span>
         </div>
-        <p class="hint">{{ state.groups.length }} 组 · {{ Number.isSafeInteger(count) ? count.toLocaleString() : '超过 9,007 万亿' }} 种组合</p>
+        <div class="estimate" aria-live="polite">
+          <strong>预计可生成 {{ total.toLocaleString("zh-CN") }} 条</strong>
+          <span>已选 {{ used.toLocaleString() }} 条 · 剩余 {{ remaining.toLocaleString("zh-CN") }} 条</span>
+        </div>
         <label>选片方式
           <select v-model="state.order" :disabled="!!active?.results.length">
             <option value="balanced">均衡轮换</option><option value="ordered">顺序组合</option>
@@ -28,8 +33,13 @@
         <label class="count">每批数量
           <input v-model.number="state.limit" type="number" min="1" :max="maximum" :disabled="resuming" :placeholder="String(limit)" aria-label="导出数量" />
         </label>
-        <p v-if="active" class="hint">已选 {{ active.results.length }} 条 · {{ resuming ? '本批目标累计 ' + active.target + ' 条' : maximum ? '下批最多 ' + maximum + ' 条' : '组合已用完' }}</p>
-        <p v-if="maximum && !canRun && !resuming">请输入 1 至 {{ maximum }} 的整数</p>
+        <p v-if="emptyGroups.length" role="status">请给 {{ emptyGroups.join("、") }} 组添加视频{{ state.groups.length > 2 ? "，或删除空组" : "" }}</p>
+        <p v-else-if="!remaining && !active?.previewOnly" class="hint">组合已用完，添加新素材可重新组合。</p>
+        <p v-else-if="!canRun" role="status">每批数量请输入正整数</p>
+        <p v-else-if="!busy" class="plan">
+          {{ resuming ? "继续生成" : "本次新增" }} {{ planned }} 条{{ active?.previewOnly ? "（预览已计入本批）" : "" }}
+          <span v-if="!resuming && state.limit !== '' && requested > maximum">，{{ maximum === 200 ? "单批最多 200 条" : "已按剩余组合调整" }}</span>
+        </p>
         <div v-if="missing" class="actions">
           <span>补回本批已删除的 {{ missing }} 条</span>
           <button @click="run(false, true)">生成成片</button>
@@ -62,7 +72,7 @@ import { ElMessageBox } from "element-plus";
 import { nodeSkeleton, uploadNodeFile, useNode, useNodeInputs, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { useNodePersistence } from "@toonflow/nodes-scaffold/nodeDocument";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import { balancedAt, mashupFilename, combinationCount, groupNames, renderBatch, type MashupClip, type MashupGroup } from "./mashupBatch";
+import { balancedAt, mashupFilename, groupNames, renderBatch, type MashupClip, type MashupGroup } from "./mashupBatch";
 import { concatVideo, prepareConcatClip } from "@toonflow/node-shared/concatVideo";
 import { downloadZip } from "./mashupDownload";
 
@@ -84,7 +94,11 @@ const persisted = node.data as typeof node.data & { mashup?: MashupState };
 persisted.mashup ??= { order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "" };
 const state = persisted.mashup;
 state.order ??= "ordered";
-if (state.groups[4]?.name === "eval") state.groups[4].name = "E";
+// 端口跟随分组，字母仅表示当前顺序。旧画布沿用原来的 group0、group1 等端口。
+state.groups.forEach((group, slot) => {
+  group.port ??= "group" + slot;
+  group.name = groupNames[slot];
+});
 const { getTargetValues } = useNodeInputs();
 const getPersistence = useNodePersistence();
 const busy = ref(false);
@@ -101,7 +115,7 @@ const results = computed(() => state.batch?.results.slice(0, state.batch.target)
 const selected = computed(() => results.value[selectedIndex.value]);
 const preview = files.useFileUrl(selected, showError);
 watchEffect(() => {
-  const inputs: NodeHandle[] = state.groups.map((group, slot) => ({ id: "group" + slot, type: "target", dataType: "VIDEO", label: group.name }));
+  const inputs: NodeHandle[] = state.groups.map(group => ({ id: group.port!, type: "target", dataType: "VIDEO", label: group.name }));
   handles.value = [...inputs,
     { id: "video", type: "source", dataType: "VIDEO", label: "当前成片" },
     { id: "videos", type: "source", dataType: "VIDEO_BATCH", label: "整批成片" },
@@ -110,16 +124,18 @@ watchEffect(() => {
 watchEffect(() => {
   outputs.value.video = selected.value ? { dataType: "VIDEO", value: { url: selected.value.url, mimeType: selected.value.mimeType } } : undefined;
 });
-const groups = computed(() => state.groups.map((group, slot) => {
+const groups = computed(() => state.groups.map(group => {
   const clips = [...group.clips];
-  for (const input of getTargetValues(id, "group" + slot)) {
+  for (const input of getTargetValues(id, group.port!)) {
     if (input.dataType !== "VIDEO" || !input.value || typeof input.value !== "object") continue;
     const { url, mimeType } = input.value;
     if (!clips.some(clip => clip.url === url)) clips.push({ url, mimeType, name: url.split("/").at(-1) || input.source });
   }
   return clips;
 }));
-const count = computed(() => combinationCount(groups.value));
+const emptyGroups = computed(() => groups.value.flatMap((clips, slot) => clips.length ? [] : [groupNames[slot]]));
+const total = computed(() => groups.value.reduce((n, clips) => n * BigInt(clips.length), 1n));
+const count = computed(() => Number(total.value));
 const batchKey = computed(() => {
   const paths = JSON.stringify(groups.value.map(clips => clips.map(clip => clip.url)));
   return state.order === "balanced" ? "balanced:" + paths : paths;
@@ -132,9 +148,15 @@ const missing = computed(() => {
 });
 const resuming = computed(() => !!active.value && !active.value.previewOnly && active.value.results.length < active.value.target);
 const startIndex = computed(() => active.value && !active.value.previewOnly ? active.value.results.length : 0);
+const used = computed(() => active.value?.results.length ?? 0);
+const remaining = computed(() => total.value - BigInt(used.value));
 const maximum = computed(() => Math.min(200, Math.max(0, count.value - startIndex.value)));
-const limit = computed(() => state.limit === "" ? Math.min(10, maximum.value) : state.limit);
-const canRun = computed(() => resuming.value ? active.value!.target <= count.value : (Number.isSafeInteger(limit.value) && limit.value > 0 && limit.value <= maximum.value));
+const requested = computed(() => state.limit === "" ? 10 : Number(state.limit));
+const limit = computed(() => Math.min(requested.value, maximum.value));
+const planned = computed(() => resuming.value ? Math.min(200, active.value!.target - used.value)
+  : limit.value - (active.value?.previewOnly ? used.value : 0));
+const canRun = computed(() => resuming.value ? active.value!.target <= count.value
+  : Number.isSafeInteger(requested.value) && limit.value > 0);
 const currentResults = computed(() => state.batch?.results.slice(state.batch.start ?? 0, state.batch.target).filter(clip => clip !== null) ?? []);
 watchEffect(() => {
   const batch = state.batch;
@@ -144,7 +166,23 @@ watchEffect(() => {
 });
 function showError(reason: unknown) { error.value = reason instanceof Error ? reason.message : String(reason); }
 function addGroup() {
-  state.groups.push({ name: groupNames[state.groups.length], clips: [] });
+  const port = groupNames.map((_, index) => "group" + index).find(id => !state.groups.some(group => group.port === id));
+  if (port) state.groups.push({ port, name: groupNames[state.groups.length], clips: [] });
+}
+async function removeGroup(slot: number) {
+  if (busy.value || state.groups.length <= 2) return;
+  const group = state.groups[slot];
+  if (groups.value[slot].length || getTargetValues(id, group.port!).length) {
+    const confirmed = await ElMessageBox.confirm(
+      "将移除此组的素材引用和输入连线，原视频文件会保留。", "删除 " + group.name + " 组？",
+      { type: "warning", confirmButtonText: "删除组", cancelButtonText: "取消" },
+    ).then(() => true, () => false);
+    if (!confirmed || busy.value || state.groups[slot] !== group || state.groups.length <= 2) return;
+  }
+  state.groups.splice(slot, 1);
+  state.groups.forEach((item, index) => { item.name = groupNames[index]; });
+  error.value = "";
+  notice.value = "";
 }
 function pickFiles(slot: number, event: Event) {
   const input = event.target as HTMLInputElement;
@@ -318,6 +356,9 @@ nodeEvent.on("save", reason => { if (busy.value && reason === "reload") throw Er
   .actions { display: flex; gap: 8px; }
   .run { background: var(--el-color-primary); color: white; }
   button:disabled { opacity: .55; }
+  .estimate { display: grid; gap: 4px; padding: 9px 10px; border-radius: 6px; background: var(--el-fill-color-light); overflow-wrap: anywhere; }
+  .estimate strong, .plan { color: var(--el-color-primary); }
+  .removeGroup:not(:disabled) { color: var(--el-color-danger); }
   .count input { width: 80px; }
   video, select { max-width: 100%; }
   video { width: 100%; max-height: 210px; background: #151515; }
