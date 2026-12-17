@@ -14,6 +14,7 @@ import { modelGateway, requireDirectModelAccess } from "@/utils/multiTenant/gate
 import type { ModelOutcome } from "@toonflow/multi-tenant-gateway/types";
 import { getRuntimeModelConfiguration } from "@/agent/runtime/model";
 import { t } from "@/lib/i18n";
+import { reportTextModelFailure } from "@/lib/diagnosticReport";
 
 function contentHash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -90,9 +91,11 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
     void (async () => {
       let partial: AssistantMessage | undefined;
       let hasOutput = false;
+      const requestId = randomUUID();
       const usageTracker = createBillingUsageTracker(model.api);
-      const failure = (): ModelOutcome => !usageTracker.submitted() ? { kind: "notSubmitted" }
-        : usageTracker.rejected() ? { kind: "rejected", delivered: hasOutput } : { kind: "unknown" };
+      const failure = (): Promise<ModelOutcome> => usageTracker.outcome(hasOutput);
+      let billingStatus: string | undefined;
+      let stage: "request" | "upstream" | "billing" = "request";
       const publishMessage = (message: AssistantMessage, usageKnown = false) => configured?.execution
         ? publicAiMessage(configured, message, usageKnown) as AssistantMessage : message;
       async function execute(): Promise<Extract<AssistantMessageEvent, { type: "done" | "error" }>> {
@@ -239,9 +242,10 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
             recordOffload(ids);
             return true;
           }
-          const request = files.fetch;
-          streamSignal.throwIfAborted();
-          const stream = await raceWithAbortSignal(Promise.resolve(streamFunction(model, requestContext, {
+        const request = files.fetch;
+        streamSignal.throwIfAborted();
+        stage = "upstream";
+        const stream = await raceWithAbortSignal(Promise.resolve(streamFunction(model, requestContext, {
             ...options,
             apiKey,
             ...(configured?.route ? { maxRetries: 0, maxTokens: configured.model.maxOutputTokens } : {}),
@@ -373,7 +377,7 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
       try {
         const result = configured?.execution ? await modelGateway.run({
           execution: configured.execution,
-          context: { actor: configured.actor ?? null, requestId: randomUUID(), payload: {
+          context: { actor: configured.actor ?? null, requestId, payload: {
             providerId: configured.publicProviderId, modelId: configured.publicModelId, context, thinkingLevel: configured.thinkingLevel,
           }, scope: cwd },
           async execute() {
@@ -384,18 +388,28 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
             const publicMessage = publishMessage(usage ? { ...message, usage: { ...message.usage, ...usage,
               totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite } } : message, Boolean(usage));
             return { value: event.type === "done" ? { ...event, message: publicMessage } : { ...event, error: publicMessage },
-              outcome: usage ? { kind: "usage", usage } as const : failure() };
+              outcome: usage ? { kind: "usage", usage } as const : await failure() };
           },
           failure,
         }) : { value: await execute(), billing: undefined };
+        billingStatus = result.billing?.status;
+        stage = "billing";
         if (result.billing?.status === "held") throw new Error("模型账务处理失败，请联系管理员");
         output.push(result.value);
       } catch (error) {
         const reason = runSignal?.aborted ? runSignal.reason : operationSignal?.aborted ? operationSignal.reason : error;
+        const diagnostic = await usageTracker.diagnostic();
+        if (configured?.route && configured.revision !== undefined) reportTextModelFailure({
+          event: "canvasTextModelFailure", requestId, path: "agent",
+          stage: options?.signal?.aborted ? "cancelled" : stage,
+          providerId: configured.publicProviderId, modelId: configured.publicModelId,
+          routeId: configured.route.id, routeRevision: configured.revision, routeTarget: configured.route.target,
+          cancelled: Boolean(options?.signal?.aborted), ...diagnostic, ...(billingStatus ? { billingStatus } : {}),
+        });
         const message: AssistantMessage = {
           role: "assistant", content: partial?.content ?? [], api: model.api, provider: model.provider, model: model.id,
           stopReason: options?.signal?.aborted ? "aborted" : "error",
-          errorMessage: configured?.route ? "模型请求失败，请稍后重试" : reason instanceof Error ? reason.message : String(reason),
+          errorMessage: configured?.route ? `模型请求失败，请稍后重试（请求编号：${requestId}）` : reason instanceof Error ? reason.message : String(reason),
           usage: partial?.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           timestamp: Date.now(),
         };
