@@ -188,6 +188,8 @@ bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
 
 需要验证构建后的 Web 与独立 Server 时，首次仍先执行 `bun run dev:plugins`，再执行 `bun run build`、`bun run start:server`，访问 `http://localhost:3000`。独立 Server 不负责初始化节点；不能只复制 `build/` 就视作完整安装，也不要与开发 Server 同时占用 `3000`。
 
+### 文档改动的检查
+
 仅改文档时，检查内容、命令、链接和 Markdown 展示即可。代码改动按受影响范围进行类型检查、构建或实际操作验证，不要求每次都执行全部命令。
 
 **仓库禁止编写或新增任何测试文件，包括以其他名称或后缀替代的测试文件；默认不新增测试框架或自动检查入口。** 请遵循已有开发规范，通过必要的命令和手动步骤验证改动。
