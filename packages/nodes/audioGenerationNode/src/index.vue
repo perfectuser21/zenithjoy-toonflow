@@ -47,6 +47,20 @@
               </el-option>
             </el-option-group>
           </el-select>
+          <div v-if="selectedModel?.voices?.length" class="voiceList" aria-label="预设音色试听">
+            <el-button
+              v-for="voice in selectedModel.voices"
+              :key="voice.voice"
+              :type="data.voice === voice.voice ? 'primary' : 'default'"
+              :icon="previewingVoice === voice.voice || loadingVoice === voice.voice ? IconPlayerStop : IconPlayerPlay"
+              :loading="loadingVoice === voice.voice"
+              :disabled="busy"
+              size="small"
+              @click="previewingVoice === voice.voice || loadingVoice === voice.voice ? stopVoicePreview() : previewVoice(voice.voice)">
+              {{ voice.title }}
+            </el-button>
+          </div>
+          <audio v-if="voicePreviewUrl" ref="voicePreviewPlayer" class="voicePreviewPlayer" :src="voicePreviewUrl" preload="auto" controls aria-label="音色试听" @ended="previewingVoice = ''" />
           <generationSettings v-model:language="data.language" v-model:sampleRate="data.sampleRate" v-model:format="data.format" v-model:other="data.other" :model="selectedModel" :disabled="busy || !selectedModel" />
           <div class="generationActions">
             <mediaPrice v-if="generationInput" :input="{ ...generationInput, mediaType: 'audio' }" :supported="selectedModel?.supportsPrice === true" />
@@ -67,9 +81,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElLoading, ElOption, ElOptionGroup, ElSelect } from "element-plus";
-import { IconArrowUp, IconGauge, IconMusicBolt, IconPlayerStop, IconScissors, IconTransfer, IconTextRecognition } from "@tabler/icons-vue";
+import { IconArrowUp, IconGauge, IconMusicBolt, IconPlayerPlay, IconPlayerStop, IconScissors, IconTransfer, IconTextRecognition } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeAudioRequest, type NodeHandle, type NodeInputValue, type NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import modelLabel from "@toonflow/node-shared/modelLabel";
@@ -99,10 +113,11 @@ defineOptions({
 const vLoading = ElLoading.directive;
 const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals } = useNode({ label: "音频生成", onModelsChanged: () => void refreshProviderModels() });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; language: string; sampleRate: number; format: string; other: Record<string, unknown>; readConnectedText?: boolean });
+const data = computed(() => node.data as { prompt: string; promptModel: PromptModel; model: string; voice: string; language: string; sampleRate: number; format: string; other: Record<string, unknown>; readConnectedText?: boolean });
 data.value.prompt ??= "";
 data.value.promptModel ??= [];
 data.value.model ??= "";
+data.value.voice ??= "";
 data.value.language ??= "zh-CN";
 data.value.sampleRate ??= 24000;
 data.value.format ??= "wav";
@@ -130,6 +145,10 @@ const { generating, pendingRecovery, cancelling } = generationState;
 const busy = computed(() => generating.value || uploading.value || deleting.value || transcribing.value || !!actions.value?.processing);
 watch(busy, value => { if (!value && modelsRefreshPending) void refreshProviderModels(); });
 const selectedModel = useNodeModelSelection(models, computed({ get: () => data.value.model, set: value => { data.value.model = value; } }));
+watch(selectedModel, model => {
+  const voices = model?.voices ?? [];
+  if (!voices.some(item => item.voice === data.value.voice)) data.value.voice = voices[0]?.voice ?? "";
+}, { immediate: true, flush: "sync" });
 useModelForm(data, selectedModel);
 const modelGroups = computed(() => groupNodeModels(models.value));
 const generationPrompt = computed(() => {
@@ -147,6 +166,7 @@ const generationInput = computed<Omit<NodeAudioRequest, "directory"> | undefined
   return {
     ...getNodeModelIdentity(choice),
     prompt: generationPrompt.value,
+    voice: data.value.voice || undefined,
     language: data.value.language,
     sampleRate: data.value.sampleRate,
     format: data.value.format,
@@ -157,6 +177,14 @@ const generationInput = computed<Omit<NodeAudioRequest, "directory"> | undefined
   };
 });
 const previewUrl = files.useFileUrl(outputFile, error => showNodeError(error, "音频读取失败"));
+const voicePreviewFile = shallowRef<{ url: string; mimeType: string }>();
+const voicePreviewUrl = files.useFileUrl(voicePreviewFile, error => showNodeError(error, "音色试听读取失败"));
+const voicePreviewPlayer = ref<HTMLAudioElement>();
+const voicePreviewController = shallowRef<AbortController>();
+const voicePreviewRequest = shallowRef<Promise<void>>();
+const loadingVoice = ref("");
+const previewingVoice = ref("");
+let voicePreviewVersion = 0;
 
 function referencesAllowed(values: NodeInputValue[]) {
   return values.filter(item => isTypeCompatible(item.dataType, ["IMAGE", "AUDIO"])).length <= 1;
@@ -179,7 +207,61 @@ onScopeDispose(() => {
   window.removeEventListener("toonflow:plugin-installed", refreshProviderModels);
   window.removeEventListener("toonflow:provider-config-changed", refreshProviderModels);
   generationController?.abort();
+  stopVoicePreview();
 });
+
+function statusOf(error: unknown) {
+  return error && typeof error === "object" && "status" in error ? Number((error as { status?: unknown }).status) : undefined;
+}
+
+function stopVoicePreview() {
+  voicePreviewVersion++;
+  voicePreviewController.value?.abort();
+  voicePreviewPlayer.value?.pause();
+  previewingVoice.value = "";
+}
+
+async function previewVoice(voice: string) {
+  const model = selectedModel.value;
+  if (!model?.voices?.some(item => item.voice === voice)) return;
+  stopVoicePreview();
+  const version = voicePreviewVersion;
+  await voicePreviewRequest.value?.catch(() => {});
+  if (version !== voicePreviewVersion) return;
+  const controller = new AbortController();
+  voicePreviewController.value = controller;
+  loadingVoice.value = voice;
+  data.value.voice = voice;
+  const request = async () => {
+    const workspace = files.getWorkspaceFiles();
+    const { directory } = await workspace.list();
+    const [result] = await ai.generateAudio({
+      ...getNodeModelIdentity(model), directory, outputDirectory: `assets/${id}`,
+      prompt: "你好，欢迎试听这个豆包音色。", voice, language: data.value.language,
+      sampleRate: data.value.sampleRate, format: "mp3",
+    }, controller.signal, { nodeId: id });
+    if (!result) throw new Error("供应商未返回试听音频");
+    voicePreviewFile.value = { url: result.path, mimeType: result.mimeType };
+    previewingVoice.value = voice;
+    await nextTick();
+    await voicePreviewPlayer.value?.play().catch(() => {});
+  };
+  const current = request().catch(async error => {
+    if (statusOf(error) !== 409 || controller.signal.aborted) throw error;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 500);
+      controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(controller.signal.reason); }, { once: true });
+    });
+    await request();
+  }).catch(error => {
+    if (!controller.signal.aborted) showNodeError(error, "音色试听失败");
+  }).finally(() => {
+    if (voicePreviewController.value === controller) voicePreviewController.value = undefined;
+    if (loadingVoice.value === voice) loadingVoice.value = "";
+  });
+  voicePreviewRequest.value = current;
+  await current;
+}
 
 async function refreshProviderModels(event?: Event) {
   if (event?.type === "toonflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
@@ -384,6 +466,7 @@ nodeTools.register({
 .promptCard {
   .promptFooter {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
 
@@ -412,5 +495,20 @@ nodeTools.register({
       }
     }
   }
+}
+
+.voiceList {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 6px;
+  max-width: 100%;
+  order: 2;
+}
+
+.voicePreviewPlayer {
+  width: 100%;
+  height: 32px;
+  order: 3;
 }
 </style>
