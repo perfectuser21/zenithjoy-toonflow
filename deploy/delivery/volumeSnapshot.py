@@ -69,9 +69,26 @@ def requireCapsuleFilesystem(directory):
         raise RuntimeError('bounded capsule requires ext4 with 4KiB allocation blocks')
 
 
-def requireSpace(directory, required):
+def availableSpace(directory):
     stats = os.statvfs(directory)
-    available = stats.f_bavail * stats.f_frsize
+    return stats.f_bavail * stats.f_frsize
+
+
+def backupCapacity(config):
+    volume = Path(config['volumeImage'])
+    backup = Path(config['backupDirectory'])
+    if backup.is_symlink() or not backup.is_dir():
+        raise RuntimeError('backup directory missing')
+    estimate = scanVolume(volume, timeout=180)
+    capacity = capsuleSize(config, estimate['estimatedPayloadBytes'])
+    available = availableSpace(backup)
+    required = capacity + reserve
+    return {**estimate, 'capsuleCapacityBytes': capacity, 'reserveBytes': reserve,
+            'requiredBytes': required, 'availableBytes': available, 'remainingBytes': available - required}
+
+
+def requireSpace(directory, required):
+    available = availableSpace(directory)
     if available < required:
         raise RuntimeError(f'insufficient bounded backup storage ({available} bytes available, {required} bytes required)')
 
