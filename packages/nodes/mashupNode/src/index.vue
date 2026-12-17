@@ -1,5 +1,5 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="downloadName">
+  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :style="state.mode === 'product' ? { width: '396px' } : undefined" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="downloadName">
     <div class="mashupContent nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
       <label>工作方式
         <select v-model="state.mode" :disabled="busy">
@@ -103,7 +103,7 @@ type Batch = { start?: number; key: string; target: number; results: (MashupClip
 type MashupState = { mode?: "classic" | "product"; order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch; productWorkbench: ProductWorkbenchState };
 const { id, node, nodeProps, files, outputs, handles, nodeEvent } = useNode({ label: "批量混剪" });
 const persisted = node.data as typeof node.data & { mashup?: MashupState };
-persisted.mashup ??= { mode: "classic", order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "", productWorkbench: createProductWorkbench() };
+persisted.mashup ??= { mode: "product", order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "", productWorkbench: createProductWorkbench() };
 const state = persisted.mashup;
 state.mode ??= "classic";
 state.productWorkbench ??= createProductWorkbench();
