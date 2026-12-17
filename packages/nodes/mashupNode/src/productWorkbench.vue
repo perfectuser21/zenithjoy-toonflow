@@ -39,7 +39,8 @@
       <button type="button" :disabled="busy || !!candidateError" @click="confirmBatch">确认生产 {{ selected.length }} 段</button>
       <section v-if="selected.length" class="batchCard" aria-label="组合预览">
         <strong>组合预览 {{ previewIndex + 1 }} / {{ selected.length }}</strong>
-        <video v-if="previewUrl" :src="previewUrl" controls preload="metadata" playsinline />
+        <video v-if="previewUrl" :key="previewKey" :src="previewUrl" controls preload="metadata" playsinline
+          @loadedmetadata="startPreview" @timeupdate="limitPreview" />
         <span>{{ selected[previewIndex]?.spokenCopy }}</span>
         <div class="actions"><button type="button" :disabled="previewIndex === 0" @click="previewIndex--">上一段</button>
           <button type="button" :disabled="previewIndex >= selected.length - 1" @click="previewIndex++">下一段</button></div>
@@ -100,6 +101,10 @@ const outputUrl = useFileUrl(computed(() => activeBatch.value?.output
   ? { url: activeBatch.value.output.path, mimeType: activeBatch.value.output.mimeType } : undefined), showError);
 const previewUrl = useFileUrl(computed(() => selected.value[previewIndex.value]
   ? { url: selected.value[previewIndex.value]!.sourcePath, mimeType: "video/mp4" } : undefined), showError);
+const previewKey = computed(() => {
+  const clip = selected.value[previewIndex.value];
+  return clip ? `${clip.id}:${clip.startMs}:${clip.endMs}` : "";
+});
 watch(selected, value => { if (previewIndex.value >= value.length) previewIndex.value = Math.max(0, value.length - 1); });
 
 onScopeDispose(() => request?.abort());
@@ -122,6 +127,17 @@ function invalidate(clip: ProductClip) {
 
 function rangeLabel(clip: ProductClip) {
   return `${(clip.startMs / 1000).toFixed(2)}–${(clip.endMs / 1000).toFixed(2)} 秒`;
+}
+
+function startPreview(event: Event) {
+  const clip = selected.value[previewIndex.value];
+  if (clip) (event.currentTarget as HTMLVideoElement).currentTime = clip.startMs / 1000;
+}
+
+function limitPreview(event: Event) {
+  const clip = selected.value[previewIndex.value];
+  const video = event.currentTarget as HTMLVideoElement;
+  if (clip && video.currentTime >= clip.endMs / 1000) video.pause();
 }
 
 function showError(reason: unknown) {
