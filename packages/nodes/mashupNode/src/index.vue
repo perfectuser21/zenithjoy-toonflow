@@ -1,6 +1,15 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="selected?.name">
+  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="downloadName">
     <div class="mashupContent nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
+      <label>工作方式
+        <select v-model="state.mode" :disabled="busy">
+          <option value="classic">原组合混剪</option>
+          <option value="product">商品素材工作台</option>
+        </select>
+      </label>
+      <productWorkbench v-if="state.mode === 'product'" v-model="state.productWorkbench" :directory="getPersistence?.()?.directory" :nodeId="id"
+        :disabled="busy" @save="void getPersistence?.()?.save()" />
+      <template v-else>
       <p class="hint">最多 15 组，按组顺序拼接并导出 1080P，横竖屏跟随每条成片的第一段，各段画面等比缩放。支持 AAC 原声和无声片段混用。</p>
       <fieldset :disabled="busy">
         <section v-for="(group, slot) in state.groups" :key="group.port" class="mediaGroup" @dragover.prevent.stop @drop.prevent.stop="addFiles(slot, $event.dataTransfer?.files)">
@@ -62,6 +71,7 @@
         <button v-if="results.length > currentResults.length && results.length <= 1000" :disabled="busy" @click="downloadBatch(true)">下载全部 {{ results.length }} 条</button>
         <button v-if="currentResults.length" :disabled="busy" @click="downloadBatch(false)">下载 {{ currentResults.length }} 条成片 ZIP</button>
       </template>
+      </template>
     </div>
   </nodeSkeleton>
 </template>
@@ -75,6 +85,8 @@ import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import { balancedAt, mashupFilename, groupNames, renderBatch, type MashupClip, type MashupGroup } from "./mashupBatch";
 import { concatVideo, prepareConcatClip } from "@toonflow/node-shared/concatVideo";
 import { downloadZip } from "./mashupDownload";
+import productWorkbench from "./productWorkbench.vue";
+import { createProductWorkbench, type ProductWorkbenchState } from "./productWorkbench";
 
 defineOptions({
   inheritAttrs: false,
@@ -88,11 +100,14 @@ defineOptions({
 });
 const outputResolution = "1080p";
 type Batch = { start?: number; key: string; target: number; results: (MashupClip | null)[]; previewOnly?: boolean; resolution?: typeof outputResolution };
-type MashupState = { order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch };
+type MashupState = { mode?: "classic" | "product"; order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch; productWorkbench: ProductWorkbenchState };
 const { id, node, nodeProps, files, outputs, handles, nodeEvent } = useNode({ label: "批量混剪" });
 const persisted = node.data as typeof node.data & { mashup?: MashupState };
-persisted.mashup ??= { order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "" };
+persisted.mashup ??= { mode: "classic", order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "", productWorkbench: createProductWorkbench() };
 const state = persisted.mashup;
+state.mode ??= "classic";
+state.productWorkbench ??= createProductWorkbench();
+state.productWorkbench.materials ??= [];
 state.order ??= "ordered";
 // 端口跟随分组，字母仅表示当前顺序。旧画布沿用原来的 group0、group1 等端口。
 state.groups.forEach((group, slot) => {
@@ -113,7 +128,11 @@ const selectedIndex = computed({
 });
 const results = computed(() => state.batch?.results.slice(0, state.batch.target).filter(clip => clip !== null) ?? []);
 const selected = computed(() => results.value[selectedIndex.value]);
-const preview = files.useFileUrl(selected, showError);
+const previewFile = computed(() => state.mode === "product" && state.productWorkbench.batch?.output
+  ? { url: state.productWorkbench.batch.output.path, mimeType: state.productWorkbench.batch.output.mimeType }
+  : selected.value);
+const preview = files.useFileUrl(previewFile, showError);
+const downloadName = computed(() => state.mode === "product" && state.productWorkbench.batch?.output ? "商品混剪成片.mp4" : selected.value?.name);
 watchEffect(() => {
   const inputs: NodeHandle[] = state.groups.map(group => ({ id: group.port!, type: "target", dataType: "VIDEO", label: group.name }));
   handles.value = [...inputs,
@@ -122,7 +141,9 @@ watchEffect(() => {
   ];
 });
 watchEffect(() => {
-  outputs.value.video = selected.value ? { dataType: "VIDEO", value: { url: selected.value.url, mimeType: selected.value.mimeType } } : undefined;
+  const productOutput = state.mode === "product" ? state.productWorkbench.batch?.output : undefined;
+  outputs.value.video = productOutput ? { dataType: "VIDEO", value: { url: productOutput.path, mimeType: productOutput.mimeType } }
+    : state.mode === "classic" && selected.value ? { dataType: "VIDEO", value: { url: selected.value.url, mimeType: selected.value.mimeType } } : undefined;
 });
 const groups = computed(() => state.groups.map(group => {
   const clips = [...group.clips];
@@ -160,7 +181,7 @@ const canRun = computed(() => resuming.value ? active.value!.target <= count.val
 const currentResults = computed(() => state.batch?.results.slice(state.batch.start ?? 0, state.batch.target).filter(clip => clip !== null) ?? []);
 watchEffect(() => {
   const batch = state.batch;
-  outputs.value.videos = !running.value && batch && !batch.previewOnly && batch.key === batchKey.value
+  outputs.value.videos = state.mode === "classic" && !running.value && batch && !batch.previewOnly && batch.key === batchKey.value
     && batch.results.length >= batch.target && currentResults.value.length > 0
     ? { dataType: "VIDEO_BATCH", value: currentResults.value } : undefined;
 });
