@@ -39,5 +39,5 @@ export function createProductWorkbench(): ProductWorkbenchState {
 }
 
 export function defaultReview(clip: ProductClip): ProductReview {
-  return { spokenCopy: "", riskBasis: clip.description, group: "A", enabled: true, status: "pending" };
+  return { spokenCopy: "", riskBasis: "", group: "A", enabled: true, status: "pending" };
 }

@@ -5,6 +5,7 @@
     </label>
     <div class="actions">
       <button type="button" :disabled="busy || !state.productId || !directory" @click="loadClips">读取商品素材</button>
+      <button type="button" :disabled="busy || !state.productId || !directory || !connectedVideos.length" @click="importConnected">接入画布视频（{{ connectedVideos.length }}）</button>
       <label class="filePicker">上传并提取<input type="file" accept="video/*" multiple :disabled="busy || !state.productId || !directory" @change="uploadSources" /></label>
       <button type="button" disabled title="办公室执行端未接通">办公室模式不可用</button>
     </div>
@@ -17,13 +18,13 @@
       </label>
       <small>{{ clip.sourcePath }} · {{ rangeLabel(clip) }}</small>
       <label>分组
-        <input v-model.trim="review(clip).group" maxlength="20" :disabled="busy" aria-label="素材分组" />
+        <input v-model.trim="review(clip).group" maxlength="20" :disabled="busy" aria-label="素材分组" @input="invalidate(clip)" />
       </label>
       <label>口播
-        <textarea v-model.trim="review(clip).spokenCopy" maxlength="2000" :disabled="busy" aria-label="素材口播" />
+        <textarea v-model.trim="review(clip).spokenCopy" maxlength="2000" :disabled="busy" aria-label="素材口播" @input="invalidate(clip)" />
       </label>
       <label>风险依据
-        <textarea v-model.trim="review(clip).riskBasis" maxlength="2000" :disabled="busy" aria-label="风险依据" />
+        <textarea v-model.trim="review(clip).riskBasis" maxlength="2000" placeholder="填写画面或资料中可核对的具体依据" :disabled="busy" aria-label="风险依据" @input="invalidate(clip)" />
       </label>
       <div class="actions">
         <label><input v-model="review(clip).enabled" type="checkbox" :disabled="busy" />启用</label>
@@ -36,11 +37,18 @@
     <template v-if="clips.length">
       <p v-if="candidateError" role="status">{{ candidateError }}</p>
       <button type="button" :disabled="busy || !!candidateError" @click="confirmBatch">确认生产 {{ selected.length }} 段</button>
+      <section v-if="selected.length" class="batchCard" aria-label="组合预览">
+        <strong>组合预览 {{ previewIndex + 1 }} / {{ selected.length }}</strong>
+        <video v-if="previewUrl" :src="previewUrl" controls preload="metadata" playsinline />
+        <span>{{ selected[previewIndex]?.spokenCopy }}</span>
+        <div class="actions"><button type="button" :disabled="previewIndex === 0" @click="previewIndex--">上一段</button>
+          <button type="button" :disabled="previewIndex >= selected.length - 1" @click="previewIndex++">下一段</button></div>
+      </section>
     </template>
-    <section v-if="state.batch" class="batchCard" aria-label="已确认混剪批次">
-      <strong>批次 {{ state.batch.id.slice(0, 8) }}</strong>
-      <span>已冻结 {{ state.batch.clips.length }} 段，新增素材不会改变本批次。</span>
-      <button v-if="!state.batch.output" type="button" :disabled="busy" @click="renderBatch">在当前画布生成</button>
+    <section v-if="activeBatch" class="batchCard" aria-label="已确认混剪批次">
+      <strong>批次 {{ activeBatch.id.slice(0, 8) }}</strong>
+      <span>已冻结 {{ activeBatch.clips.length }} 段，新增素材不会改变本批次。</span>
+      <button v-if="!activeBatch.output" type="button" :disabled="busy" @click="renderBatch">在当前画布生成</button>
       <template v-else>
         <video :src="outputUrl" controls playsinline aria-label="商品混剪成片" />
         <a :href="outputUrl" download>下载成片</a>
@@ -53,11 +61,12 @@
 
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from "vue";
+import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { z } from "@toonflow/nodes-scaffold/runtime";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import { defaultReview, type ProductBatch, type ProductClip, type ProductWorkbenchState } from "./productWorkbench";
 
-const props = defineProps<{ directory?: string; nodeId: string; disabled?: boolean }>();
+const props = defineProps<{ directory?: string; nodeId: string; disabled?: boolean; connectedVideos: NodeMediaValue[] }>();
 const state = defineModel<ProductWorkbenchState>({ required: true });
 const emit = defineEmits<{ save: [] }>();
 const { getWorkspaceFiles, uploadFile, useFileUrl } = useNodeFiles();
@@ -71,6 +80,7 @@ const loaded = ref(false);
 const busy = ref(false);
 const status = ref("");
 const error = ref("");
+const previewIndex = ref(0);
 let request: AbortController | undefined;
 
 const selected = computed(() => state.value.selectedIds.flatMap(id => {
@@ -85,8 +95,12 @@ const candidateError = computed(() => {
   if (new Set(selected.value.map(clip => clip.group)).size < 3) return "三个片段须分别放在不同分组";
   return "";
 });
-const outputUrl = useFileUrl(computed(() => state.value.batch?.output
-  ? { url: state.value.batch.output.path, mimeType: state.value.batch.output.mimeType } : undefined), showError);
+const activeBatch = computed(() => state.value.batch?.productId === state.value.productId.trim() ? state.value.batch : undefined);
+const outputUrl = useFileUrl(computed(() => activeBatch.value?.output
+  ? { url: activeBatch.value.output.path, mimeType: activeBatch.value.output.mimeType } : undefined), showError);
+const previewUrl = useFileUrl(computed(() => selected.value[previewIndex.value]
+  ? { url: selected.value[previewIndex.value]!.sourcePath, mimeType: "video/mp4" } : undefined), showError);
+watch(selected, value => { if (previewIndex.value >= value.length) previewIndex.value = Math.max(0, value.length - 1); });
 
 onScopeDispose(() => request?.abort());
 watch(() => state.value.productId, () => {
@@ -100,6 +114,10 @@ watch(() => state.value.productId, () => {
 
 function review(clip: ProductClip) {
   return state.value.reviews[clip.id] ??= defaultReview(clip);
+}
+
+function invalidate(clip: ProductClip) {
+  review(clip).status = "pending";
 }
 
 function rangeLabel(clip: ProductClip) {
@@ -157,31 +175,44 @@ async function uploadSources(event: Event) {
   const chosen = Array.from(input.files ?? []);
   input.value = "";
   if (!chosen.length || !props.directory) return;
+  await ingest(chosen.map(file => ({ file })));
+}
+
+async function importConnected() {
+  await ingest(props.connectedVideos.map(video => ({ video })));
+}
+
+async function ingest(sources: ({ file: File; video?: never } | { video: NodeMediaValue; file?: never })[]) {
+  if (!props.directory) return;
   await work(async signal => {
     const files = getWorkspaceFiles();
-    if (!files.analyzeProductVideo) throw new Error("当前画布未提供商品素材分析");
-    for (const [fileIndex, file] of chosen.entries()) {
-      status.value = `正在上传第 ${fileIndex + 1} / ${chosen.length} 个视频`;
-      const path = await uploadFile(props.nodeId, file, { signal });
+    if (!files.analyzeProductVideo || !files.indexProductClips) throw new Error("当前画布未提供商品素材分析");
+    for (const [fileIndex, source] of sources.entries()) {
+      status.value = `正在接入第 ${fileIndex + 1} / ${sources.length} 个视频`;
+      const path = source.file ? await uploadFile(props.nodeId, source.file, { signal }) : source.video.url;
+      if (!path.startsWith("assets/")) throw new Error("画布视频尚未绑定到当前工作区，请先保存为画布素材");
       const analysis = z.object({ sourceRevision: z.string(), shots: z.array(z.object({ startMs: z.number(), endMs: z.number() })) })
         .parse(await files.analyzeProductVideo(path, signal));
-      status.value = `正在提取第 ${fileIndex + 1} / ${chosen.length} 个视频的口播`;
+      status.value = `正在提取第 ${fileIndex + 1} / ${sources.length} 个视频的口播`;
       const transcript = await transcribe(path, analysis.sourceRevision, signal);
-      const additions = analysis.shots.map((shot, shotIndex) => {
+      const clipsToIndex = analysis.shots.map((shot, shotIndex) => ({ ...shot,
+        description: `${source.file?.name ?? path.split("/").at(-1) ?? "画布视频"} 第 ${shotIndex + 1} 段`, tags: ["商品素材"] }));
+      const stored = z.object({ clips: z.array(z.object({ id: z.string(), sourcePath: z.string(), startMs: z.number(), endMs: z.number(),
+        description: z.string(), tags: z.array(z.string()) })) }).parse(await files.indexProductClips({ path,
+        productId: state.value.productId.trim(), sourceRevision: analysis.sourceRevision, clips: clipsToIndex }, signal));
+      const additions = stored.clips.map((storedClip, shotIndex) => {
+        const shot = analysis.shots[shotIndex]!;
         const spokenCopy = transcript.segments?.filter(segment => segment.end * 1000 > shot.startMs && segment.start * 1000 < shot.endMs)
           .map(segment => segment.text).join("，") ?? (analysis.shots.length === 1 ? transcript.text : "");
-        const id = crypto.randomUUID();
-        const clip: ProductClip = { id, productId: state.value.productId.trim(), sourcePath: path, sourceRevision: analysis.sourceRevision, ...shot,
-          description: `${file.name} 第 ${shotIndex + 1} 段`, tags: [] };
-        state.value.reviews[id] = { ...defaultReview(clip), spokenCopy,
-          riskBasis: "请人工核对画面和口播中的商品、功效、承诺及依据；资料不足不得通过预审。" };
+        const clip: ProductClip = { ...storedClip, productId: state.value.productId.trim(), sourceRevision: analysis.sourceRevision };
+        state.value.reviews[clip.id] = { ...defaultReview(clip), spokenCopy };
         return clip;
       });
       state.value.materials.push(...additions);
       emit("save");
     }
     loaded.value = true;
-    status.value = `已新增 ${chosen.length} 个视频的片段`;
+    status.value = `已新增 ${sources.length} 个视频的片段`;
   });
 }
 
@@ -202,15 +233,15 @@ function confirmBatch() {
 }
 
 async function renderBatch() {
-  const batch = state.value.batch;
+  const batch = activeBatch.value;
   if (!batch || !props.directory) return;
   await work(async signal => {
     status.value = "正在生成商品混剪成片…";
     const output = await api("/api/mashup/runs/render", z.object({ path: z.string().startsWith("assets/"), mimeType: z.string() }), {
       method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ directory: props.directory,
-        segments: batch.clips.map(clip => ({ id: clip.id, text: clip.spokenCopy, videoPath: clip.sourcePath,
+        segments: batch.clips.map(clip => ({ text: clip.spokenCopy, videoPath: clip.sourcePath,
           videoRevision: clip.sourceRevision, videoRange: { startMs: clip.startMs, endMs: clip.endMs }, audioPath: clip.sourcePath,
-          audioRevision: clip.sourceRevision, audioRange: { startMs: clip.startMs, endMs: clip.endMs } })) }),
+          audioRange: { startMs: clip.startMs, endMs: clip.endMs } })) }),
     });
     if (state.value.batch?.id !== batch.id) throw new Error("生产批次已变化，请重试");
     state.value.batch.output = output;
