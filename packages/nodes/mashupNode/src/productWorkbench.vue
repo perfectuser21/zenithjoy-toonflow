@@ -146,9 +146,11 @@ function showError(reason: unknown) {
 
 async function api<T>(path: string, schema: z.ZodType<T>, options?: RequestInit) {
   const response = await fetch(path, { ...options, headers: { "x-toonflow-workspace": "1", ...options?.headers } });
-  const body = z.object({ data: schema.optional(), message: z.string().optional() }).safeParse(await response.json());
-  if (!response.ok || !body.success || body.data.data === undefined) throw new Error(body.success && body.data.message || "商品混剪请求失败");
-  return body.data.data;
+  const body = z.object({ data: z.unknown().optional(), message: z.string().optional() }).safeParse(await response.json());
+  if (!body.success) throw new Error("商品混剪请求失败");
+  const data = schema.safeParse(body.data.data);
+  if (!response.ok || !data.success) throw new Error(body.data.message || "商品混剪请求失败");
+  return data.data;
 }
 
 async function work(action: (signal: AbortSignal) => Promise<void>) {
@@ -203,6 +205,7 @@ async function ingest(sources: ({ file: File; video?: never } | { video: NodeMed
   await work(async signal => {
     const files = getWorkspaceFiles();
     if (!files.analyzeProductVideo || !files.indexProductClips) throw new Error("当前画布未提供商品素材分析");
+    let transcriptWarning = "";
     for (const [fileIndex, source] of sources.entries()) {
       status.value = `正在接入第 ${fileIndex + 1} / ${sources.length} 个视频`;
       const path = source.file ? await uploadFile(props.nodeId, source.file, { signal }) : source.video.url;
@@ -210,7 +213,12 @@ async function ingest(sources: ({ file: File; video?: never } | { video: NodeMed
       const analysis = z.object({ sourceRevision: z.string(), shots: z.array(z.object({ startMs: z.number(), endMs: z.number() })) })
         .parse(await files.analyzeProductVideo(path, signal));
       status.value = `正在提取第 ${fileIndex + 1} / ${sources.length} 个视频的口播`;
-      const transcript = await transcribe(path, analysis.sourceRevision, signal);
+      let transcript: Awaited<ReturnType<typeof transcribe>> | undefined;
+      try { transcript = await transcribe(path, analysis.sourceRevision, signal); }
+      catch (reason) {
+        signal.throwIfAborted();
+        transcriptWarning = `口播提取未完成：${reason instanceof Error ? reason.message : String(reason)}，请手工补录`;
+      }
       const clipsToIndex = analysis.shots.map((shot, shotIndex) => ({ ...shot,
         description: `${source.file?.name ?? path.split("/").at(-1) ?? "画布视频"} 第 ${shotIndex + 1} 段`, tags: ["商品素材"] }));
       const stored = z.object({ clips: z.array(z.object({ id: z.string(), sourcePath: z.string(), startMs: z.number(), endMs: z.number(),
@@ -218,8 +226,8 @@ async function ingest(sources: ({ file: File; video?: never } | { video: NodeMed
         productId: state.value.productId.trim(), sourceRevision: analysis.sourceRevision, clips: clipsToIndex }, signal));
       const additions = stored.clips.map((storedClip, shotIndex) => {
         const shot = analysis.shots[shotIndex]!;
-        const spokenCopy = transcript.segments?.filter(segment => segment.end * 1000 > shot.startMs && segment.start * 1000 < shot.endMs)
-          .map(segment => segment.text).join("，") ?? (analysis.shots.length === 1 ? transcript.text : "");
+        const spokenCopy = transcript?.segments?.filter(segment => segment.end * 1000 > shot.startMs && segment.start * 1000 < shot.endMs)
+          .map(segment => segment.text).join("，") ?? (analysis.shots.length === 1 ? transcript?.text ?? "" : "");
         const clip: ProductClip = { ...storedClip, productId: state.value.productId.trim(), sourceRevision: analysis.sourceRevision };
         state.value.reviews[clip.id] = { ...defaultReview(clip), spokenCopy };
         return clip;
@@ -228,7 +236,7 @@ async function ingest(sources: ({ file: File; video?: never } | { video: NodeMed
       emit("save");
     }
     loaded.value = true;
-    status.value = `已新增 ${sources.length} 个视频的片段`;
+    status.value = transcriptWarning || `已新增 ${sources.length} 个视频的片段`;
   });
 }
 
@@ -242,7 +250,7 @@ function approve(clip: ProductClip) {
 function confirmBatch() {
   if (candidateError.value) return;
   const batch: ProductBatch = { id: crypto.randomUUID(), productId: state.value.productId.trim(), createdAt: Date.now(),
-    execution: "canvas", clips: structuredClone(selected.value) };
+    execution: "canvas", clips: selected.value.map(clip => ({ ...clip, tags: [...clip.tags] })) };
   state.value.batch = batch;
   emit("save");
   status.value = "已冻结生产批次";
@@ -268,7 +276,7 @@ async function renderBatch() {
 </script>
 
 <style scoped lang="scss">
-.productWorkbench { display: grid; gap: 8px;
+.productWorkbench { display: grid; gap: 8px; max-height: min(720px, 80vh); overflow: auto;
   .actions, .clipChoice { display: flex; align-items: center; gap: 8px; }
   .filePicker { color: var(--el-color-primary); cursor: pointer;
     input { width: 1px; height: 1px; position: absolute; opacity: 0; }
