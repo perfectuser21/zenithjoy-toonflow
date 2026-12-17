@@ -70,6 +70,7 @@
               preload="metadata"
               @loadedmetadata="startPreview"
               @timeupdate="limitPreview" />
+            <p v-if="!previewUrl && !error">正在打开原片…</p>
             <div class="row">
               <button :disabled="at <= 0" @click="focusId = filtered[at - 1]!.id">上一段</button>
               <span>{{ at + 1 }} / {{ filtered.length }}</span>
@@ -120,7 +121,7 @@
         </template>
         <template v-else-if="step === 2">
           <h3>先小批比较 · 选择一条方案</h3>
-          <p>每组取一段，优先用已确认的口播。备选尽量少重复，不预测过审率。</p>
+          <p>每组取一段，优先用已确认的口播。往下看完整文案，复核选中的片段后再冻结。</p>
           <div class="row">
             <button v-for="plan in plans" :key="plan.title" @click="choose(plan.clips)">{{ plan.title }}</button>
           </div>
@@ -138,7 +139,7 @@
               <div>{{ c.spokenCopy }}</div>
               <div class="row">
                 <button @click="inspect(c)">{{ ready(c) ? "试听" : "去复核" }}</button>
-                <button v-if="role(c.group) === 'middle'" @click="remove(i)">移出方案</button>
+                <button v-if="role(c.group) === 'middle' && selected.length > 3" @click="remove(i)">移出方案</button>
               </div>
             </div>
             <select v-if="extra.length" value="" aria-label="增加卖点" @change="insert(($event.target as HTMLSelectElement).value)">
@@ -156,7 +157,11 @@
         <template v-else>
           <h3>生产与下载</h3>
           <template v-if="activeBatch">
-            <select v-if="batches.length > 1" v-model="batchId" aria-label="查看批次">
+            <select
+              v-if="batches.length > 1"
+              :value="activeBatch.id"
+              aria-label="查看批次"
+              @change="batchId = ($event.target as HTMLSelectElement).value">
               <option v-for="b in batches" :key="b.id" :value="b.id">{{ b.id.slice(0, 8) }} · {{ b.output ? "已完成" : "待生成" }}</option>
             </select>
             <strong>已冻结 {{ activeBatch.clips.length }} 段 · {{ activeBatch.id.slice(0, 8) }}</strong>
@@ -292,13 +297,14 @@ const outputUrl = useFileUrl(
   computed(() => (activeBatch.value?.output ? { url: activeBatch.value.output.path, mimeType: "video/mp4" } : undefined)),
   showError,
 );
+const previewPath = computed(() => (step.value === 1 ? focus.value?.sourcePath : undefined));
 const previewUrl = useFileUrl(
-  computed(() => (step.value === 1 && focus.value ? { url: focus.value.sourcePath, mimeType: "video/mp4" } : undefined)),
+  computed(() => (previewPath.value ? { url: previewPath.value, mimeType: "video/mp4" } : undefined)),
   showError,
 );
 const previewKey = computed(() => focus.value?.id);
 function go(i: number) {
-  if (i === 0) returnPlan.value = false;
+  if (i === 0 || i === 3) returnPlan.value = false;
   step.value = i;
   error.value = "";
   status.value = "";
