@@ -127,7 +127,7 @@ export function summarizeProductClips(rows: { id: string; payload: unknown }[]) 
   return rows.flatMap(row => {
     const parsed = indexedClipSchema.safeParse(row.payload);
     if (!parsed.success) return [];
-    const { sourcePath, startMs, endMs, description, tags } = parsed.data;
-    return [{ id: row.id, sourcePath, startMs, endMs, description, tags }];
+    const { sourcePath, sourceRevision, startMs, endMs, description, tags } = parsed.data;
+    return [{ id: row.id, sourcePath, sourceRevision, startMs, endMs, description, tags }];
   });
 }

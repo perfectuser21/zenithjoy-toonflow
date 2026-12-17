@@ -28,6 +28,7 @@ export const scriptMashupSchema = z.strictObject({
     videoRange: mashupVideoRangeSchema.optional(),
     videoRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     audioPath: mashupAssetPath,
+    audioRange: mashupVideoRangeSchema.optional(),
     text: z.string().trim().min(1).max(2000),
   })).min(1).max(24),
 });
@@ -112,7 +113,7 @@ async function readMediaInfo(ffprobe: string, source: string, format: string, st
   const info = probeSchema.safeParse(data);
   if (!info.success) invalid("无法读取本次混剪的音频或视频", 422);
   const track = info.data.streams[0]!;
-  return { ...track, duration: track.duration ?? info.data.format.duration };
+  return { ...track, duration: track.duration ?? info.data.format.duration, containerDuration: info.data.format.duration };
 }
 
 export async function renderScriptMashup(cwd: string, segments: ScriptSegment[], signal: AbortSignal, authorize: () => Promise<void>) {
@@ -159,14 +160,29 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
         if (!video.width || !video.height || video.width > 4096 || video.height > 4096 || video.width * video.height > 4096 * 2160) {
           invalid("混剪画面分辨率超过支持范围", 422);
         }
-        if (segment.videoRange && (segment.videoRange.endMs > Math.round(video.duration * 1000)
-          || segment.videoRange.endMs - segment.videoRange.startMs < Math.ceil(1000 / frameRate))) {
-          invalid("混剪片段时间范围超出原片或不足一帧，请重新选择画面", 422);
-        }
         if (index === 0 && video.width > video.height) [width, height] = [1280, 720];
         const narration = await readMediaInfo(tools.ffprobe, source.audio, source.audioFormat, "a:0", scratch, active);
-        if (narration.duration < 1 / frameRate || narration.duration > maxDuration) invalid("生成的配音时长超出混剪范围", 422);
-        measured.push(narration.duration);
+        const videoRange = segment.videoRange;
+        const audioRange = segment.audioRange;
+        const commonEndMs = Math.min(Math.round(video.duration * 1000), Math.round(narration.duration * 1000));
+        const containerEndMs = Math.round(Math.min(video.containerDuration, narration.containerDuration) * 1000);
+        if (source.video === source.audio && videoRange && audioRange && videoRange.startMs === audioRange.startMs
+          && videoRange.endMs === audioRange.endMs && videoRange.endMs === containerEndMs
+          && videoRange.endMs > commonEndMs && videoRange.endMs - commonEndMs <= Math.ceil(1000 / frameRate)) {
+          videoRange.endMs = commonEndMs;
+          audioRange.endMs = commonEndMs;
+        }
+        if (videoRange && (videoRange.endMs > Math.round(video.duration * 1000)
+          || videoRange.endMs - videoRange.startMs < Math.ceil(1000 / frameRate))) {
+          invalid("混剪片段时间范围超出原片或不足一帧，请重新选择画面", 422);
+        }
+        if (segment.audioRange && segment.audioRange.endMs > Math.round(narration.duration * 1000)) {
+          invalid("混剪片段声音范围超出原片，请重新选择画面", 422);
+        }
+        const narrationDuration = segment.audioRange
+          ? (segment.audioRange.endMs - segment.audioRange.startMs) / 1000 : narration.duration;
+        if (narrationDuration < 1 / frameRate || narrationDuration > maxDuration) invalid("生成的配音时长超出混剪范围", 422);
+        measured.push(narrationDuration);
       }
       if (measured.reduce((sum, duration) => sum + duration, 0) > maxDuration) invalid("混剪总时长最多 90 秒", 422);
 
@@ -177,7 +193,11 @@ export async function renderScriptMashup(cwd: string, segments: ScriptSegment[],
         return [...inputFlags("mov"), "-threads", "1", ...(range ? ["-ss", String(range.startMs / 1000)] : []),
           "-t", String(Math.min(length, measured[index]!)), "-i", source.video];
       });
-      const audioInputs = sources.flatMap(source => [...inputFlags(source.audioFormat), "-threads", "1", "-i", source.audio]);
+      const audioInputs = sources.flatMap((source, index) => {
+        const range = segments[index]!.audioRange;
+        return [...inputFlags(source.audioFormat), "-threads", "1", ...(range ? ["-ss", String(range.startMs / 1000),
+          "-t", String((range.endMs - range.startMs) / 1000)] : []), "-i", source.audio];
+      });
       const child = Bun.spawn([tools.ffmpeg, "-hide_banner", "-v", "error", "-nostdin", "-n", ...videoInputs, ...audioInputs,
         ...inputFlags("srt"), "-i", captions, "-filter_complex_threads", "2",
         "-filter_complex", filtersFor(measured, sources.length, width, height),
