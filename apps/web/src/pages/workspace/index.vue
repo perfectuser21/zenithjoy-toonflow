@@ -1,5 +1,5 @@
 <template>
-  <main class="workspacePage" :inert="workspaceStore.projectLoadingVisible" :style="{ '--agentWidth': `${agentEnabled && agentVisible ? agentWidth : 0}px` }">
+  <main class="workspacePage" :inert="workspaceStore.projectLoadingVisible" :style="{ '--agentWidth': `${agentEnabled && canStartAgent && agentVisible ? agentWidth : 0}px` }">
     <canvasPanel
       :key="workspaceStore.project?.directory"
       v-model:selectedTool="selectedTool"
@@ -39,7 +39,7 @@
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="画布工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
-              <el-button class="toolButton addNodeButton" :disabled="!canvasPanelRef?.canvasInteractive || settingsVisible" aria-label="添加节点" aria-haspopup="menu" @click="canvasPanelRef?.addNodeAtPointer()">
+              <el-button class="toolButton addNodeButton" :disabled="!canvasPanelRef?.nodeMenuReady || settingsVisible" aria-label="添加节点" aria-haspopup="menu" @click="canvasPanelRef?.addNodeAtPointer()">
                 <icon-plus :size="18" aria-hidden="true" />
               </el-button>
             </el-tooltip>
@@ -198,10 +198,10 @@ function showContact(type: "community" | "business") {
 }
 const canvasPanelRef = ref<InstanceType<typeof canvasPanel>>();
 const canStartAgent = ref(false);
-watch(() => {
-  const panel = canvasPanelRef.value;
-  return panel?.canvasInteractive || (panel?.canvasListReady && !panel.canvasId);
-}, ready => { if (ready) canStartAgent.value = true; }, { immediate: true, flush: "post" });
+// ACT: 助手在画布数据初始化后即可显示，节点组件继续独立加载。
+watch(() => canvasPanelRef.value?.canvasListReady, ready => {
+  if (ready) canStartAgent.value = true;
+}, { immediate: true, flush: "post" });
 watch(() => canvasPanelRef.value?.canvasListReady, ready => {
   workspaceStore.projectLoading = !ready;
 }, { immediate: true });

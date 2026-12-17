@@ -115,8 +115,11 @@ import {
   IconLayoutGrid,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], disabled = false, pasteNode, uploadFiles, canUndo = false, canRedo = false, selectionBusy = false, batchHistory } = defineProps<{
+const { remoteNodes = [], availableNodes, prepareNode, canvasInteractive, disabled = false, pasteNode, uploadFiles, canUndo = false, canRedo = false, selectionBusy = false, batchHistory } = defineProps<{
   remoteNodes?: { type: string; label: string }[];
+  availableNodes: { type: string; label: string }[];
+  prepareNode: (type: string) => Promise<boolean>;
+  canvasInteractive: boolean;
   disabled?: boolean;
   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
   uploadFiles?: (position: { x: number; y: number }) => void;
@@ -140,6 +143,7 @@ const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const flow = useVueFlow();
 const { addNodes, screenToFlowCoordinate, onPaneContextMenu, onSelectionContextMenu, onPaneClick, onMoveStart } = flow;
 let nodePosition = { x: 0, y: 0 };
+let selectedMenuAnchor: typeof menuAnchor.value | undefined;
 type DraggedHandle = { node: GraphNode; id: string; type: HandleType; start: ConnectingHandle };
 const pendingHandle = shallowRef<DraggedHandle>();
 const pendingGroup = shallowRef<GraphNode[]>([]);
@@ -155,7 +159,8 @@ const canArrangeSelection = computed(() => {
       && Number.isFinite(node.dimensions.height) && node.dimensions.height > 0);
 });
 const filteredNodes = computed(() => {
-  const nodes = remoteNodes.map(node => ({
+  const options = pendingGroup.value.length || pendingHandle.value ? availableNodes : remoteNodes;
+  const nodes = options.map(node => ({
     ...node,
     icon: (flow.nodeTypes?.value?.[node.type] as { icon?: Component } | undefined)?.icon ?? IconBox,
   }));
@@ -239,17 +244,18 @@ flow.onConnectEnd((event) => {
 async function openMenu(event: MouseEvent | TouchEvent, nodesOnly = false, selection: GraphNode[] = [], handle?: DraggedHandle, group: GraphNode[] = []) {
   event.preventDefault();
   event.stopPropagation();
-  if (disabled) return;
+  const needsComponents = !!(selection.length || handle || group.length);
+  if (disabled || (needsComponents && !canvasInteractive)) return;
   emit("history");
   menu.value?.handleClose();
   clearConnection();
   await nextTick();
-  if (disabled || !menu.value || (handle && flow.findNode(handle.node.id) !== handle.node)) return;
+  if (disabled || !menu.value || (needsComponents && !canvasInteractive) || (handle && flow.findNode(handle.node.id) !== handle.node)) return;
   pendingHandle.value = handle;
   pendingGroup.value = group;
-  directNodes.value = nodesOnly;
+  directNodes.value = nodesOnly || !canvasInteractive;
   selectedNodes.value = [...selection];
-  menuLevel.value = selection.length ? "selection" : nodesOnly ? "nodes" : "actions";
+  menuLevel.value = selection.length ? "selection" : directNodes.value ? "nodes" : "actions";
   const point = "changedTouches" in event ? event.changedTouches[0] : event;
   if (!point) return;
   const { clientX, clientY } = point;
@@ -309,18 +315,30 @@ async function handleCommand(command: unknown) {
     else emit("redo");
     return;
   }
-  if (batchHistory) {
-    try {
-      await batchHistory(() => runCommand(command));
-    } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : "画布操作失败");
+  const node = !pendingHandle.value && !pendingGroup.value.length
+    ? remoteNodes.find(option => option.type === command) : undefined;
+  const position = { ...nodePosition };
+  let loading: ReturnType<typeof ElMessage.info> | undefined;
+  try {
+    if (node) {
+      if (menuVisible.value) {
+        if (selectedMenuAnchor === menuAnchor.value) return;
+        selectedMenuAnchor = menuAnchor.value;
+      }
+      menu.value?.handleClose();
+      if (!availableNodes.some(option => option.type === node.type)) loading = ElMessage.info({ message: `正在加载${node.label}…`, duration: 0 });
+      if (!await prepareNode(node.type) || disabled) return;
     }
-    return;
+    if (batchHistory) await batchHistory(() => runCommand(command, position, node));
+    else await runCommand(command, position, node);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "画布操作失败");
+  } finally {
+    loading?.close();
   }
-  await runCommand(command);
 }
 
-async function runCommand(command: unknown) {
+async function runCommand(command: unknown, position: { x: number; y: number }, prepared?: { type: string; label: string }) {
   if (command === "horizontal" || command === "vertical" || command === "grid") {
     if (!canArrangeSelection.value) return;
     arrangeSelection(flow, selectedNodes.value, command);
@@ -331,7 +349,7 @@ async function runCommand(command: unknown) {
     if (!pasteNode || pasting.value) return;
     pasting.value = true;
     try {
-      if (await pasteNode({ ...nodePosition })) menu.value?.handleClose();
+      if (await pasteNode(position)) menu.value?.handleClose();
     } finally {
       pasting.value = false;
     }
@@ -341,20 +359,20 @@ async function runCommand(command: unknown) {
     await deleteSelection();
     return;
   }
-  const node = filteredNodes.value.find((option) => option.type === command);
+  const node = prepared ?? filteredNodes.value.find(option => option.type === command);
   if (!node) return;
-  const handle = pendingHandle.value;
-  const group = pendingGroup.value;
+  const handle = prepared ? undefined : pendingHandle.value;
+  const group = prepared ? [] : pendingGroup.value;
   if (handle && flow.findNode(handle.node.id) !== handle.node) return;
   if (group.some(source => flow.findNode(source.id) !== source)) return;
   const id = crypto.randomUUID();
-  addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label: node.label } });
+  addNodes({ id, type: node.type, position, data: { label: node.label } });
   if (!handle && !group.length) {
     flow.removeSelectedElements();
     flow.nodesSelectionActive.value = false;
     const created = flow.findNode(id);
     if (created) flow.addSelectedNodes([created]);
-    return menu.value?.handleClose();
+    return;
   }
   // ACT: 远端节点挂载后才注册端口，沿用画布工具的 nextTick 等待方式。
   await nextTick();
