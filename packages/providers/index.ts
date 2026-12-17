@@ -1,10 +1,13 @@
 /// <reference path="./types.d.ts" />
 
 import deepSeek from "./src/language/deepSeek";
+import openRouter from "./src/language/openRouter";
+import toApisLanguage from "./src/language/toApis";
 import apiMart from "./src/media/apiMart";
 import metaso from "./src/media/metaso";
 import compshare from "./src/media/compshare";
 import openaiImage from "./src/media/openaiImage";
+import openRouterImage from "./src/media/openRouterImage";
 import minimaxH3 from "./src/media/minimaxH3";
 import toApis from "./src/media/toApis";
 import volcengineTts from "./src/media/volcengineTts";
@@ -23,8 +26,8 @@ export type ProviderTaskData = Parameters<NonNullable<ProviderContext["saveTaskD
 export type AudioConvertOptions = Parameters<ProviderTools["audio"]["convert"]>[1];
 export type { FfmpegFactory, FfmpegCommand } from "@toonflow/ffmpeg/types";
 
-export const languageProviders = [deepSeek] as const;
-export const mediaProviders = [apiMart, metaso, compshare, openaiImage, minimaxH3, toApis, aliyunTts, openRouterTts, volcengineTts, volcengineSeedTts, volcengine] as const;
+export const languageProviders = [deepSeek, openRouter, toApisLanguage] as const;
+export const mediaProviders = [apiMart, metaso, compshare, openaiImage, openRouterImage, minimaxH3, toApis, aliyunTts, openRouterTts, volcengineTts, volcengineSeedTts, volcengine] as const;
 
 const imageReferenceLimits = new Map<string, ReadonlyMap<string, number>>([
   ["aliyun", new Map([
