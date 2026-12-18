@@ -63,6 +63,14 @@ type MediaGenerationTask = {
 };
 const notSubmittedFailures = new WeakSet<object>();
 
+function logMediaTiming(taskId: string | undefined, providerId: string, phase: "materialPreparation" | "resultTransfer", startedAt: number,
+  outcome: "success" | "error" | "aborted") {
+  if (!taskId) return;
+  try {
+    console.info(JSON.stringify({ category: "canvas_media_timing", taskId, providerId, phase, durationMs: Date.now() - startedAt, outcome }));
+  } catch { /* 日志故障不能改变任务状态或计费行为 */ }
+}
+
 export function isMediaNotSubmitted(cause: unknown) {
   return !!cause && typeof cause === "object" && notSubmittedFailures.has(cause);
 }
@@ -475,6 +483,8 @@ async function executeMedia(
   }
   if (mediaType === "audio" && !audioProbeReady) await prepareWorkspaceFfmpeg(signal);
   let finish = () => {};
+  let timingProviderId = request.providerId;
+  let transferStartedAt: number | undefined;
   const resumeAssets = async () => {
     const resumeActor = task?.actor ?? currentIdentity();
     const needsOwnerCheck = mediaType === "video" && resumeActor?.role === "user" && request.videos?.some(item => /^assets\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/video\.mp4$/.test(item.path));
@@ -483,6 +493,7 @@ async function executeMedia(
       if (needsOwnerCheck && resumeActor?.role === "user") await assertActiveTrimOwner(resumeActor.id);
     };
     const { provider } = await configuredProvider(request, mediaType, signal, directory, data => task!.save({ providerData: data }), true, modelRouteCipher, task?.actor, task?.legacyTaskOwnerId, beforeResumeNetwork);
+    timingProviderId = provider.id;
     if (!checkpoint?.providerData || !provider.resumeTask) invalid("该任务没有可恢复的供应商凭据，不能重新提交生成");
     requireGenerationMode(task);
     finish();
@@ -504,6 +515,7 @@ async function executeMedia(
       const { provider, request: upstreamRequest } = await configuredProvider(request, mediaType, signal, directory,
         task ? data => task.save({ providerData: data }) : undefined, false, modelRouteCipher, task?.actor, task?.legacyTaskOwnerId,
         async () => { await task?.beforeNetwork?.(); await beforeManagedNetwork?.(); }, task?.onWanSubmit, task?.taskId);
+      timingProviderId = provider.id;
       if (mediaType === "video" && !request.prompt.trim()
         && (provider.id !== openRouterVideoProviderId || provider.models.find(model => model.id === upstreamRequest.modelId)?.requirePrompt !== false)) {
         invalid("请输入生成提示词");
@@ -519,6 +531,8 @@ async function executeMedia(
       const uploadedVideoHashes = new Map<string, string>();
       const submit = async (reader: (cwd: string, reference: MediaReference, type: string, signal?: AbortSignal) => Promise<MediaInput>, afterPrepare?: () => void) => {
         let prepared: Awaited<ReturnType<typeof prepareRequest<MediaInput>>>;
+        const preparationStartedAt = Date.now();
+        let preparationSucceeded = false;
         try {
           prepared = await prepareRequest(directory, mediaType, upstreamRequest, async (cwd, reference, type, active) => {
             const input = await reader(cwd, reference, type, active);
@@ -527,7 +541,14 @@ async function executeMedia(
             return input;
           }, signal);
           if (videoHashes) assertVideoHashes("videos" in prepared ? prepared.videos : undefined, videoHashes, uploadedVideoHashes);
-        } finally { afterPrepare?.(); }
+          preparationSucceeded = true;
+        } finally {
+          afterPrepare?.();
+          if (["openaiImage", minimaxH3ProviderId].includes(provider.id)) {
+            logMediaTiming(task?.taskId, provider.id, "materialPreparation", preparationStartedAt,
+              signal?.aborted ? "aborted" : preparationSucceeded ? "success" : "error");
+          }
+        }
         const { type, ...parameters } = prepared;
         signal?.throwIfAborted();
         requireGenerationMode(task);
@@ -681,6 +702,7 @@ async function executeMedia(
     // ACT: 只持久化下载地址；二进制直接落盘，避免把大媒体复制进任务 JSON。未落盘部分由 resumeTask 重新取回。
     await task?.save({ assetCount: assets.length, assets: resumableAssets(assets, mediaType) });
     const validateUrl = checkpoint?.providerData?.kind === minimaxH3ProviderId ? minimaxH3VideoUrl : undefined;
+    transferStartedAt = Date.now();
     let refreshed = false;
     for (let index = 0; index < assets.length; index++) {
       signal?.throwIfAborted();
@@ -732,8 +754,12 @@ async function executeMedia(
       result.push(outputFile);
     }
     signal?.throwIfAborted();
+    logMediaTiming(task?.taskId, timingProviderId, "resultTransfer", transferStartedAt, "success");
     return result;
   } catch (err) {
+    if (transferStartedAt !== undefined) {
+      logMediaTiming(task?.taskId, timingProviderId, "resultTransfer", transferStartedAt, signal?.aborted ? "aborted" : "error");
+    }
     // ACT: 只回滚本次创建的文件，保留目录中已有的节点资源。
     if (!task && !modelRouteCipher) await Promise.all(written.map(path => unlink(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; })));
     throw err;
