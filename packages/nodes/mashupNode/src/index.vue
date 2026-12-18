@@ -1,14 +1,18 @@
 <template>
-  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :style="state.mode === 'product' ? { width: '396px' } : undefined" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="downloadName">
+  <nodeSkeleton v-bind="nodeProps" class="mashupNode" :style="state.mode === 'product' ? { width: '350px' } : undefined" :topVisible="node.selected" :fullscreenVisible="false" :downloadUrl="preview" :downloadName="downloadName">
     <div class="mashupContent nodrag nopan nowheel" @pointerdown.stop @dblclick.stop @keydown.stop>
-      <label>工作方式
+      <label v-if="!card && !layout.expanded">工作方式
         <select v-model="state.mode" :disabled="busy">
           <option value="classic">原组合混剪</option>
           <option value="product">商品素材工作台</option>
         </select>
       </label>
-      <productWorkbench v-if="state.mode === 'product'" v-model="state.productWorkbench" :directory="getPersistence?.()?.directory" :nodeId="id" :connectedVideos="connectedVideos"
-        :disabled="busy" @save="void getPersistence?.()?.save()" />
+      <template v-if="card || state.mode === 'product'">
+        <productWorkbench v-if="owner?.productWorkbench && owner.layout && owner.mode === 'product'" :modelValue="owner.productWorkbench"
+          :layout="owner.layout" :card="card" :directory="getPersistence?.()?.directory" :nodeId="card?.owner ?? id"
+          :connectedVideos="connectedVideos" :disabled="busy" @save="void getPersistence?.()?.save()" />
+        <p v-else>找不到上传节点，请恢复原节点或重新展开工作流。</p>
+      </template>
       <template v-else>
       <p class="hint">最多 15 组，按组顺序拼接并导出 1080P，横竖屏跟随每条成片的第一段，各段画面等比缩放。支持 AAC 原声和无声片段混用。</p>
       <fieldset :disabled="busy">
@@ -77,6 +81,8 @@
 </template>
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watchEffect } from "vue";
+import { useVueFlow } from "@vue-flow/core";
+import type { Card, Layout } from "./productFlow";
 import { IconMovie } from "@tabler/icons-vue";
 import { ElMessageBox } from "element-plus";
 import { nodeSkeleton, uploadNodeFile, useNode, useNodeInputs, type NodeHandle, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
@@ -100,11 +106,16 @@ defineOptions({
 });
 const outputResolution = "1080p";
 type Batch = { start?: number; key: string; target: number; results: (MashupClip | null)[]; previewOnly?: boolean; resolution?: typeof outputResolution };
-type MashupState = { mode?: "classic" | "product"; order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch; productWorkbench: ProductWorkbenchState };
+type MashupState = { layout?: Layout; mode?: "classic" | "product"; order?: "balanced" | "ordered"; groups: MashupGroup[]; limit: number | ""; selectedIndex?: number; batch?: Batch; productWorkbench: ProductWorkbenchState };
 const { id, node, nodeProps, files, outputs, handles, nodeEvent } = useNode({ label: "批量混剪" });
-const persisted = node.data as typeof node.data & { mashup?: MashupState };
+const persisted = node.data as typeof node.data & { productCard?: Card; mashup?: MashupState };
 persisted.mashup ??= { mode: "product", order: "balanced", groups: groupNames.slice(0, 2).map(name => ({ name, clips: [] })), limit: "", productWorkbench: createProductWorkbench() };
 const state = persisted.mashup;
+const card = persisted.productCard;
+const { findNode } = useVueFlow();
+state.layout ??= { focus: {} };
+const layout = state.layout;
+const owner = computed<MashupState | undefined>(() => card ? findNode(card.owner)?.data.mashup : state);
 state.mode ??= "classic";
 state.productWorkbench ??= createProductWorkbench();
 state.productWorkbench.materials ??= [];
@@ -141,13 +152,20 @@ const preview = files.useFileUrl(previewFile, showError);
 const downloadName = computed(() => state.mode === "product" && productBatch.value?.output ? "商品混剪成片.mp4" : selected.value?.name);
 watchEffect(() => {
   const inputs: NodeHandle[] = state.groups.map(group => ({ id: group.port!, type: "target", dataType: "VIDEO", label: group.name }));
-  handles.value = [...inputs,
+  const next: NodeHandle = { id: "next", type: "source", dataType: "MASHUP_FLOW", label: "下游" };
+  if (card) {
+    handles.value = [{ id: "previous", type: "target", dataType: "MASHUP_FLOW", label: "上游" }];
+    if (card.stage !== "render") handles.value.push(next);
+    else handles.value.push({ id: "video", type: "source", dataType: "VIDEO", label: "当前成片" });
+    return;
+  }
+  handles.value = [...inputs, ...(state.mode === "product" ? [next] : []),
     { id: "video", type: "source", dataType: "VIDEO", label: "当前成片" },
     { id: "videos", type: "source", dataType: "VIDEO_BATCH", label: "整批成片" },
   ];
 });
 watchEffect(() => {
-  const productOutput = state.mode === "product" ? productBatch.value?.output : undefined;
+  const productOutput = card?.stage === "render" ? owner.value?.productWorkbench.batch?.output : state.mode === "product" ? productBatch.value?.output : undefined;
   outputs.value.video = productOutput ? { dataType: "VIDEO", value: { url: productOutput.path, mimeType: productOutput.mimeType } }
     : state.mode === "classic" && selected.value ? { dataType: "VIDEO", value: { url: selected.value.url, mimeType: selected.value.mimeType } } : undefined;
 });
