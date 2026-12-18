@@ -1,23 +1,14 @@
 <template>
-  <section class="productWorkbench" aria-label="商品混剪工作台">
-    <nav aria-label="混剪步骤">
-      <button
-        v-for="(title, i) in steps"
-        :key="title"
-        type="button"
-        :aria-current="step === i ? 'step' : undefined"
-        :disabled="busy || (i > 0 && !items.length && !(i === 3 && batches.length))"
-        @click="go(i)">
-        {{ i + 1 }} {{ title }}
-      </button>
-    </nav>
+  <section class="productWorkbench" :class="{ compact: card?.group }" aria-label="商品混剪工作台">
+    <h3 class="stage" :class="card?.stage">
+      {{ heading }}
+      <button v-if="card" @click="overview()">全览</button>
+    </h3>
     <div class="body" ref="panel">
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="status" role="status">{{ status }}</p>
       <fieldset :disabled="busy || disabled">
-        <template v-if="step === 0">
-          <h3>收集一个商品的素材</h3>
-          <p>先整理原片，再核对口播、选择方案，最后生成视频。</p>
+        <template v-if="!card">
           <label>
             商品名
             <input
@@ -25,52 +16,63 @@
               placeholder="例如 消毒片"
               maxlength="120"
               aria-label="混剪商品"
-              @keydown.enter.prevent="loadClips" />
+              @keydown.enter.prevent="loadClips()" />
           </label>
           <p v-if="!directory">请先打开并保存一个画布项目。</p>
-          <template v-else-if="state.productId">
+          <template v-else>
             <div class="row">
-              <button class="primary" @click="picker?.click()">上传并提取口播</button>
+              <button class="primary" :disabled="!state.productId" @click="picker?.click()">上传并提取口播</button>
               <input type="file" ref="picker" hidden accept="video/*" multiple @change="uploadSources" />
-              <button @click="loadClips">读取商品素材</button>
-              <button v-if="connectedVideos.length" @click="importConnected">接入画布视频（{{ connectedVideos.length }}）</button>
+              <button :disabled="!state.productId" @click="loadClips()">读取商品素材</button>
+              <button v-if="connectedVideos.length && state.productId" @click="importConnected">
+                接入画布视频（{{ connectedVideos.length }}）
+              </button>
             </div>
-            <p v-if="!items.length">读取当前项目中同名商品的素材，也可以从电脑选视频或连接画布视频。</p>
+            <p v-if="!state.productId">先填写商品名，再上传原片。按分组自动展开素材与预审卡。</p>
+            <p v-else-if="!items.length">读取当前项目中同名商品的素材，也可以从电脑选视频或连接画布视频。</p>
             <template v-else>
               <strong>{{ items.length }} 段 · {{ groups.length }} 组 · {{ duplicateCount }} 段重复</strong>
-              <p>有口播 {{ spokenCount }} 段，{{ riskCount }} 段含待核实表述。点分组试听，重复片段只推荐一次。</p>
-              <div class="groups">
-                <button v-for="g in groups" :key="g.name" @click="openClip(g.first, g.name)">
-                  {{ g.name }}
-                  <b>{{ g.count }}</b>
+              <p>有口播 {{ spokenCount }} 段，{{ riskCount }} 段含待核实表述。在素材卡试听，重复片段只推荐一次。</p>
+              <button class="primary" @click="expand">{{ layout.expanded ? "查看整个工作流" : "按分组展开工作流" }}</button>
+              <div v-if="layout.expanded" class="row">
+                <button v-for="g in groups" :key="g" @click="locate(g)">
+                  {{ g }} · {{ items.filter((c) => groupOf(c) === g).length }}
                 </button>
               </div>
-              <button class="primary" @click="openClip(nextReview)">下一步 · 预审口播</button>
+              <button v-if="layout.expanded" @click="syncFlow">补齐缺失卡片</button>
               <button v-if="items.length > spokenCount" @click="extractMissing">补提缺失的口播</button>
             </template>
           </template>
-          <p v-else>填入商品名，再上传原片或读取项目里已保存的素材。</p>
         </template>
-        <template v-else-if="step === 1">
-          <h3>试听和预审 · 已确认 {{ approved }} / {{ items.length }}</h3>
-          <select v-model="filter" aria-label="按组查看" @change="focusId = ''">
-            <option value="">全部分组</option>
-            <option v-for="g in groups" :key="g.name" :value="g.name">{{ g.name }}（{{ g.count }}）</option>
-          </select>
+        <template v-else-if="card.stage === 'source'">
+          <strong>{{ card.group }} · {{ filtered.length }} 段</strong>
+          <p v-if="!filtered.length">素材已移到其他组。</p>
+          <video
+            v-if="previewUrl"
+            :key="previewKey"
+            :src="previewUrl"
+            controls
+            playsinline
+            preload="none"
+            @loadedmetadata="startPreview"
+            @timeupdate="limitPreview" />
+          <button v-if="focus" @click="inspect(focus)">定位这段的口播预审 →</button>
+          <div class="clipList">
+            <button v-for="(c, i) in filtered" :key="c.id" :class="{ current: focus?.id === c.id }" @click="focusId = c.id">
+              {{ i + 1 }}　{{ c.description }} · {{ ((c.endMs - c.startMs) / 1000).toFixed(1) }} 秒 {{ ready(c) ? "✓" : "" }}
+            </button>
+          </div>
+        </template>
+        <template v-else-if="card.stage === 'review'">
+          <strong>
+            {{ card.group }} · 已确认 {{ filtered.filter(ready).length }} / {{ filtered.length }} ·
+            {{ filtered.filter((c) => !ready(c) && risks(c.spokenCopy).length).length }} 段需核实
+          </strong>
+          <p v-if="!filtered.length">本组暂无片段</p>
           <select :value="focus?.id" aria-label="选择片段" @change="focusId = ($event.target as HTMLSelectElement).value">
             <option v-for="c in filtered" :key="c.id" :value="c.id">{{ ready(c) ? "✓ " : "" }}{{ c.description }}</option>
           </select>
           <template v-if="focus && edit">
-            <video
-              v-if="previewUrl"
-              :key="previewKey"
-              :src="previewUrl"
-              controls
-              playsinline
-              preload="metadata"
-              @loadedmetadata="startPreview"
-              @timeupdate="limitPreview" />
-            <p v-if="!previewUrl && !error">正在打开原片…</p>
             <div class="row">
               <button :disabled="at <= 0" @click="focusId = filtered[at - 1]!.id">上一段</button>
               <span>{{ at + 1 }} / {{ filtered.length }}</span>
@@ -83,16 +85,12 @@
             <label>
               分组
               <input
-                v-model.trim="edit.group"
+                :value="edit.group"
                 aria-label="素材分组"
                 placeholder="开头、卖点名称或结尾"
                 maxlength="20"
-                @input="
-                  invalidate(focus);
-                  filter = '';
-                " />
+                @change="regroup(focus, ($event.target as HTMLInputElement).value)" />
             </label>
-            <p>首尾命名为「开头」「结尾」，中间按卖点分组。</p>
             <label>
               口播文案
               <textarea
@@ -114,20 +112,29 @@
                 placeholder="填写能核对的资料和适用条件"
                 @input="invalidate(focus)"></textarea>
             </label>
-            <p>只检查文案常见风险，改字不会改变原声。请听完再确认。</p>
+            <p>改字不会改变原声。请听完再确认。</p>
             <button :disabled="!canApprove || ready(focus)" @click="approve(focus)">{{ ready(focus) ? "已预审" : "确认这段口播" }}</button>
           </template>
-          <button class="primary" @click="go(2)">{{ returnPlan ? "返回测试方案" : "下一步 · 看测试方案" }}</button>
         </template>
-        <template v-else-if="step === 2">
-          <h3>先小批比较 · 选择一条方案</h3>
-          <p>每组取一段，优先用已确认的口播。往下看完整文案，复核选中的片段后再冻结。</p>
-          <div class="row">
-            <button v-for="plan in plans" :key="plan.title" @click="choose(plan.clips)">{{ plan.title }}</button>
-          </div>
-          <p v-if="!plans.length">缺少{{ missingRoles }}，请回第 2 步补充分组、启用片段或填写口播。</p>
-          <p v-if="chosen">{{ chosen.why }}</p>
-          <template v-if="selected.length">
+        <template v-else-if="card.stage === 'plan'">
+          <template v-if="proposal">
+            <strong>{{ proposal.title }}</strong>
+            <p>{{ proposal.why }}</p>
+            <template v-if="!editing">
+              <button v-for="c in proposal.clips" :key="c.id" @click="inspect(c)">
+                {{ c.group }} · {{ c.description }} {{ ready(c) ? "✓" : "待确认" }}
+              </button>
+              <button class="primary" @click="choose(proposal.clips)">选用并调整方案</button>
+            </template>
+          </template>
+          <p v-else-if="!plans.length">还缺{{ missingRoles }}。请在左侧预审卡补充分组和口播。</p>
+          <p v-else>当前素材不足以提供更多不同组合。</p>
+          <template v-if="editing">
+            <strong>已选方案 · {{ selected.length }} 段</strong>
+            <button v-if="proposal" @click="choose(proposal.clips)">恢复推荐组合</button>
+            <p v-if="candidateError" class="warn">{{ candidateError }}</p>
+            <button v-if="unreviewed" @click="inspect(unreviewed)">定位待确认的片段</button>
+            <button v-else class="primary" :disabled="!!candidateError" @click="confirmBatch">确认并冻结方案</button>
             <div v-for="(c, i) in selected" :key="c.id" class="segment">
               <strong>{{ i + 1 }} · {{ c.group }}</strong>
               <select
@@ -148,14 +155,9 @@
             </select>
             <strong>完整口播 · {{ (duration / 1000).toFixed(1) }} 秒</strong>
             <div>{{ selected.map((c) => c.spokenCopy).join(" ") }}</div>
-            <p v-if="candidateError" class="warn">{{ candidateError }}</p>
-            <button v-if="unreviewed" @click="inspect(unreviewed)">复核下一段</button>
-            <button class="primary" :disabled="!!candidateError" @click="confirmBatch">确认方案并冻结 {{ selected.length }} 段</button>
           </template>
-          <button @click="go(1)">返回预审</button>
         </template>
         <template v-else>
-          <h3>生产与下载</h3>
           <template v-if="activeBatch">
             <select
               v-if="batches.length > 1"
@@ -176,15 +178,15 @@
               <a :href="outputUrl" download>下载成片</a>
             </template>
           </template>
-          <p v-else>还没有已确认的方案。先在第 3 步选片并冻结组合。</p>
-          <button @click="go(2)">返回选方案</button>
-          <button @click="go(0)">继续添加素材</button>
+          <p v-else>还没有已确认的方案。先在左侧方案卡选片并冻结组合。</p>
+          <button @click="overview()">查看整个工作流</button>
         </template>
       </fieldset>
     </div>
   </section>
 </template>
 <script setup lang="ts">
+import { useProductFlow, groupOf, type Card, type Layout } from "./productFlow";
 import { computed, onScopeDispose, ref, watch } from "vue";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
 import { z } from "@toonflow/nodes-scaffold/runtime";
@@ -202,47 +204,43 @@ import {
   type ProductWorkbenchState,
 } from "./productWorkbench";
 
-const props = defineProps<{ directory?: string; nodeId: string; disabled?: boolean; connectedVideos: NodeMediaValue[] }>();
+const props = defineProps<{
+  card?: Card;
+  layout: Layout;
+  directory?: string;
+  nodeId: string;
+  disabled?: boolean;
+  connectedVideos: NodeMediaValue[];
+}>();
 const state = defineModel<ProductWorkbenchState>({ required: true });
 const emit = defineEmits<{ save: [] }>();
 const { getWorkspaceFiles, uploadFile, useFileUrl } = useNodeFiles();
-const indexedClips = ref<ProductClip[]>([]);
-const clips = computed(() => {
-  const merged = new Map(
-    state.value.materials.filter((clip) => clip.productId === state.value.productId.trim()).map((clip) => [clip.id, clip]),
-  );
-  for (const clip of indexedClips.value) merged.set(clip.id, clip);
-  return [...merged.values()];
-});
+const clips = computed(() => state.value.materials.filter((c) => c.productId === state.value.productId.trim()));
 const busy = ref(false);
 const status = ref("");
 const error = ref("");
 let request: AbortController | undefined;
-const steps = ["素材", "预审", "方案", "生产"];
-const step = ref(0);
+const { sync, overview, children, show } = useProductFlow(props.nodeId);
+const heading = computed(() =>
+  props.card
+    ? { source: "02　原片素材", review: "03　口播预审", plan: "04　试剪方案", render: "05　生产与下载" }[props.card.stage]
+    : "01　上传原片",
+);
 const panel = ref<HTMLElement>();
 const picker = ref<HTMLInputElement>();
-const focusId = ref("");
-const filter = ref("");
-const batchId = ref("");
-const returnPlan = ref(false);
-const items = computed(() => clips.value.map((c) => ({ ...c, ...review(c) })));
-const groups = computed(() => {
-  const result = new Map<string, { name: string; first: ReviewedClip; count: number }>();
-  for (const c of items.value) {
-    const name = c.group || "待分组";
-    const g = result.get(name);
-    if (g) g.count++;
-    else result.set(name, { name, first: c, count: 1 });
-  }
-  return [...result.values()];
+const focusId = computed({
+  get: () => props.layout.focus["group:" + props.card?.group] ?? "",
+  set: (value: string) => {
+    props.layout.focus["group:" + props.card?.group] = value;
+  },
 });
+const batchId = ref("");
+const items = computed(() => clips.value.map((c) => ({ ...c, ...review(c) })));
+const groups = computed(() => [...new Set(items.value.map(groupOf))]);
 const duplicateCount = computed(() => items.value.length - new Set(items.value.map(fingerprint)).size);
 const spokenCount = computed(() => items.value.filter((c) => c.spokenCopy.trim()).length);
 const riskCount = computed(() => items.value.filter((c) => c.enabled && !ready(c) && risks(c.spokenCopy).length).length);
-const approved = computed(() => items.value.filter(ready).length);
-const nextReview = computed(() => items.value.find((c) => c.enabled && !ready(c)) ?? items.value[0]);
-const filtered = computed(() => items.value.filter((c) => !filter.value || (c.group || "待分组") === filter.value));
+const filtered = computed(() => items.value.filter((c) => groupOf(c) === props.card?.group));
 const focus = computed(() => filtered.value.find((c) => c.id === focusId.value) ?? filtered.value[0]);
 const at = computed(() => filtered.value.findIndex((c) => c.id === focus.value?.id));
 const edit = computed(() => (focus.value ? review(focus.value) : undefined));
@@ -272,8 +270,12 @@ const missingRoles = computed(
 );
 const plans = computed(() => testPlans(pool.value));
 const selected = computed(() => state.value.selectedIds.flatMap((id) => items.value.filter((c) => c.id === id)));
-const chosen = computed(() =>
+const matching = computed(() =>
   plans.value.find((p) => p.clips.length === selected.value.length && p.clips.every((c, i) => c.id === selected.value[i]?.id)),
+);
+const proposal = computed(() => plans.value[props.card?.slot ?? 0]);
+const editing = computed(
+  () => selected.value.length > 0 && props.card?.slot === (props.layout.selectedPlan ?? Math.max(0, plans.value.indexOf(matching.value!))),
 );
 const duration = computed(() => selected.value.reduce((sum, c) => sum + c.endMs - c.startMs, 0));
 const unreviewed = computed(() => selected.value.find((c) => !ready(c)));
@@ -293,38 +295,84 @@ const batches = computed(() =>
   [state.value.batch, ...(state.value.history ?? [])].filter((b): b is ProductBatch => !!b && b.productId === state.value.productId.trim()),
 );
 const activeBatch = computed(() => batches.value.find((b) => b.id === batchId.value) ?? batches.value[0]);
+watch(
+  () => state.value.batch?.id,
+  () => {
+    batchId.value = "";
+  },
+);
 const outputUrl = useFileUrl(
-  computed(() => (activeBatch.value?.output ? { url: activeBatch.value.output.path, mimeType: "video/mp4" } : undefined)),
+  computed(() =>
+    props.card?.stage === "render" && activeBatch.value?.output ? { url: activeBatch.value.output.path, mimeType: "video/mp4" } : undefined,
+  ),
   showError,
 );
-const previewPath = computed(() => (step.value === 1 ? focus.value?.sourcePath : undefined));
+const previewPath = computed(() => (props.card?.stage === "source" ? focus.value?.sourcePath : undefined));
 const previewUrl = useFileUrl(
   computed(() => (previewPath.value ? { url: previewPath.value, mimeType: "video/mp4" } : undefined)),
   showError,
 );
 const previewKey = computed(() => focus.value?.id);
-function go(i: number) {
-  if (i === 0 || i === 3) returnPlan.value = false;
-  step.value = i;
-  error.value = "";
-  status.value = "";
-  if (i === 1 && focus.value) focusId.value = focus.value.id;
-  if (i === 2 && (!selected.value.length || selected.value.length !== state.value.selectedIds.length) && plans.value[0])
-    choose(plans.value[0].clips);
-  if (panel.value) panel.value.scrollTop = 0;
+function syncFlow() {
+  if (!props.layout.expanded) return;
+  const proposals = plans.value.map((p) => p.clips);
+  if (selected.value.length) proposals[props.layout.selectedPlan ?? Math.max(0, plans.value.indexOf(matching.value!))] = selected.value;
+  sync(
+    groups.value,
+    Array.from(proposals, (p) => p ?? []),
+  );
 }
-function openClip(c?: ReviewedClip, group = "") {
-  filter.value = group;
-  focusId.value = c?.id ?? "";
-  returnPlan.value = false;
-  go(1);
+let frameTimer: ReturnType<typeof setTimeout> | undefined;
+function expand() {
+  if (props.layout.expanded) {
+    syncFlow();
+    overview();
+    return;
+  }
+  props.layout.expanded = true;
+  syncFlow();
+  clearTimeout(frameTimer);
+  frameTimer = setTimeout(() => overview(false), 350);
+}
+watch(
+  () =>
+    props.card
+      ? null
+      : JSON.stringify([
+          groups.value,
+          plans.value.map((p) => p.clips.map(groupOf)),
+          selected.value.map(groupOf),
+          props.layout.selectedPlan,
+        ]),
+  () => {
+    if (groups.value.length) syncFlow();
+  },
+  { flush: "post", immediate: !props.card },
+);
+function regroup(c: ReviewedClip, value: string) {
+  const name = value.trim() || "待分组";
+  if (name === c.group) return;
+  review(c).group = name;
+  invalidate(c);
+  props.layout.focus["group:" + groupOf({ ...c, group: name })] = c.id;
+  syncFlow();
+  emit("save");
+}
+function locate(group: string) {
+  const n = children().find((n) => n.data.productCard.stage === "source" && n.data.productCard.group === group);
+  if (n) show(n.id);
 }
 function inspect(c: ReviewedClip) {
-  openClip(c);
-  returnPlan.value = true;
+  const group = groupOf(c);
+  props.layout.focus["group:" + group] = c.id;
+  const review = children().find((n) => n.data.productCard.stage === "review" && n.data.productCard.group === group);
+  if (review) show(review.id);
 }
 function choose(list: ReviewedClip[]) {
+  props.layout.selectedPlan = props.card?.slot;
   state.value.selectedIds = list.map((c) => c.id);
+  syncFlow();
+  if (panel.value) panel.value.scrollTop = 0;
 }
 function replacements(c: ReviewedClip) {
   return [c, ...pool.value.filter((x) => x.group === c.group && x.id !== c.id)];
@@ -334,26 +382,29 @@ function replace(i: number, id: string) {
 }
 function remove(i: number) {
   state.value.selectedIds.splice(i, 1);
+  syncFlow();
 }
 function insert(id: string) {
   if (id) state.value.selectedIds.splice(-1, 0, id);
+  syncFlow();
 }
 let timer: ReturnType<typeof setTimeout> | undefined;
 onScopeDispose(() => {
   request?.abort();
+  clearTimeout(frameTimer);
   clearTimeout(timer);
 });
 watch(
   () => state.value.productId,
   () => {
     request?.abort();
-    indexedClips.value = [];
-    state.value.selectedIds = [];
-    filter.value = "";
-    focusId.value = "";
+
+    if (!props.card) {
+      state.value.selectedIds = [];
+      props.layout.selectedPlan = undefined;
+    }
+
     batchId.value = "";
-    returnPlan.value = false;
-    go(0);
   },
   { flush: "sync" },
 );
@@ -361,7 +412,7 @@ watch(
   [() => state.value.productId, () => props.directory],
   () => {
     clearTimeout(timer);
-    if (state.value.productId && props.directory) timer = setTimeout(() => void loadClips(), 400);
+    if (!props.card && state.value.productId && props.directory) timer = setTimeout(() => void loadClips(true), 400);
   },
   { immediate: true },
 );
@@ -436,7 +487,7 @@ async function work(action: (signal: AbortSignal) => Promise<void>) {
   }
 }
 
-async function loadClips() {
+async function loadClips(automatic = false) {
   const productId = state.value.productId.trim();
   if (!props.directory || !productId) return;
   await work(async (signal) => {
@@ -461,7 +512,10 @@ async function loadClips() {
       { signal },
     );
     signal.throwIfAborted();
-    indexedClips.value = listing.clips.map((clip) => ({ ...clip, productId }));
+    const merged = new Map(state.value.materials.map((c) => [c.id, c]));
+    for (const clip of listing.clips) merged.set(clip.id, { ...clip, productId });
+    state.value.materials = [...merged.values()];
+    if (clips.value.length && !props.layout.expanded && !automatic) expand();
     state.value.selectedIds = state.value.selectedIds.filter((id) => clips.value.some((clip) => clip.id === id));
 
     status.value = listing.truncated
@@ -566,6 +620,7 @@ async function ingest(sources: ({ file: File; video?: never } | { video: NodeMed
         return clip;
       });
       state.value.materials.push(...additions.filter((c) => !state.value.materials.some((old) => old.id === c.id)));
+      if (!props.layout.expanded) expand();
       emit("save");
     }
 
@@ -577,7 +632,8 @@ function approve(clip: ProductClip) {
   const current = review(clip);
   if (!ready({ ...clip, ...current, status: "approved" })) return;
   current.status = "approved";
-  if (returnPlan.value) go(2);
+  syncFlow();
+
   emit("save");
 }
 
@@ -593,7 +649,8 @@ function confirmBatch() {
   if (state.value.batch) (state.value.history ??= []).unshift(state.value.batch);
   state.value.batch = batch;
   batchId.value = batch.id;
-  go(3);
+  const output = children().find((n) => n.data.productCard.stage === "render");
+  if (output) show(output.id);
   emit("save");
   status.value = "已冻结生产批次";
 }
@@ -632,34 +689,50 @@ async function renderBatch() {
   font-size: 13px;
   line-height: 1.5;
   color: var(--el-text-color-primary);
-  nav,
-  .groups,
   .row {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     align-items: center;
   }
-  nav {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 3px;
-    padding: 4px;
+  .stage {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    button {
+      font-size: 12px;
+      padding: 2px 8px;
+    }
+    padding: 8px 10px;
+    color: #458dec;
+    border-left: 3px solid currentColor;
     background: var(--el-fill-color-light);
-    border-radius: 10px;
     margin-bottom: 10px;
+    border-radius: 6px;
   }
-  nav button {
-    padding: 7px 1px;
-    border: 0;
-    font-size: 12px;
-    background: transparent;
+  .review {
+    color: #cf8b28;
   }
-  button[aria-current="step"] {
+  .plan {
+    color: #a07ceb;
+  }
+  .render {
+    color: #28ae88;
+  }
+  &.compact .body {
+    max-height: 303px;
+  }
+  .clipList button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .clipList {
+    display: grid;
+    gap: 5px;
+  }
+  .current {
+    border-color: var(--el-color-primary);
     color: var(--el-color-primary);
-    font-weight: 700;
-    background: var(--el-bg-color);
-    box-shadow: var(--el-box-shadow-lighter);
   }
   .body {
     max-height: min(610px, 65vh);
@@ -701,20 +774,6 @@ async function renderBatch() {
   [role="status"],
   [role="alert"] {
     margin-bottom: 7px;
-  }
-  .groups {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .groups button {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 5px;
-    text-align: left;
-  }
-  .groups b {
-    color: var(--el-color-primary);
   }
   video {
     width: 100%;
