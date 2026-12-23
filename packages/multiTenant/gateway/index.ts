@@ -405,7 +405,7 @@ export function createModelGateway<Upstreams extends ModelMap, Catalogs extends 
       try { result = await input.execute(chargeId); }
       catch (cause) {
         let settlement: ModelFinalization | undefined;
-        try { settlement = await finalize(chargeId, input.context.actor?.id, input.failure()); }
+        try { settlement = await finalize(chargeId, input.context.actor?.id, await input.failure()); }
         catch (error) { throw runFailure(error, { status: "held" }); }
         throw runFailure(cause, settlement);
       }
