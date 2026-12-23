@@ -743,6 +743,15 @@ test("the MiniMax H3 platform reconciles the 768P quote and holds funds when an 
       const directory = join(root, "workspace");
       await mkdir(directory);
       let submissions = 0;
+      const mediaTimings = [];
+      const originalInfo = console.info;
+      console.info = message => {
+        originalInfo(message);
+        try {
+          const entry = JSON.parse(String(message));
+          if (entry.category === "canvas_media_timing") mediaTimings.push(entry);
+        } catch {}
+      };
       globalThis.fetch = Object.assign(async (input, init) => {
         assert.equal(String(input), "https://api.minimax.cn/v2/video_generation");
         assert.equal(init.method, "POST");
@@ -764,6 +773,11 @@ test("the MiniMax H3 platform reconciles the 768P quote and holds funds when an 
       assert.equal(abandoned.resumable, false);
       assert.equal((await tasks.start(directory, taskId, "video", taskRequest, {}, owner)).state, "cancelled");
       assert.equal(submissions, 1);
+      assert.ok(mediaTimings.some(entry => entry.taskId === taskId && entry.providerId === "minimaxH3"
+        && entry.phase === "materialPreparation" && entry.outcome === "success"));
+      assert.ok(mediaTimings.some(entry => entry.taskId === taskId && entry.providerId === "minimaxH3"
+        && entry.phase === "providerSubmission" && entry.outcome === "unknown" && entry.requestBytes > 0));
+      assert.ok(mediaTimings.every(entry => !JSON.stringify(entry).includes("fixture-minimax-key")));
       const fingerprint = createHash("sha256").update(directory).digest("hex");
       const checkpointPath = join(root, "mediaTasks", "workspace" + fingerprint, "task" + taskId.replaceAll("-", "") + ".json");
       const persisted = JSON.parse(await readFile(checkpointPath, "utf8"));

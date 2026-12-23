@@ -61,6 +61,11 @@ function invalid(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
 }
 
+function logCanvasMediaTiming(data: Record<string, unknown>) {
+  try { console.info(JSON.stringify({ category: "canvas_media_timing", ...data })); }
+  catch { /* 日志故障不能改变任务状态或计费行为 */ }
+}
+
 function mediaErrorMessage(value: unknown, config: Record<string, unknown>, depth = 0): string {
   if (depth > 6 || value == null) return "";
   let message = "";
@@ -647,6 +652,20 @@ export async function loadMediaProviderSource(source: string, config: Record<str
           headers.set("x-client-request-id", gatewayRequestId);
           init = { ...init, headers };
         }
+        const requestUrl = URL.parse(input instanceof Request ? input.url : String(input));
+        const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+        const providerSubmission = taskId && method === "POST" && (
+          id === "openaiImage" && requestUrl?.pathname === (name === "generateImage" && (request as ImageRequest).images?.length ? "/v1/images/edits" : "/v1/images/generations")
+          || id === "minimaxH3" && requestUrl?.hostname === "api.minimax.cn" && requestUrl.pathname === "/v2/video_generation"
+        );
+        const body = init?.body;
+        const requestBytes = typeof body === "string" ? Buffer.byteLength(body)
+          : body instanceof URLSearchParams ? Buffer.byteLength(body.toString())
+          : body instanceof ArrayBuffer ? body.byteLength
+          : ArrayBuffer.isView(body) ? body.byteLength
+          : body instanceof Blob ? body.size : undefined;
+        const submissionStartedAt = providerSubmission ? Date.now() : undefined;
+        let submissionLogged = false;
         try {
           const response = await provider.tool.fetch(input, init);
           if (gatewayRequestId) {
@@ -659,11 +678,37 @@ export async function loadMediaProviderSource(source: string, config: Record<str
               throw new Error("图片网关未返回可核对的请求编号");
             }
           }
-          if (!response.ok) failure = { status: response.status, message: await responseErrorMessage(response, provider.config) };
+          if (!response.ok) {
+            failure = { status: response.status, message: await responseErrorMessage(response, provider.config) };
+            if (providerSubmission && !submissionLogged) {
+              logCanvasMediaTiming({ taskId, providerId: id, phase: "providerSubmission",
+                durationMs: Date.now() - submissionStartedAt!, requestBytes, status: response.status, outcome: "error" });
+              submissionLogged = true;
+            }
+          }
           else {
             const readJson = response.json;
             Object.assign(response, { json: async function(this: Response) {
-              const result = await readJson.call(this);
+              let result: unknown;
+              try { result = await readJson.call(this); }
+              catch (cause) {
+                if (this === response && providerSubmission && !submissionLogged) {
+                  logCanvasMediaTiming({ taskId, providerId: id, phase: "providerSubmission",
+                    durationMs: Date.now() - submissionStartedAt!, requestBytes, status: response.status, outcome: "unknown" });
+                  submissionLogged = true;
+                }
+                throw cause;
+              }
+              if (this === response && providerSubmission && !submissionLogged) {
+                const h3TaskId = result && typeof result === "object" && !Array.isArray(result) && "task_id" in result
+                  ? (result as { task_id?: unknown }).task_id : undefined;
+                const outcome = id === "minimaxH3"
+                  ? typeof h3TaskId === "string" && /^\d{1,64}$/.test(h3TaskId) ? "success" : "unknown"
+                  : response.ok ? "success" : "error";
+                logCanvasMediaTiming({ taskId, providerId: id, phase: "providerSubmission",
+                  durationMs: Date.now() - submissionStartedAt!, requestBytes, status: response.status, outcome });
+                submissionLogged = true;
+              }
               if (this === response && taskId && id === "aliyun"
                 && (name === "generateImage" || (name === "resumeTask" && (request as ProviderTaskData).kind === "aliyunQwenImage"))) {
                 const detail = aliyunImageFailure(result);
@@ -681,6 +726,10 @@ export async function loadMediaProviderSource(source: string, config: Record<str
             } });
           }
           return response;
+        } catch (cause) {
+          if (providerSubmission && !submissionLogged) logCanvasMediaTiming({ taskId, providerId: id, phase: "providerSubmission",
+            durationMs: Date.now() - submissionStartedAt!, requestBytes, outcome: "unknown" });
+          throw cause;
         } finally { pendingRequests--; }
       }, { preconnect: provider.tool.fetch.preconnect }) as typeof fetch };
       const context = { ...provider, tool };
